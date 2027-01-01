@@ -77,14 +77,10 @@ class PodmanRuntimeTests(unittest.TestCase):
 
 
 @unittest.skipUnless(ANSIBLE.exists(), 'needs ansible-playbook')
-class SubordinateIdTests(unittest.TestCase):
-    """roles/common/tasks/rootless_podman.yml keeps an existing range and gives a new user one that overlaps none."""
-
-    def run_play(self, directory, user, files):
+class ContainerTaskTests(unittest.TestCase):
+    def run_tasks(self, directory, tasks, expect_error=None, **variables):
         play = [{'hosts': 'localhost', 'gather_facts': False,
-                 'vars': {'is_linux': True, 'csb_rhel': False, 'system_is_container': False, 'real_user_id': user,
-                          '_rootless_podman_files': [str(f) for f in files], '_rootless_podman_linger': False},
-                 'tasks': [{'ansible.builtin.import_tasks': str(ROOT / 'roles/common/tasks/rootless_podman.yml')}]}]
+                 'vars': {'is_linux': True, 'system_is_container': False, **variables}, 'tasks': tasks}]
         playbook = directory / 'play.yml'
         playbook.write_text(yaml.safe_dump(play))
         result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(playbook)],
@@ -92,7 +88,95 @@ class SubordinateIdTests(unittest.TestCase):
                                 timeout=int(os.environ.get('LAPTOP_SETUP_TEST_TIMEOUT', '300')),
                                 env={**os.environ, 'ANSIBLE_LOCAL_TEMP': str(directory / 'tmp'),
                                      'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if expect_error:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(expect_error, result.stdout + result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_disabled_environment_d_removes_only_the_generated_file(self):
+        tasks = [t for t in yaml.safe_load((ROOT / 'roles/containers/tasks/main.yml').read_text())
+                 if 'environment.d' in t.get('name', '')]
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            config = home / '.config/environment.d/containers.conf'
+            config.parent.mkdir(parents=True)
+
+            def apply(enabled):
+                self.run_tasks(home, tasks, ansible_facts={'user_dir': name}, containers_environment_d_enabled=enabled)
+
+            apply(True)
+            generated = config.read_text()
+            apply(False)
+            self.assertFalse(config.exists())
+            custom = generated + 'MY_SETTING=keep\n'
+            config.write_text(custom)
+            apply(False)
+            self.assertTrue(config.exists())
+            self.assertEqual(config.read_text(), custom)
+            apply(True)
+            self.assertEqual([f.read_text() for f in config.parent.glob('containers.conf.*~')], [custom])
+
+    def test_distrobox_ini_ownership(self):
+        tasks = yaml.safe_load((ROOT / 'roles/distrobox/tasks/main.yml').read_text())
+        tasks = [t for t in tasks if 'distrobox_ini_path' in str(t) and 'block' not in t]
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            ini = home / 'config/distrobox.ini'
+            ini.parent.mkdir()
+            (home / 'distrobox.ini.j2').symlink_to(ROOT / 'roles/distrobox/templates/distrobox.ini.j2')
+            header = yaml.safe_load((ROOT / 'group_vars/all/vars.yml').read_text())['ansible_managed']
+
+            def apply(installed, error=None, image='fixture'):
+                self.run_tasks(home, tasks, error, distrobox_ini_path=str(ini), distrobox_check={'rc': int(not installed)},
+                               distrobox_use_distrobox=installed, fapolicyd_enforcing=False, ansible_managed=header,
+                               distrobox_container_name='dev', distrobox_container_image=image,
+                               distrobox_use_host_network=True, distrobox_packages=[], distrobox_host_exec_commands=[])
+
+            custom = f'# Ansible managed by me\n[mine]\n# {header}\nimage=keep\n'
+            for installed in (True, False):
+                with self.subTest(installed=installed):
+                    ini.write_text(custom)
+                    apply(installed, 'unmanaged' if installed else None)
+                    self.assertEqual(ini.read_text(), custom)
+            ini.unlink(missing_ok=True)
+            apply(True)
+            generated = ini.read_text()
+            apply(True, image='replacement')
+            self.assertIn('image=replacement', ini.read_text())
+            self.assertEqual([f.read_text() for f in ini.parent.glob('distrobox.ini.*~')], [generated])
+            apply(False)
+            self.assertFalse(ini.exists())
+            for installed in (True, False):
+                with self.subTest(legacy=True, installed=installed):
+                    ini.write_text('# Ansible managed\n[old]\n')
+                    apply(installed)
+                    if installed:
+                        self.assertEqual(ini.read_text(), generated)
+                    else:
+                        self.assertFalse(ini.exists())
+
+    def test_oc_host_locations(self):
+        source = (ROOT / 'roles/distrobox/tasks/container-provision.yml').read_text()
+        verify = source.split('# --- Verify ---')[1].split('- name: Confirm oc is available (container side)')[0]
+        for location in ('usr/bin', 'usr/local/bin', '.local/bin', None):
+            with self.subTest(location=location), tempfile.TemporaryDirectory() as name:
+                if location:
+                    oc = Path(name) / location / 'oc'
+                    oc.parent.mkdir(parents=True)
+                    oc.touch()
+                checks = yaml.safe_load(verify.replace('/run/host/', name + '/'))
+                checks.append(next(t for t in yaml.safe_load(source) if t.get('name') == 'Provisioning summary'))
+                output = self.run_tasks(Path(name), checks, None if location else 'oc was not exported',
+                                        ansible_env={'HOME': name}, container_host_exec={'stat': {'exists': True}})
+                if location:
+                    self.assertIn('~/.local/bin/oc present' if location == '.local/bin' else 'N/A (host provides oc)', output)
+
+    def run_play(self, directory, user, files):
+        self.run_tasks(directory, [{'ansible.builtin.import_tasks': str(ROOT / 'roles/common/tasks/rootless_podman.yml')}],
+                       csb_rhel=False, real_user_id=user, _rootless_podman_files=[str(f) for f in files],
+                       _rootless_podman_linger=False)
 
     def test_existing_range_is_kept_and_a_new_one_overlaps_none(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,7 +238,7 @@ class RoleGateTests(unittest.TestCase):
                     'distrobox_check': {'rc': 0}, 'distrobox_toolbox_check': {'rc': 1},
                     'distrobox_container_exists': {'rc': exists_rc}, 'distrobox_container_replace': True,
                     'distrobox_container_name': 'fixture', 'packages_install_binaries': True,
-                    '_distrobox_ini_changed': {'changed': True}}
+                    '_distrobox_ini': {'stat': {'exists': False}}, '_distrobox_ini_changed': {'changed': True}}
             for boolean, text in [(False, 'false'), (True, 'true')]:
                 with self.subTest(exists_rc=exists_rc, enforcing=text):
                     expected = self.gates('roles/distrobox/tasks/main.yml', uses_fapolicyd,

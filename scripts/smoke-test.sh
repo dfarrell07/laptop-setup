@@ -2216,7 +2216,7 @@ if $IS_LINUX && $_in_container; then
   record "env-d-ssh-agent" "SKIP" "uses the host SSH agent"
 elif $IS_LINUX; then
   _ecf="$HOME/.config/environment.d/containers.conf"
-  if ! $_containers_environment_d_enabled && [[ ! -f "$_ecf" ]]; then
+  if ! $_containers_environment_d_enabled; then
     record "env-d-containers" "SKIP" "containers_environment_d_enabled is disabled"
   elif [[ -f "$_ecf" ]] && grep -qxF 'DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock' "$_ecf" && grep -qxF 'KIND_EXPERIMENTAL_PROVIDER=podman' "$_ecf"; then
     record "env-d-containers" "PASS"

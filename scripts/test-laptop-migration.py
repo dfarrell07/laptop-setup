@@ -1671,7 +1671,8 @@ class CompatibilityLinkTests(unittest.TestCase):
         results = [{'item': repo, 'failed': repo['dest'] not in (available or [])} for repo in repos]
         return run_play(directory, tasks=tasks, variables={
             'ansible_facts': {'user_dir': str(directory)}, 'git_repos_base_dir': str(directory / 'src'),
-            'git_repos_list': repos, 'git_repos_filtered': repos, 'git_repos_clone_results': {'results': results}},
+            'git_repos_list': repos, 'git_repos_filtered': repos, 'git_repos_clone_results': {'results': results},
+            '_git_repos_origins': {'results': []}},
             extra_args=['--check'] if check else [])
 
     def test_repo_links_create_once_and_keep_an_existing_root_mode(self):

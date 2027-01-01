@@ -364,11 +364,14 @@ open until you are done. To undo:
   hold clones that predate the chunk, and any clone can hold unpushed commits, stashes or untracked files.
 - **Verify:** no check mapped, so `make verify CHUNK=repos` exits 1 ("state is unknown") by design; run `make plan CHUNK=repos` and
   confirm changed=0. Repos on an unreachable VPN host or an unseeded SSH host are filtered out before cloning, so changed=0 does not
-  cover them. Plan also skips "Configure fork remotes" (check mode clones nothing), so a later real run can still report `extra_remotes`
+  cover them. The role warns and skips existing checkouts without a single matching `origin`. Check the destination and
+  `git -C <dir> remote get-url --all origin` before correcting the repo list or moving a checkout aside.
+  Plan also skips "Configure fork remotes" (check mode clones nothing), so a later real run can still report `extra_remotes`
   as added.
-- **Undo:** delete only the clones this run created (the "Clone repositories" items that `make plan CHUNK=repos` showed as changed before
-  the run), and only after `git -C <dir> status --porcelain`, `git -C <dir> stash list` and
-  `git -C <dir> log --branches --not --remotes` are all empty. Never delete `~/src` or `~/notes` (`notes_repo_path` in
+- **Undo:** consider only clones this run created (check the "Clone repositories" items that changed). Keep the clone if
+  any check fails, if `git -C <dir> worktree list` shows another worktree, or if either `git -C <dir> stash list` or
+  `git -C <dir> log HEAD --branches --tags --not --remotes` shows work. Review `git -C <dir> status --porcelain --ignored --untracked-files=all`
+  and delete only after saving all changes, untracked files and any ignored files worth keeping. Never delete `~/src` or `~/notes` (`notes_repo_path` in
   `roles/notes/defaults/main.yml`) wholesale. The lfs filter in `~/.config/git/config` belongs to `dotfiles`; undo it there.
 
 ## containers
@@ -397,11 +400,13 @@ open until you are done. To undo:
   whose first boot was interrupted lands in emergency mode: `podman machine rm -f`, then re-run the chunk.
 - **Undo:** if `distrobox` is enabled, remove it from `rollout_enable` as well (it requires `containers`; `make containers` refuses the
   config otherwise). Then set `containers_policy_enabled: false` and/or `containers_enforce_fqin: false` (and
-  `containers_environment_d_enabled: false` to remove
+  `containers_environment_d_enabled: false` to remove only an unchanged generated
   `~/.config/environment.d/containers.conf`, `containers_prune_enabled: false` to stop `podman-prune.timer`, or on macOS the machine's weekly prune) in `config.yml`,
   run `make containers`
   (removes `~/.config/containers/policy.json` and `registries.conf.d/50-fqin.conf`, keeping no backup). The flags do not touch the rest of
-  the chunk: run `systemctl --user disable --now podman.socket`, and restore the pre-chunk `~/.config/containers/containers.conf` from its
+  the chunk. Check any retained environment file for exports you still want to remove. If opting in replaced your file,
+  restore its `containers.conf.<timestamp>~` backup in `~/.config/environment.d/`.
+  Run `systemctl --user disable --now podman.socket`, and restore the pre-chunk `~/.config/containers/containers.conf` from its
   oldest `containers.conf.<timestamp>~` (or delete the file if there was none). Restore the oldest `policy.json.<timestamp>~` only if you
   had your own file before the chunk; newer backups are older generated files. The subuid/subgid lines, linger and kind modules stay
   (shared with `sys_signin` and `sys_sysctl`; undo there).
@@ -412,7 +417,8 @@ open until you are done. To undo:
 - **Breaks if wrong:** needs the rootless-podman prerequisites from `## containers`, and `distrobox` from the `packages` chunk applied
   first. Without the `distrobox` binary the role falls back to Toolbx when `toolbox` exists: no `distrobox.ini` network or cgroup
   settings. Apply `packages`, then rebuild with `make container-rebuild`. While fapolicyd enforces, neither it nor
-  `make container` (below) creates or replaces a container.
+  `make container` (below) creates or replaces a container. If `~/.config/distrobox/distrobox.ini` lacks the generated
+  first-line header, provisioning stops before assembly. Keep your definitions by setting `distrobox_ini_path` to a separate file.
 - **Verify:** `make verify CHUNK=distrobox` (`distrobox-container`). With the vault still the empty stub the role defers container
   creation, the check is WARN and the command exits 1; that is expected, not a failed chunk. Populate the vault
   (`make setup-yubikeys`, `make ssh-keys`, then `make vault-init`), then `make container` and re-verify.
@@ -420,6 +426,7 @@ open until you are done. To undo:
   exported wrappers that would shadow host tools:
   `for f in oc kubectl golangci-lint; do grep -q '^# distrobox_binary' ~/.local/bin/$f 2>/dev/null && rm ~/.local/bin/$f; done`.
   Tools Go-installed into the shared `~/go/bin` stay; delete them by hand if unwanted.
+  Remove only the generated `distrobox.ini` or restore the previous version from its adjacent `distrobox.ini.<timestamp>~` backup.
 
 ## chrome
 

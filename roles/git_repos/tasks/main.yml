@@ -387,12 +387,57 @@
   ignore_errors: true  # noqa: ignore-errors — per-item failure must be captured in .results for the Report task below
   timeout: "{{ [git_repos_clone_timeout | int, 300] | max }}"  # a non-number would give 0, no limit at all
 
+# With update: false the git module accepts any existing checkout. Check its origin before
+# linking, fetching or changing remotes. Repeat the check just before enabling repo hooks.
+- name: Check existing repository origins  # noqa: command-instead-of-module
+  vars: &git_repos_origin_guard
+    _git_repos_check_origin: |
+      # same ORIGIN URL: equal, or an HTTPS URL and its git@host SSH spelling; other SSH users and paths stay distinct.
+      same() {
+        a=$1 b=$2
+        case "$b" in https://*) a=$(forge "$a") ;; esac
+        case "$1" in https://*) b=$(forge "$b") ;; esac
+        [ "$(trim "$a")" = "$(trim "$b")" ]
+      }
+      forge() {
+        printf '%s\n' "$1" | sed -E 's#^ssh://git@([^/:]+)/#https://\1/#; s#^git@([^/:]+):([^/])#https://\1/\2#'
+      }
+      trim() { printf '%s\n' "$1" | sed -E '/^https:/s#(\.git)?/?$##'; }
+      # The origin as this checkout really uses it (all URLs: more than one fails the match), against the configured
+      # URL with and without the user's own rewrites, never the checkout's.
+      origin=$(git remote get-url --all origin) || exit 0
+      expected=$(cd / && git ls-remote --get-url -- {{ item.url | quote }}) || exit 0
+      same "$origin" {{ item.url | quote }} || same "$origin" "$expected" || exit 0;
+  ansible.builtin.shell:
+    cmd: "set -eu; {{ _git_repos_check_origin }} echo matched"
+    chdir: "{{ git_repos_base_dir }}/{{ item.dest }}"
+  loop: >-
+    {{ git_repos_clone_results.results | default([]) | rejectattr('failed', 'equalto', true)
+       | rejectattr('changed') | map(attribute='item') | list }}
+  loop_control:
+    label: "{{ item.dest }}"
+  register: _git_repos_origins
+  changed_when: false
+  check_mode: false
+
+- name: Warn about unrelated checkouts
+  ansible.builtin.debug:
+    msg: "Skipping {{ item.item.dest }} because origin is missing or does not match the configured repository."
+  loop: "{{ _git_repos_origins.results | rejectattr('stdout', 'equalto', 'matched') | list }}"
+  loop_control:
+    label: "{{ item.item.dest }}"
+
 - name: Set available repo destinations fact
+  vars:
+    # A second entry for the same destination must not let a mismatch through.
+    _mismatched: >-
+      {{ _git_repos_origins.results | rejectattr('stdout', 'equalto', 'matched')
+         | map(attribute='item.dest') | list }}
   ansible.builtin.set_fact:
     git_repos_available_dests: >-
       {{ git_repos_clone_results.results | default([])
          | rejectattr('failed', 'equalto', true)
-         | map(attribute='item.dest') | list }}
+         | map(attribute='item.dest') | reject('in', _mismatched) | list }}
 
 - name: Create repository compatibility links
   ansible.builtin.include_tasks: link.yml
@@ -456,7 +501,7 @@
       below; offline?). Continuing. Re-run `make repos` when online.
   when:
     - git_repos_filtered | length > 0
-    - git_repos_available_dests | length == 0
+    - git_repos_clone_results.results | rejectattr('failed', 'equalto', true) | list | length == 0
 
 - name: Report failed clones
   ansible.builtin.debug:
@@ -529,16 +574,11 @@
 # make install-hooks, in any spelling) would replace the global hooks, guards included, so it is removed here. Upstream repos never
 # opt in: their hooks would run their code on every commit.
 - name: Opt the owner's repos into their own .githooks  # noqa: command-instead-of-module
+  vars: *git_repos_origin_guard
   ansible.builtin.shell:
     cmd: >-
       set -euo pipefail;
-      expected={{ item.url | quote }};
-      origin=$(git remote get-url --all origin) || exit 0;
-      case "$origin" in
-        git@github.com:*) origin="https://github.com/${origin#git@github.com:}";;
-        ssh://git@github.com/*) origin="https://github.com/${origin#ssh://git@github.com/}";;
-      esac;
-      [ "${origin%.git}" = "${expected%.git}" ] || exit 0;
+      {{ _git_repos_check_origin }}
       out="";
       [ "$(git config --local --get laptop.repoHooks || true)" = .githooks ] ||
       { git config --local laptop.repoHooks .githooks; out=updated; };
