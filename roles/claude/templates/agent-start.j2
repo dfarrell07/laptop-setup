@@ -2266,21 +2266,26 @@ $footer"
 # HEAD's own commit is the caller's question. A commit made on a detached HEAD that a checkout then left is only in the
 # worktree's own log, which goes with it; one an amend or a reset replaced was given up on purpose
 hidden_work() {
-	local gd f left
+	local gd f left log found
 	gd=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || { echo 'something git cannot read'; return; }
 	for f in rebase-merge rebase-apply sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_START; do
 		[ ! -e "$gd/$f" ] || { echo 'a merge, rebase, cherry-pick, revert or bisect under way'; return; }
 	done
-	left=$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null |
-		awk '$1 == "checkout:" && $4 ~ /^[0-9a-f]+$/ && length($4) >= 40 { print $4 }' | sort -u)
-	# shellcheck disable=SC2086 # hashes, one word each
-	if [ -n "$left" ] && [ -n "$(git -C "$1" rev-list --ignore-missing -n 1 $left --not --branches --remotes --tags 2>/dev/null)" ]; then
-		echo 'commits on no branch that a checkout left behind'
-		return
+	# a git call that fails says nothing about what is there: each one's own status decides, not the end of a pipeline
+	log=$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null) || { echo 'something git cannot read'; return; }
+	left=$(printf '%s\n' "$log" | awk '$1 == "checkout:" && $4 ~ /^[0-9a-f]+$/ && length($4) >= 40 { print $4 }' | sort -u)
+	if [ -n "$left" ]; then
+		# shellcheck disable=SC2086 # hashes, one word each
+		found=$(git -C "$1" rev-list --ignore-missing -n 1 $left --not --branches --remotes --tags 2>/dev/null) || { echo 'something git cannot read'; return; }
+		[ -z "$found" ] || { echo 'commits on no branch that a checkout left behind'; return; }
 	fi
+	# a process substitution has no status to read: a failed ls-files ends its list with a mark of its own
 	while IFS= read -r -d '' f; do # h, s: assume-unchanged; S: skip-worktree (a sparse checkout's own are not there)
-		case $f in 'h '* | 's '* | 'S '*) [ ! -e "$1/${f#??}" ] && [ ! -L "$1/${f#??}" ] || { echo 'a file git was told not to look at'; return; } ;; esac
-	done < <(git -C "$1" ls-files -v -z 2>/dev/null)
+		case $f in
+		'!failed') echo 'something git cannot read'; return ;;
+		'h '* | 's '* | 'S '*) [ ! -e "$1/${f#??}" ] && [ ! -L "$1/${f#??}" ] || { echo 'a file git was told not to look at'; return; } ;;
+		esac
+	done < <(git -C "$1" ls-files -v -z 2>/dev/null || printf '!failed\0')
 }
 
 # An earlier session's result, failure note and screen under this name would read as this session's: set them aside, before its
@@ -2296,18 +2301,23 @@ archive_results() {
 # Remove worktree $2 of session $1 ($3 its repository, $4 the pair whose trust it got) when nothing would be lost and
 # take back its trust (not when $5 is nograntleft); otherwise keep it and say so. Only the path run made for session $1 is ever removed.
 drop_worktree() {
-	local s=$1 wt=$2 top=$3 pair=$4 nogrant=${5:-} ignored hidden
+	local s=$1 wt=$2 top=$3 pair=$4 nogrant=${5:-} status ignored hidden
 	case $wt in "$STATE/worktrees/$s".??????) ;; *) return 0 ;; esac
 	case ${wt##*.} in *[!A-Za-z0-9]*) return 0 ;; esac
 	[ -d "$wt" ] && [ ! -L "$wt" ] || return 0
 	# worktree remove (no --force) itself refuses changes, untracked files included, but not ignored files (.env, notes,
 	# local outputs): keep those too, except caches that regenerate
-	ignored=$(git -C "$wt" status --porcelain --ignored 2>/dev/null | grep '^!! ' |
-		grep -Ev '^!! (.*/)?(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)/$' | head -n 3 | sed 's/^!! //' | tr '\n' ' ')
+	ignored= hidden=
+	if status=$(git -C "$wt" status --porcelain --ignored 2>/dev/null); then
+		ignored=$(printf '%s\n' "$status" | grep '^!! ' |
+			grep -Ev '^!! (.*/)?(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)/$' | head -n 3 | sed 's/^!! //' | tr '\n' ' ')
+	else
+		hidden='something git cannot read' # a status that fails says nothing about the ignored files
+	fi
 	if [ -n "$ignored" ]; then
 		echo "kept worktree $wt: it has ignored files ($ignored), which git would delete with it (git -C $top worktree remove --force $wt when done)"
 		echo "kept-worktree: $wt"
-	elif hidden=$(hidden_work "$wt") && [ -n "$hidden" ]; then
+	elif [ -n "$hidden" ] || { hidden=$(hidden_work "$wt") && [ -n "$hidden" ]; }; then
 		echo "kept worktree $wt: it has $hidden (git -C $top worktree remove $wt when done)"
 		echo "kept-worktree: $wt"
 	# not any ref: a stash is dropped one day, and a bisect's refs go with the worktree
