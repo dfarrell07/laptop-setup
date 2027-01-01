@@ -171,9 +171,11 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
   script holds them back while memory is short, at most 30 minutes (`make` then shows `Error 75`: nothing was started); the
   wait for the lock itself has no limit. Each such job runs in a systemd user scope with memory caps (the script's docstring).
 - To land a PR, run `scripts/pr-land.py N --reviewed-head SHA --base BRANCH [--repo OWNER/NAME]`. Use the full reviewed
-  head SHA and the base branch seen at review. Both are optional with `--no-merge`. The helper checks the
-  base again just before merging and requires `SUCCESS` from required checks and aggregates. It reruns failed jobs that
-  flake (Repository Guards, Molecule, Galaxy hash fetches), merges with `--rebase` and prints
+  head SHA and the base branch seen at review. Both are optional with `--no-merge`. The helper checks both
+  before and after merging. It reads classic protection and rulesets on the base and waits for every required check.
+  Required checks and both aggregates must report `SUCCESS`. Use `--allow-no-checks` only for an empty rollup with no
+  required checks. The helper merges only on `CLEAN`, `HAS_HOOKS` or `UNSTABLE`, polling again on `UNKNOWN`.
+  It reruns failed jobs that flake (Repository Guards, Molecule, Galaxy hash fetches), merges with `--rebase` and prints
   `MERGED <repo>#N <sha>`, the sha to hand to whoever applies it on another machine. It prints what it waits for, and while a job
   is queued it cancels the PR's superseded runs. `--no-merge` neither merges nor cancels but still reruns failed jobs: to only watch,
   use `agent-wait pr N`.
