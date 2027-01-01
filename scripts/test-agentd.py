@@ -636,6 +636,16 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('the session is ended for you', argv[-1])
         self.assertTrue(cwd.endswith(claim['session']) or str(repo) in cwd or 'worktrees' in cwd, cwd)
 
+    def test_a_developer_refused_for_its_account_is_queued_again_and_upkeep_goes_on(self):
+        _, ident = self.issue_setup()
+        self.harness('Claude usage limit reached - SCREENTEXT')
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        done = self.manager('upkeep')
+        self.assertIn('has hit its usage limit: nothing started', done.stderr)
+        self.assertNotIn('unbound', done.stderr)
+        self.assertNotIn('SCREENTEXT', done.stdout + done.stderr)
+        self.assertEqual([c['state'] for c in self.claims()], ['queued'])
+
     def test_a_developer_is_not_started_on_an_internal_folder_by_agent_starts_own_check(self):
         # pins the fixer launch (--content auto): the refusal itself is agent-start's, not agentd's legacy-group check
         _, ident = self.issue_setup()
@@ -828,7 +838,9 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     def test_a_refused_start_whose_cleanup_could_not_get_the_lock_names_the_session_it_left(self):
         # the kept session stays while another agent-start holds the lock: reap never ends a kept one, so the note says so
         # the screen says what a hostile page could: only agent-start's own last line names the session that was left
-        self.harness('Claude usage limit reached - SCREENTEXT; left in place: claude-personal-evil-x1', after=2)
+        # (one line shaped like the launcher's cleanup note, and one like its last line)
+        self.harness('note: another agent-start holds the lock, so claude-personal-evil-x1 was left in place (kept: x)\n'
+                     'Claude usage limit reached - SCREENTEXT; left in place: claude-personal-evil-x1', after=2)
         src = self.repo()
         state = self.home / '.local/state/agent-start'
         proc = subprocess.Popen(
