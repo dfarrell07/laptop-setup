@@ -22,6 +22,7 @@ scene, collect = load("scene"), load("collect")
 SVG = "{http://www.w3.org/2000/svg}"
 BODY = {"up": 30, "bearing": 10, "below": False, "text": "sunset 4h", "past": [[[-90, 0], [10, 30]]], "ahead": []}
 WAVES = dict(height=2, period=8, text="2 ft", every="8 s", depth="10 ft", length="130 ft", far="328 ft")
+YEAR = dict(now=12, low=3, high=20, text="12°C", least="3°", most="20°", trend=1)
 TIDE = collect.tide_now([(0, 0, "L"), (21600, 6, "H")], [], 0)["tide"]
 ROWS = [{"text": "Usage <max> & co\x07", "left": 0.4, "target": 0.5, "note": "40%"},
         {"text": "", "name": "Gull", "lead": "1", "season": {"now": 40, "low": 8, "high": 75, "text": "40%",
@@ -67,6 +68,26 @@ class RenderTests(unittest.TestCase):
         cards = [dict(title="First"), dict(title="Chart", rows=[dict(chart={"kind": "sea"})]), dict(title="Last")]
         root = ET.fromstring(scene.render({"cards": cards}, 1536, 830))
         self.assertEqual(list(root.itertext()), ["First", "Chart", "Unavailable", "Last"])
+
+    def test_bad_scene_keeps_alerts_and_other_rows(self):
+        rows = [dict(text="Alert", color="bad"), ROWS[2], dict(text="More readings")]
+        for data in (dict(waves=dict(WAVES, height=1e18)), dict(sun=dict(BODY, past=[[[None, 0], [10, 30]]]))):
+            with self.subTest(data=data):
+                beach = dict(title="Beach", scene=data, rows=rows)
+                words = list(ET.fromstring(scene.render({"cards": [beach]}, 1536, 830)).itertext())
+                self.assertEqual(words[:2], ["Beach", "Alert"])
+                self.assertIn("High 02:08 4.6 ft", words)
+                self.assertEqual(words[-1], "More readings")
+
+    def test_tide_mark_uses_render_time_only_inside_chart(self):
+        board = dict(generated=2, cards=[dict(title="Beach", scene={}, rows=[ROWS[2]])])
+        for now in (-1, 5, 11):
+            with self.subTest(now=now), patch("time.time", return_value=now) as clock:
+                root = ET.fromstring(scene.render(board, 1280, 799))
+                clock.assert_called_once_with()
+                marks = [float(t.get("x")) for t in root.iter(SVG + "text") if t.text == "now"]
+                # At 5 the mark is halfway across the card, with the label just to its right.
+                self.assertEqual(marks, [420 / 2 + 3] if now == 5 else [])
 
     def test_overflowing_tide_range_uses_fallback(self):
         extremes = dict(low=-1e308, high=1e308)
@@ -181,28 +202,71 @@ class RenderTests(unittest.TestCase):
         words = list(self.picture(waves=dict(WAVES, offshore=2.5), tide=tide, water_c=12).itertext())
         for word in ("130 ft", "328 ft offshore", "8 s", "10 ft", "12°C top", "5 ft", "1 ft", tide["until"], tide["togo"]):
             self.assertIn(word, words)
-        year = dict(now=12, low=3, high=20, text="12°C", least="3°", most="20°", trend=1)
-        words = list(self.picture(waves=dict(WAVES, offshore=1.1), water=year, water_c=12).itertext())
+        words = list(self.picture(waves=dict(WAVES, offshore=1.1), water=YEAR, water_c=12).itertext())
         self.assertNotIn("328 ft offshore", words)
         self.assertNotIn("12°C top", words)
         self.assertIn("20°", words)
 
-    def dimensions(self, tide, waves):
-        beach = scene.Beach(dict(tide=tide, waves=waves, water_c=12), 420, 414, "b")
-        root = ET.fromstring(beach.draw("Beach"))
+    def section(self, tide, waves, water=None):
+        beach = scene.Beach(dict(tide=tide, waves=waves, water_c=12, water=water), 420, 414, "b")
+        return ET.fromstring(beach.draw("Beach"))
+
+    def dimensions(self, root):
         # Position and length of each vertical dimension, from its first tick to its second.
         return [(float(m[1]), float(m[3]) - float(m[2])) for p in root.iter("path")
                 if (m := re.match(r"M([\d.]+) ([\d.]+)L\1 ([\d.]+)M", p.get("d")))]
 
     def test_offshore_labels_leave_waves_on_the_tide_scale(self):
         for feet in (2, 5):
-            (_, tide), (_, wave), _ = self.dimensions(dict(TIDE, height=6), dict(WAVES, offshore=2.5, height=feet))
+            root = self.section(dict(TIDE, height=6), dict(WAVES, offshore=2.5, height=feet))
+            (_, tide), (_, wave), _ = self.dimensions(root)
             self.assertAlmostEqual(wave / tide, feet / 6)
 
     def test_low_tide_depth_reaches_the_labelled_depth(self):
-        (_, tide), _, (x, depth) = self.dimensions(TIDE, WAVES)
+        (_, tide), _, (x, depth) = self.dimensions(self.section(TIDE, WAVES))
         self.assertGreaterEqual(x, 0.86 * 420)  # the bed first reaches full depth here
         self.assertAlmostEqual(depth / tide, 10 / 6, delta=0.02)
+
+    def test_depth_text_survives_a_collision_with_the_period(self):
+        for height, waves in ((3, WAVES), (0, dict(WAVES, period=12, every="12 s"))):
+            with self.subTest(height=height):
+                root = self.section(dict(TIDE, height=height), waves)
+                self.assertEqual(len(self.dimensions(root)), 2)
+                self.assertIn("10 ft", list(root.itertext()))
+
+    def test_depth_beyond_the_scale_is_text_only(self):
+        for depth, count in (("40 ft", 3), ("41 ft", 2)):
+            with self.subTest(depth=depth):
+                root = self.section(TIDE, dict(WAVES, depth=depth))
+                self.assertEqual(len(self.dimensions(root)), count)
+                self.assertIn(depth, list(root.itertext()))
+
+    def label_bottoms(self, root):
+        """Check the boxes of the rendered labels, including those anchored at the right."""
+        boxes, bottoms = [], {}
+        for node in root.iter("text"):
+            size = int(node.get("font-size"))
+            width = len(node.text) * size * (0.69 if node.get("font-weight") else 0.62)
+            x = float(node.get("x")) - (width if node.get("text-anchor") else 0)
+            y = float(node.get("y")) - size
+            rect = (x, y, width, size + 4)
+            self.assertTrue(scene.free(rect, boxes), node.text)
+            boxes.append(rect)
+            bottoms[node.text] = y + size + 4
+        return bottoms
+
+    def test_swell_labels_fit_above_temperature(self):
+        waves = dict(WAVES, height=25, text="25.0 ft", offshore=2.5, period=12, every="12 s")
+        for height in (0, 6):
+            for water in (None, YEAR):
+                with self.subTest(height=height, water=water):
+                    tide = dict(TIDE, height=height, level=f"{height}.0 ft", station="Station")
+                    bottoms = self.label_bottoms(self.section(tide, waves, water))
+                    self.assertIn("12°C" if water else "12°C top", bottoms)
+                    self.assertIn("10 ft", bottoms)
+                    self.assertLessEqual(max(bottoms.values()), 414)
+                    self.assertLessEqual(bottoms["Station"], 414 - 27)
+                    self.assertLessEqual(bottoms["12 s"], 414 - 41)
 
     def test_a_long_card_leaves_the_ones_below_it_in_sight(self):
         board = {"cards": [{"title": title, "column": 3, "rows": [{"text": "x\ufffe"}] * count}
