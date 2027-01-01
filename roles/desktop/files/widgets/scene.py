@@ -312,7 +312,7 @@ def chart(data, x, y, width, height, now=None):
             points.append(sample(right, before, after))
         if points:
             out.append(line(points, SEA, 2))
-    if combined and data['spot'] is not None:
+    if data['kind'] == 'sea' and data.get('spot') is not None:
         out.append(dot(*place(now, data['spot']), 3, PLAIN))
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)

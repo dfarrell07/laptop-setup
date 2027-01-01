@@ -71,12 +71,10 @@ def redraw(screens, config_path, out):
         screens.background = colour(config_path)
         screens.render = renderer()  # an apply's new drawing shows without a reload
         try:
-            board = json.loads(out.read_text())
-        except (OSError, ValueError):
-            if screens.shown:
-                raise  # keep the picture there is
-            board = None  # drawn as "No data", not as nothing
-        screens.show(board, found)
+            screens.board = json.loads(out.read_text())
+        except (OSError, ValueError) as error:  # the last good one stays, and a new output still gets it
+            print(f'not read: {error!r}', file=sys.stderr)
+        screens.show(screens.board, found)  # none yet is drawn as "No data", not as nothing
     except subprocess.CalledProcessError:
         return False
     except Exception as error:  # one slow swaymsg or bad reading must not end the desktop's picture
@@ -97,6 +95,7 @@ class Screens:
     def __init__(self, directory, background, render):
         self.directory, self.background, self.render = directory, background, render
         self.shown = {}  # output -> ((svg, area, background), swaybg)
+        self.board = None  # the last one read
 
     def show(self, board, found):
         replaced = []
