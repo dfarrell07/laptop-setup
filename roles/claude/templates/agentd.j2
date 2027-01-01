@@ -1016,10 +1016,11 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 sys.stdout.buffer.write(out)
 sys.exit(p.returncode if p.returncode >= 0 else 1)'
-# A command with a deadline and its output where it goes: $1 seconds, then the command. Past it, or when the run itself is
-# told to stop, its process group (a tmux server it started has left it) is asked to end, so that a harness saves what it
+# One run at a time, and a deadline: $1 seconds, $2 the state folder, then the command, with its output where it goes. A run
+# that finds another holding the lock (a timer and a hand run, two hand runs) does nothing and says so: two would both see an
+# idle manager and restart it. Past the deadline, or when the run itself is told to stop, its process group (a tmux server it started has left it) is asked to end, so that a harness saves what it
 # holds, and killed 10 s later: launchd kills the job itself 20 s after it asked
-LIMIT_PY='import os, signal, subprocess, sys, time
+LIMIT_PY='import fcntl, os, signal, stat, subprocess, sys, time
 def send(sig):
     try:
         os.killpg(p.pid, sig)
@@ -1029,11 +1030,23 @@ got = []  # the handler only notes the signal: a wait from inside it could deadl
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):  # the job is unloaded, or Ctrl-C: the run ends with it
     if signal.getsignal(s) != signal.SIG_IGN:  # as nohup leaves it
         signal.signal(s, lambda num, _: got.append(num))
-p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+lockfile = os.path.join(sys.argv[2], "upkeep.lock")
+try:
+    lock = os.open(lockfile, os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)  # held until this run ends, by it alone
+    if not stat.S_ISREG(os.fstat(lock).st_mode):
+        raise OSError("not a plain file")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print("upkeep is already running: this run does nothing")
+    sys.exit(0)
+except OSError as error:
+    sys.exit("agentd: cannot lock %s: %s" % (lockfile, error))
+p = subprocess.Popen(sys.argv[3:], start_new_session=True)
 deadline = time.monotonic() + float(sys.argv[1])
 while not got and time.monotonic() < deadline:
     try:
-        sys.exit(p.wait(timeout=0.2))
+        code = p.wait(timeout=0.2)
+        sys.exit(code if code >= 0 else 128 - code)
     except subprocess.TimeoutExpired:
         pass
 def alive():  # the leader is reaped first: a zombie leader keeps its group listed
@@ -1322,7 +1335,7 @@ nudges() {
 MISSED_LIMIT=3
 MISSED_SECS=10740 # 3 hours, less a timer's jitter
 upkeep() {
-	local now due last state missed since h m s
+	local now due last state missed since h m s tmp
 	# one date, not six; 10# because bash reads a leading zero (08) as octal
 	IFS=' ' read -r now h m s <<< "$(date '+%s %H %M %S')"
 	due=$(( now - (10#$h * 3600 + 10#$m * 60 + 10#$s) + 4 * 3600 ))
@@ -1365,9 +1378,16 @@ upkeep() {
 	esac
 	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
 	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next run tries again"; return 0; fi
+	# a marker that cannot be kept would have every idle run restart the manager and call it done
+	if [ -e "$STATE/last-restart" ] || [ -L "$STATE/last-restart" ]; then
+		{ [ -f "$STATE/last-restart" ] && [ ! -L "$STATE/last-restart" ] && [ -r "$STATE/last-restart" ]; } ||
+			die "$STATE/last-restart is not a plain file we can read: remove it (no restart was made)"
+	fi
 	touch "$STATE/fresh-start" || die "cannot write $STATE/fresh-start" # agent-getty: a new conversation, not --continue
 	restart_manager || { rm -f "$STATE/fresh-start"; die "the restart failed"; }
-	echo "$now" > "$STATE/last-restart"
+	tmp=$(mktemp "$STATE/.last-restart.XXXXXX") || die "the manager was restarted, but $STATE is not writable: the next run restarts it again"
+	{ printf '%s\n' "$now" > "$tmp" && mv -f "$tmp" "$STATE/last-restart"; } ||
+		{ rm -f "$tmp"; die "the manager was restarted, but the time could not be kept in $STATE/last-restart: the next run restarts it again"; }
 	echo "manager restarted"
 }
 
@@ -1669,9 +1689,11 @@ repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
 session-state) if [ $# = 1 ]; then session_state; else shift; nudges "$@"; fi ;;
 upkeep)
 	[ $# = 1 ] || die "usage: agentd upkeep" 2
-	# launchd has no time limit for a job (systemd's unit has TimeoutStartSec): a run that hangs would stop every later one
-	if [ "$(uname)" = Darwin ] && [ -z "${AGENTD_LIMITED:-}" ]; then
-		AGENTD_LIMITED=1 exec "$(pybin)" -I -c "$LIMIT_PY" "${AGENTD_UPKEEP_SECS:-600}" "$BASH" "$0" upkeep
+	# one run at a time everywhere; and a time limit, which launchd has not (systemd's unit has TimeoutStartSec): a run that
+	# hangs would stop every later one
+	if [ -z "${AGENTD_LIMITED:-}" ]; then
+		mkdir -p "$STATE" || die "cannot create $STATE"
+		AGENTD_LIMITED=1 exec "$(pybin)" -I -c "$LIMIT_PY" "${AGENTD_UPKEEP_SECS:-600}" "$STATE" "$BASH" "$0" upkeep
 	fi
 	unset AGENTD_LIMITED # not for the sessions it starts
 	upkeep ;;

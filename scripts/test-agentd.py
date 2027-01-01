@@ -2520,6 +2520,35 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertFalse((self.home / '.local/state/agentd/fresh-start').exists(),
                          'a later crash or reboot must still continue the conversation')
 
+    def test_two_upkeeps_at_once_restart_the_manager_once(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        executable(self.bin / 'systemctl', '#!/bin/sh\necho "$*" >> "$HOME/systemctl.log"\nsleep 2\n')  # a restart takes a while
+        runs = [subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        outs = [run.communicate(timeout=60) for run in runs]
+        self.assertEqual([run.returncode for run in runs], [0, 0], outs)
+        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'], outs)
+        self.assertEqual(sorted('already running' in out for out, _ in outs), [False, True], outs)
+        self.assertEqual(self.manager('upkeep').returncode, 0, 'the lock is free again when a run ends')
+
+    def test_a_last_restart_that_cannot_be_kept_restarts_nothing(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        marker = self.home / '.local/state/agentd/last-restart'
+        marker.mkdir(parents=True)  # a directory: the write would fail after the restart, and every idle run would restart again
+        result = self.manager('upkeep')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('last-restart is not a plain file', result.stderr)
+        self.assertEqual(self.restarts(), [])
+        self.assertNotIn('manager restarted', result.stdout)
+        marker.rmdir()
+        marker.symlink_to(self.home / 'elsewhere')  # a link is no better
+        self.assertEqual(self.manager('upkeep').returncode, 1)
+        self.assertEqual(self.restarts(), [])
+        marker.unlink()
+        self.assertIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(marker.read_text().strip().isdigit(), True)
+        self.assertEqual([p.name for p in marker.parent.glob('.last-restart*')], [], 'no temporary file is left')
+
     def test_upkeep_restarts_only_an_idle_manager_once_a_day(self):
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
         self.assertFalse((self.home / '.local/state/agentd/last-seen').exists())
