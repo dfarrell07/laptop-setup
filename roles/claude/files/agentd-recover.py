@@ -27,8 +27,9 @@ def clean(text, width=60):
     return "".join(c if c.isprintable() else "?" for c in str(text))[:width]
 
 
-def load_records(homes, claude="claude", home=None):
-    """One record per interactive session: account, config_dir, id, name, pid, cwd, started (s), status, bridge."""
+def load_records(homes, claude="claude", home=None, failed=None):
+    """One record per interactive session: account, config_dir, id, name, pid, cwd, started (s), status, bridge.
+    FAILED, a list, gets the account of each home whose listing failed (its sessions are missing from the result)."""
     home = os.path.abspath(home or os.path.expanduser("~"))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
     records = []
@@ -43,6 +44,8 @@ def load_records(homes, claude="claude", home=None):
         except (OSError, subprocess.SubprocessError, ValueError):
             data = None
         if not isinstance(data, list):
+            if failed is not None:
+                failed.append(os.path.basename(config_dir))
             continue
         for entry in data:
             if not isinstance(entry, dict) or entry.get("kind") != "interactive" or not isinstance(entry.get("pid"), int):
@@ -78,22 +81,28 @@ class Refused(Exception):
     pass
 
 
-def resolve(selector, records):
-    """The one record SELECTOR names, from the full records (before anything is cut or cleaned for display)."""
+def resolve(selector, records, failed=()):
+    """The one record SELECTOR names, from the full records (before anything is cut or cleaned for display).
+    With a FAILED account listing only ID@ACCOUNT on another account is safe: a name or prefix may match there too."""
     if not isinstance(selector, str) or not selector or "\n" in selector or "\x00" in selector:
         raise Refused("the selector is one word: a title, an id prefix of at least %d characters, or ID@ACCOUNT" % MIN_PREFIX)
     pick = []
+    qualified = False
     if "@" in selector:
         head, _, account = selector.rpartition("@")
         if len(head) >= MIN_PREFIX and ID_CHARS.fullmatch(head):
             pick = [r for r in records if r["id"].lower().startswith(head.lower()) and r["account"] == account]
             if not pick:
                 raise Refused("no running session with id %s on account %s" % (clean(head, 40), clean(account, 40)))
+            qualified = account not in failed
     if not pick:
         # an id prefix and a title can name different sessions: both count, and more than one is ambiguous
         if len(selector) >= MIN_PREFIX and ID_CHARS.fullmatch(selector):
             pick = [r for r in records if r["id"].lower().startswith(selector.lower())]
         pick += [r for r in records if r["name"] == selector and r not in pick]
+    if failed and not qualified:
+        raise Refused("the session list of %s failed, so %s may match a session there too; use ID@ACCOUNT"
+                      % (", ".join(clean(a, 40) for a in failed), clean(selector, 40)))
     if not pick:
         raise Refused("no running session matches %s" % clean(selector, 40))
     if len(pick) > 1:
@@ -214,9 +223,10 @@ def main(argv):
     if argv[1] == "recover" and argv[3] not in ("--dry-run", "--run"):
         print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2
-    records = load_records(default_homes(), os.environ.get("AGENTD_CLAUDE", "claude"))
+    failed = []
+    records = load_records(default_homes(), os.environ.get("AGENTD_CLAUDE", "claude"), failed=failed)
     try:
-        record = resolve(argv[2], records)
+        record = resolve(argv[2], records, failed)
         if argv[1] == "resolve":
             print(json.dumps({k: record[k] for k in ("id", "account", "name", "pid", "cwd", "status")}))
             return 0
