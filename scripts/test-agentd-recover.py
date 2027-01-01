@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'roles/claude/files/agentd-recover.py'
@@ -77,6 +78,20 @@ class ResolveTests(unittest.TestCase):
             failed = []
             mod.load_records([str(home / '.claude'), str(home / '.claude-per2')], str(fake), home=str(home), failed=failed)
             self.assertEqual(failed, ['.claude-per2'])
+
+    def test_a_home_folder_that_cannot_be_listed_is_named_as_a_failure(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name).resolve()
+            (home / '.claude').mkdir()
+            (home / '.claude-per2/sessions').mkdir(parents=True)
+            failed = []
+            with mock.patch.object(mod.os, 'listdir', side_effect=PermissionError):
+                found = mod.default_homes(str(home), failed)
+            self.assertEqual(found, [str(home / '.claude')])  # the other account is not discovered
+            self.assertEqual(failed, ['(the accounts in the home folder)'])
+            failed = []
+            self.assertEqual(len(mod.default_homes(str(home), failed)), 2)
+            self.assertEqual(failed, [])
 
     def test_id_at_the_wrong_account_says_so(self):
         with self.assertRaises(mod.Refused) as caught:

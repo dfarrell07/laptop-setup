@@ -1417,10 +1417,12 @@ class AgentHandoffTests(unittest.TestCase):
         log = self.home / 'notes.log'
         self.stop_failure(error='rate_limit')  # no notes tool yet: nothing is started
         (record,) = self.failures()
-        asked = self.says(record)
         body = json.loads(record.read_text())
-        record.write_text(json.dumps(dict(body, at=body['at'] + 1)))  # the second failure's rewrite
-        self.stop_failure(error='rate_limit')
+        record.write_text(json.dumps(dict(body, at=body['at'] - 100, mirrored_at=body['at'] - 100)))  # the first failure, earlier
+        asked = self.says(record)
+        self.stop_failure(error='rate_limit')  # the second: the same record with a newer time
+        self.assertEqual(json.loads(record.read_text())['at'], body['at'])
+        self.assertEqual(self.says(record), asked)
         tool = self.home / '.local/bin/agent-notes'
         tool.parent.mkdir(parents=True)
         tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
@@ -1428,6 +1430,38 @@ class AgentHandoffTests(unittest.TestCase):
         tool.chmod(0o755)
         self.run_it('mirror', 'failure', str(record), asked)
         self.assertIn('rate_limit', log.read_text())
+
+    def test_a_delayed_failure_mirror_does_not_copy_a_work_failure_that_differs_only_in_time(self):
+        log = self.home / 'notes.log'
+        self.stop_failure(error='rate_limit')
+        (record,) = self.failures()
+        asked = self.says(record)
+        self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
+        self.stop_failure(error='rate_limit')  # the same session, error and folder, from a work session
+        del self.env['CLAUDE_CODE_USE_VERTEX']
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.run_it('mirror', 'failure', str(record), asked)
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
+
+    def test_a_failure_from_another_folder_is_mirrored_even_within_the_hour(self):
+        """The copy started for the first failure would find another folder in the record, so the second must start its own."""
+        log = self.home / 'notes.log'
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.stop_failure(error='rate_limit')
+        self.stop_failure(error='rate_limit', cwd=str(self.repo / 'other'))
+        for _ in range(100):
+            if log.exists() and log.read_text().count('append --area handoff') >= 2:
+                break
+            time.sleep(0.1)
+        self.assertEqual(log.read_text().count('append --area handoff'), 2)
 
     def test_mirror_failure_refuses_a_symlink(self):
         log = self.home / 'notes.log'

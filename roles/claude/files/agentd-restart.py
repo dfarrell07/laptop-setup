@@ -513,12 +513,14 @@ def main(argv):
     parser.add_argument("--dry-run", action="store_true")
     opts = parser.parse_args(argv[1:])
     markers = Path(home, ".local/state/agent-handoff/restart-ready")
-    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if markers.is_dir() and not markers.is_symlink() else []  # a link could lead anywhere
+    linked = markers.is_symlink()  # never followed: it could lead anywhere
+    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if markers.is_dir() and not linked else []
     env = os.environ.get
     opts.state = env("AGENTD_AGENT_START_STATE", os.path.join(home, ".local/state/agent-start"))
     opts.agent_start = env("AGENTD_AGENT_START", os.path.join(home, ".local/bin/agent-start"))
     opts.back_wait, opts.stay = int(env("AGENTD_BACK_WAIT", BACK_WAIT)), int(env("AGENTD_STAY", STAY))
-    opts.records = lambda failed=None: recover.load_records(recover.default_homes(), env("AGENTD_CLAUDE", "claude"), failed=failed)
+    opts.records = lambda failed=None: recover.load_records(
+        recover.default_homes(failed=failed), env("AGENTD_CLAUDE", "claude"), failed=failed)
     own = Path(home, ".local/state/agentd")
     own.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(own / "restart.lock", "w") as lock:
