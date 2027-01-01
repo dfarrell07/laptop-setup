@@ -2929,6 +2929,25 @@ class AgentStartTrust(AgentStartBase):
         codex.write_text(table.replace('untrusted', 'trusted'))
         self.assertIn('trust=trusted', self.start(*['check', *args[1:]]).stdout)
 
+    def test_a_declined_codex_subfolder_stops_check_and_run_before_tmux(self):
+        self.trust_state()
+        codex = self.out / 'homes/codex personal/config.toml'
+        src = self.repo().rename(self.home / 'src')
+        sub = src / 'sub'
+        start = self.state() / 'worktrees/codex-personal-sub-t1.swarm0/sub'
+        for declined, extra in ((sub, ['--no-worktree']), (sub, []), (start, ['--via', 'swarm'])):
+            args = self.run_args('codex/personal', 'personal', dir=sub, extra=extra)
+            for root in ('', f'[projects.{json.dumps(str(src))}]\ntrust_level = "trusted"\n'):
+                table = root + f'[projects.{json.dumps(str(declined))}]\ntrust_level = "untrusted"\n'
+                codex.write_text(table)
+                for command in ('check', 'run'):
+                    with self.subTest(command=command, extra=extra, root=root):
+                        result = self.start(command, *args[1:])
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn(f'{declined} is listed', result.stderr)
+                        self.assertEqual(codex.read_text(), table)
+                        self.assertFalse((self.home / 'tmux-argv').exists())
+
     def test_a_declined_codex_repository_is_refused_by_check_and_run_for_a_new_worktree_too(self):
         self.trust_state()
         codex = self.out / 'homes/codex personal/config.toml'

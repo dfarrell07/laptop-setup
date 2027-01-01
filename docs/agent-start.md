@@ -148,7 +148,9 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   or a folder between it and the start), is refused with the reason, unless `run` has a terminal, where the session asks
   and you attach. The other guard is for Codex: a folder (or worktree) the owner's `config.toml` lists with a `trust_level` that
   is not `trusted` is never trusted over that choice: `run` and `check` refuse it with nobody at a terminal, and a terminal may
-  answer. A group counts as others unless it is your private group (Fedora's; on macOS `staff` is shared, so a
+  answer. This includes the requested subfolder even under a trusted repository, and the start subfolder in a new
+  worktree. `check` can check that second path in advance for swarm sessions, whose worktree names are predictable.
+  A group counts as others unless it is your private group (Fedora's; on macOS `staff` is shared, so a
   group-writable folder is refused). The folders above it up to your home folder must be yours or root's and not
   writable by others (a sticky `/tmp` is fine) and hold no `.claude`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or
   `GEMINI.md` of someone else's; under a sticky folder such as `/tmp`, someone may still plant one after the check. The
