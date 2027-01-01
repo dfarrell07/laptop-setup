@@ -5929,6 +5929,15 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('did not say', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
 
+    def test_stop_if_no_typing_ends_the_session_once(self):
+        self.started()
+        kills = self.home / 'kills'
+        self.shim_tmux(f'case "$*" in *kill-session*) echo "$*" >> {kills} ;; esac\n')
+        result = self.start('stop', '--if-no-typing', S)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(kills.read_text().splitlines()), 1)
+        self.assertEqual(self.sessions(), [])
+
     def test_an_unattended_restart_refuses_when_tmux_cannot_say_whether_someone_typed(self):
         self.started()
         self.calls()
@@ -5995,7 +6004,7 @@ class AgentStartResume(AgentStartBase):
         self.shim_tmux('case "$*" in *kill-session*) exit 1 ;; esac\n')
         result = self.start('stop', '--if-no-typing', S)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('did not end', result.stderr)
+        self.assertIn('tmux did not confirm it ended', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
         self.assertTrue((self.state() / S / 'meta').exists())
 
