@@ -1078,12 +1078,13 @@ def restart_monitor(hook, p):
 def stop(hook):
     """The read check first: a session sent back for its line hears nothing else; its warning otherwise joins what the
     rest of the hook says, so a session that never confirmed is still held to its standing work."""
-    note_work(hook_path(hook))  # before anything that can block: a work session is marked at every Stop
+    p = hook_path(hook)
+    note_work(p)  # before anything that can block: a work session is marked at every Stop
     ack = ack_hold(hook)
     if ack and "decision" in ack:
         print(json.dumps(ack))
         return
-    out = stop_output(hook)
+    out = stop_output(hook, p)
     if ack:
         also = (out or {}).get("systemMessage")
         out = dict(out or {}, systemMessage=ack["systemMessage"] + (f"\n{also}" if also else ""))
@@ -1146,9 +1147,8 @@ def stop_failure(hook):
         mirror("failure", path, hashlib.sha256(text.encode()).hexdigest())
 
 
-def stop_output(hook):
-    """What the Stop hook answers apart from the read check, or None."""
-    p = hook_path(hook)
+def stop_output(hook, p):
+    """What the Stop hook answers apart from the read check, or None. p: this session's handoff path."""
     out = restart_monitor(hook, p)
     if out:
         return out

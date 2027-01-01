@@ -276,7 +276,7 @@ def main(argv):
             return usage('file takes PATH REGEX [--pid P]')
         try:
             watch = FileWatch(args[0], args[1])
-        except (re.error, OverflowError, ValueError) as e:  # a repeat count too big for the engine, or for int() (4300 digits)
+        except (re.error, OverflowError, ValueError, RecursionError) as e:  # a repeat count too big for the engine or int(), a nest too deep
             return usage(f'bad regex: {e}')
         label = 'a line of ' + ' '.join(args[0].split())
 
