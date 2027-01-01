@@ -646,6 +646,7 @@ run() {
 		esac
 		wait_network
 		wait_keyring
+		started=$SECONDS # the daemon's own uptime: the waits above are not part of it
 		t kill-server 2>/dev/null # a server whose session died: start clean
 		mkdir -p "$LOGDIR"
 		rm -f "$(notconnected_file)"
