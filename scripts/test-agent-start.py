@@ -5619,6 +5619,21 @@ class AgentStartResume(AgentStartBase):
         self.assertFalse((self.state() / S / 'revive-try').exists())  # the sweep took it away: the harness had stayed up
         self.assertEqual(len(self.calls()), 3)
 
+    def test_a_sweep_leaves_the_retry_mark_of_a_later_sweeps_try_alone(self):
+        # the sweep waits RAN_OK seconds without the lock: a later sweep may have made its own try for the session by then
+        self.kept()
+        self.reboot()
+        sweep = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'], env=self.env(AGENT_START_RAN='4'),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        self.assertIn('resumed: ', sweep.stdout.readline())  # the sweep has made its try and now watches the mark
+        time.sleep(0.5)
+        mark = self.state() / S / 'revive-try'
+        self.assertEqual(mark.read_text().split()[1:], ['1'])
+        mark.write_text('3600 7\n')  # the later sweep's try: the harness ending would not clear it
+        out, err = sweep.communicate(timeout=60)
+        self.assertEqual(sweep.returncode, 0, out + err)
+        self.assertEqual(mark.read_text().split(), ['3600', '7'])
+
     def test_a_session_that_fails_every_revive_try_is_left_after_a_few_and_by_name_still_works(self):
         # one that can never start would be tried every 5 minutes for ever, each time with a failure note
         self.kept()
