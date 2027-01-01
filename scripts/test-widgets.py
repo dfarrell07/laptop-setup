@@ -1337,6 +1337,13 @@ class LayoutTests(unittest.TestCase):
         warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]
         self.assertEqual(self.placed(warned, 1280, 700)[0].split('|')[3:], ['6', 'r4'])
 
+    def test_a_warning_behind_a_note_is_not_cut_off(self):
+        rows = [{'text': 'note', 'color': 'dim'}, *self.LINE, {'text': 'late warning', 'color': 'warn'}]
+        beach = [{'title': 'Beach', 'rows': rows, 'scene': {}}]
+        for height in (700, 850):
+            shown = self.placed(beach, 1512, height, rows=True)
+            self.assertEqual(shown[:2], ['late warning|', 'note|'], height)
+
     def test_the_picture_never_crowds_out_alerts_above_a_full_calendar(self):
         alerts = [{'text': 'Tsunami Warning', 'color': 'bad'}] * 4
         beach = {'title': 'Beach', 'scene': {}, 'rows': [*alerts, {'text': 'note'}]}
