@@ -726,6 +726,17 @@ class AgentStartRefusals(AgentStartBase):
                 link.unlink()
                 self.refused(result, 'control characters')
 
+    def test_an_unresolvable_delegate_runs_folder_is_refused_and_an_absent_one_is_not(self):
+        runs = self.home / '.cache/delegate/runs'
+        strange = self.work / 'runs\nfolder'
+        strange.mkdir()
+        runs.parent.mkdir(parents=True, exist_ok=True)
+        runs.symlink_to(strange)
+        self.refused(self.start('check', *self.run_args()[1:], cwd=strange), 'cannot resolve')
+        runs.unlink()
+        result = self.start('check', *self.run_args()[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_documented_prompt_file_check_resolves_only_the_parent_directory(self):
         target = self.work / 'task\nfolder/task'
         target.parent.mkdir()
