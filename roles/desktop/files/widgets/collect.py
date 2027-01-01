@@ -424,10 +424,12 @@ def sea_now(data, depth=3):
         height = number(height, 1)
         # Swift needs a number even when there is no period to show, as for calm water.
         scene['waves'] = {'height': height, 'period': 0, 'text': f'{height:.1f} ft'}
+        if depth > 0:
+            feet = finite(depth / 0.3048)
+            scene['waves'] |= {'depth_ft': feet, 'depth': f'{feet:.0f} ft'}
         period = finite(current['wave_period'])
         if height > 0 and period > 0 and depth > 0:  # the length holds at `depth`, longer in deep water
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
-                               'depth': f'{depth / 0.3048:.0f} ft',
                                # as long as they get, where the water is deep; and they break in about H / 0.78 of water
                                'offshore': number(wavelength(period, 2000) / wavelength(period, depth), 2),
                                'far': f'{wavelength(period, 2000) / 0.3048:.0f} ft', 'breaks': number(height / 0.78, 1)}
@@ -528,7 +530,7 @@ def tide_now(turns, curve, now):
     return {'tide': {'height': number(feet, 2), 'low': min(heights), 'high': max(heights), 'last': last[1],
                      'rising': coming[2] == 'H', 'from': number(low, 2), 'to': number(high, 2),
                      'top': f'{number(high, 1):.1f} ft', 'bottom': f'{number(low, 1):.1f} ft',
-                     'level': f'{number(feet, 1):.1f} ft',
+                     'level': f'{number(feet, 1):.1f} ft', 'at': coming[0],
                      'togo': f"{number(high - at if coming[2] == 'H' else at - low, 1):.1f} of {number(high - low, 1):.1f} ft to go",
                      'until': f"{'high' if coming[2] == 'H' else 'low'} water in {countdown(coming[0] - now)}"}}
 
@@ -601,6 +603,7 @@ def sky_now(sky, place, now, facing=None):
         found = {'up': up, 'bearing': bearing, 'below': coming[1] if coming else up < -0.833}
         if not coming:
             return {**found, **({} if found['below'] else {'past': path(now - 43200, now), 'ahead': path(now, now + 43200)})}
+        found['at'] = coming[0]
         found['text'] = f"{name}{'rise' if coming[1] else 'set'} {countdown(coming[0] - now)}"
         ends = [c for c in crossings if c[0] >= coming[0]] if coming[1] else [
             *[c for c in crossings if c[0] <= now][-1:], coming]

@@ -298,7 +298,8 @@ class CollectTests(unittest.TestCase):
         for extra in ({}, {'wave_period': None}, {'wave_period': 'bad'}, {'wave_period': 1e200}, {'wave_period': 1e-200}):
             with self.subTest(extra=extra):
                 sea = collect.sea_now({'current': {'wave_height': 2, 'sea_surface_temperature': 12, **extra}})
-                self.assertEqual(sea['waves'], {'text': '2.0 ft', 'height': 2, 'period': 0})
+                self.assertEqual(sea['waves'], {'text': '2.0 ft', 'height': 2, 'period': 0,
+                                                'depth': '10 ft', 'depth_ft': 3 / 0.3048})
                 self.assertEqual(sea['water_c'], 12)
         for current, station in (({'sea_surface_temperature': 12}, ''), ({'wave_height': None}, '1234567')):
             card = self.beach(NOW, self.sources(NOW, marine={'current': current}), station=station)
