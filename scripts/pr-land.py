@@ -17,7 +17,6 @@ What it waits for is printed when it changes, a job no runner has started marked
 for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
 --no-merge)."""
 import argparse
-from collections import namedtuple
 import functools
 import json
 import re
@@ -39,7 +38,7 @@ def gh(args, repo=None, check=True):
     return done
 
 
-def view(number, repo, fields='state,mergeable,headRefOid,baseRefName,mergeCommit'):
+def view(number, repo, fields='state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit'):
     # the API drops now and then: three tries before giving up
     for attempt in range(3):
         done = gh(['pr', 'view', str(number), '--json', fields], repo, check=False)
@@ -58,45 +57,8 @@ def check_base(data, expected, number):
     return base
 
 
-# gh pr view omits the producer and workflow identity. Read both on the exact head we inspected.
-ROLLUP = """
-query($owner: String!, $repo: String!, $head: GitObjectID!, $endCursor: String) {
-  repository(owner: $owner, name: $repo) {
-    object(oid: $head) {
-      ... on Commit {
-        statusCheckRollup {
-          contexts(first: 100, after: $endCursor) {
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              ... on CheckRun { name status conclusion checkSuite { app { databaseId } workflowRun { url } } }
-              ... on StatusContext { context state }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-"""
-
-
-def rollup(repo, head):
-    owner, name = (repo or '{owner}/{repo}').split('/')
-    field = '-f' if repo else '-F'  # gh expands repository placeholders in typed fields
-    done = gh(['api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + ROLLUP,
-               field, 'owner=' + owner, field, 'repo=' + name, '-f', 'head=' + head])
-    items = []
-    for page in json.loads(done.stdout):
-        result = page['data']['repository']['object']['statusCheckRollup']
-        if result is not None:
-            items.extend(result['contexts']['nodes'])
-    return items
-
-
-def replaced(repo, head, number):
-    """The newest run of the same workflow and event for each older run on HEAD, by the older run's id. A PR closed and
-    reopened has several runs on one commit, and GitHub keeps the checks of all of them. A run for another event replaces
-    nothing: a manually started run skips the steps that only a pull request's run has."""
+def latest_runs(repo, head, number):
+    """Map each run of this PR on the head to its workflow's latest run, including reruns with the same ID."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100', '--paginate', '--slurp'])
     runs = (run for page in json.loads(done.stdout) for run in page['workflow_runs'])
@@ -104,61 +66,47 @@ def replaced(repo, head, number):
     for run in sorted(runs, key=lambda run: -run['id']):
         prs = run.get('pull_requests') or []
         repo_id = (run.get('repository') or {}).get('id')
-        if len(prs) != 1 or not repo_id or prs[0].get('number') != number or (
+        if run['event'] != 'pull_request' or len(prs) != 1 or not repo_id or prs[0].get('number') != number or (
                 ((prs[0].get('base') or {}).get('repo') or {}).get('id') != repo_id):
             continue  # no unambiguous link to this PR
-        newer = newest.setdefault((repo_id, run['workflow_id'], run['event']), run)
-        if newer is not run:
-            out[str(run['id'])] = newer
+        out[str(run['id'])] = newest.setdefault(run['workflow_id'], run)
     return out
 
 
-Check = namedtuple('Check', 'name app run pending result')
-
-
-def check(item):
-    if 'context' in item:
-        return Check(item['context'], None, None, item['state'] in ('PENDING', 'EXPECTED'), item['state'])
-    suite = item['checkSuite']
-    app = (suite['app'] or {}).get('databaseId')
-    # Only GitHub's workflow association identifies an Actions job. A status can link anywhere.
-    workflow = suite['workflowRun']
-    run = re.search(r'/actions/runs/(\d+)', workflow['url']) if workflow else None
-    if workflow and not run:
-        raise RuntimeError(f"cannot identify the Actions run for {item['name']}")
-    return Check(item['name'], app, run.group(1) if run else None, item['status'] != 'COMPLETED', item.get('conclusion'))
-
-
 def checks(items, repo, head, number, needed):
-    """Evaluate the current jobs, keeping each required producer distinct."""
-    jobs = [check(item) for item in items]
-    newer = replaced(repo, head, number) if any(job.run for job in jobs) else {}
-    seen = {(job.name, job.app, job.run) for job in jobs}
+    jobs = []
+    for item in items:
+        match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or '')
+        jobs.append((item.get('name') or item.get('context'), match.group(1) if match else None, item))
+    latest = latest_runs(repo, head, number) if any(run for _, run, _ in jobs) else {}
+    seen = {(name, run) for name, run, _ in jobs}
+    needed = needed | {name for name, _ in seen if name in AGGREGATES}
     missing = needed.copy()
     pending, bad = [], []
-    for job in jobs:
-        name, app, run, waiting, result = job
-        keys = {(name, app), (name, None)}
-        strict = name in AGGREGATES or not needed.isdisjoint(keys)
-        failed = result in BAD or (strict and result != 'SUCCESS')
-        replacement = newer.get(run)
-        if replacement:
-            if replacement['status'] != 'completed':
-                pending.append((name, str(replacement['id'])))
+    for name, run, item in jobs:
+        strict = name in needed
+        result = item.get('conclusion') if 'status' in item else item['state']
+        current = latest.get(run)
+        latest_id = str(current['id']) if current else run
+        if current and current['status'] != 'completed' and (strict or latest_id != run):
+            pending.append((name, latest_id))
+            continue
+        if latest_id != run:
+            if (name, latest_id) in seen:
                 continue
-            if (name, app, str(replacement['id'])) in seen:
-                continue  # evaluate only the replacement job
-            if strict:
-                bad.append((name, None))  # no passing job, and rerunning the old run cannot help
-            elif failed and replacement.get('conclusion') != 'success':
+            if strict:  # the replacement ended without reporting this job
+                bad.append((name, None))
+            elif result in BAD and current.get('conclusion') != 'success':
                 bad.append((name, run))
             continue
-        missing -= keys
-        if waiting:
+        if run and not current and result == 'SUCCESS':
+            continue  # a manual run or another PR cannot supply a required success
+        missing.discard(name)
+        if item.get('status', 'COMPLETED') != 'COMPLETED' or result in ('PENDING', 'EXPECTED'):
             pending.append((name, run))
-        elif failed:
+        elif result in BAD or (strict and result != 'SUCCESS'):
             bad.append((name, run))
-    pending.extend((name, None) for name, _ in missing)
+    pending.extend((name, None) for name in missing)
     return pending, bad
 
 
@@ -192,29 +140,22 @@ def cancel_superseded(repo, number, say, cancelled):
 
 
 def required(repo, base):
-    """Union of (context, app id or None for any source) from protection and active branch rules."""
+    """Names that need literal SUCCESS. GitHub enforces producer pins at the final merge gate."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     branch = quote(base, safe='')
-    done = gh(['api', f'{path}/branches/{branch}/protection/required_status_checks'], check=False)
-    needed = set()
-    if done.returncode:
-        if 'HTTP 404' not in done.stderr or not ('Branch not protected' in done.stderr or
-                                                'Required status checks not enabled' in done.stderr):
-            return None
-    else:
-        protection = json.loads(done.stdout)
-        needed.update((item['context'], item.get('app_id')) for item in protection.get('checks', []))
-        # Older protection responses only have contexts. Never weaken a pin with its legacy duplicate.
-        needed.update((name, None) for name in set(protection['contexts']) - {name for name, _ in needed})
+    done = gh(['api', f'{path}/branches/{branch}/protection/required_status_checks', '--jq', '.contexts[]'], check=False)
+    if done.returncode and not ('HTTP 404' in done.stderr and ('Branch not protected' in done.stderr or
+                                                              'Required status checks not enabled' in done.stderr)):
+        return None
+    needed = set(done.stdout.splitlines()) if not done.returncode else set()
     done = gh(['api', f'{path}/rules/branches/{branch}', '--paginate', '--slurp'], check=False)
     if done.returncode:
         return None
     for page in json.loads(done.stdout):
         for rule in page:
             if rule['type'] == 'required_status_checks':
-                for item in rule['parameters']['required_status_checks']:
-                    needed.add((item['context'], item.get('integration_id')))
-    return {(name, None if app == -1 else app) for name, app in needed}
+                needed.update(item['context'] for item in rule['parameters']['required_status_checks'])
+    return needed
 
 
 def check_merged(data, base, head, number):
@@ -230,7 +171,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
     deadline = clock() + args.timeout
     reruns = {}
     awaiting_reset, stale, policy_waits = False, 0, 0
-    needed, lookups = None, 0
+    lookups = 0
     shown, cancelled = None, set()
     while True:
         data = view(number, repo)
@@ -247,13 +188,12 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
-        if needed is None:
-            needed = required(repo, base)
-            lookups += 1
-            if needed is None and lookups >= 3:
-                say('cannot read the required checks of the base branch: retry later')
-                return 3
-        items = rollup(repo, data['headRefOid'])
+        needed = required(repo, base)
+        lookups = lookups + 1 if needed is None else 0
+        if lookups >= 3:
+            say('cannot read the required checks of the base branch: retry later')
+            return 3
+        items = data.get('statusCheckRollup') or []
         waiting_jobs, bad = checks(items, repo, data['headRefOid'], number, needed or set())
         pending = list(dict.fromkeys(name for name, _ in waiting_jobs))
         if not items and not args.allow_no_checks:
@@ -271,6 +211,15 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if bad and not flaky:  # a hard failure does not wait for the rest
             say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
             return 1
+        if not pending and not bad and not args.no_merge:
+            final = view(number, repo, 'baseRefName,mergeStateStatus')
+            check_base(final, base, number)
+            verdict = final.get('mergeStateStatus')
+            if verdict == 'UNKNOWN':
+                pending.append('GitHub merge state UNKNOWN')
+            elif verdict not in ('CLEAN', 'HAS_HOOKS', 'UNSTABLE'):
+                say(f'#{number}: GitHub merge state {verdict}, refusing to merge')
+                return 2 if verdict == 'DIRTY' else 1
         if pending:
             held = {item['name'] for item in items if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
             waiting = ', '.join(f'{name} (queued)' if name in held else name
@@ -306,7 +255,6 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if args.no_merge:
             say(f'#{number}: all checks passed')
             return 0
-        check_base(view(number, repo, 'baseRefName'), base, number)
         # --match-head-commit: a push after the last look is not merged untested
         done = gh(['pr', 'merge', str(number), '--' + args.method, '--match-head-commit', args.reviewed_head], repo, check=False)
         if done.returncode:
