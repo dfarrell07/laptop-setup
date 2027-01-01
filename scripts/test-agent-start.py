@@ -4385,6 +4385,27 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         result = self.start('check', *self.run_args(extra=['--settings', str(other)])[1:])
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def macos_ls_is(self, stub):
+        """The script's macOS choice of ls (/bin/ls, which cannot be stubbed on PATH) points at a stub."""
+        script = self.out / 'agent-start'
+        text = script.read_text()
+        self.assertIn('ls=/bin/ls', text)
+        self.addCleanup(script.write_text, text)  # the script is the class's, shared by its other tests
+        script.write_text(text.replace('ls=/bin/ls', f'ls={stub}'))
+
+    def test_on_macos_an_acl_listing_that_fails_is_refused_not_read_as_no_acl(self):
+        f = self.settings_file()
+        a = self.folder()
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        (self.bin / 'uname').chmod(0o755)
+        stub = self.bin / 'ls'
+        stub.write_text('#!/bin/bash\ncase " $* " in *" -led "*) exit 1 ;; esac\n'
+                        '/bin/ls "$@" | sed -E "s#^([-dl][rwx-]{9})[.+@]? #\\1@ #"\n')
+        stub.chmod(0o755)
+        self.macos_ls_is(stub)
+        for extra in (['--settings', str(f)], ['--add-dir', str(a)]):
+            self.refusal(extra, text='cannot list the ACL', check=True)
+
     def test_on_macos_an_at_sign_after_the_mode_is_an_acl_only_when_ls_led_lists_entries(self):
         # macOS shows @ for extended attributes (every new file there has one) and the ACL lines only to ls -led
         f = self.settings_file()
@@ -4398,6 +4419,7 @@ class AgentStartAddDirAndSettings(AgentStartBase):
             '/bin/ls "$@" | sed -E "s#^([-dl][rwx-]{9})[.+@]? #\\1@ #"\n'
             'case " $* " in *" -led "*) case $last in %s | %s) echo " 0: user:x allow read" ;; esac ;; esac\n' % (f, a))
         stub.chmod(0o755)
+        self.macos_ls_is(stub)
         self.refusal(['--settings', str(f)], text='has an ACL', check=True)
         self.refusal(['--add-dir', str(a)], text='has an ACL', check=True)
         self.refusal(['--add-dir', str(a)], text='has an ACL')
@@ -4507,6 +4529,7 @@ class AgentStartAddDirAndSettings(AgentStartBase):
                         f'  [ -e "{self.work}/acl" ] && echo " 0: user:other allow read" ;;\n'
                         '*) /bin/ls "$@" | sed -E "s/^([-dl][rwx-]{9})[.+]? /\\1@ /" ;;\nesac\nexit 0\n')
         stub.chmod(0o755)
+        self.macos_ls_is(stub)
         uname = self.bin / 'uname'
         for system, asks in (('Darwin', True), ('Linux', False)):
             uname.write_text(f'#!/bin/sh\necho {system}\n')
