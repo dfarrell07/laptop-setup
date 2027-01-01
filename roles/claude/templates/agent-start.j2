@@ -1147,6 +1147,8 @@ lock_for_cleanup() {
 	LOCK_WAIT=$was
 	# reap never ends a kept session: it stays until stop
 	if [ "$rc" = 0 ]; then :
+	elif [ "$(cat "$STATE/$SESSION/attempt" 2>/dev/null)" != "$ATTEMPT" ]; then
+		echo "note: another agent-start holds the lock, and $SESSION is not the session this run started: left as it is" >&2
 	elif kept "$SESSION"; then
 		CLEANUP_LEFT=$SESSION # said on the last line of a refused start, for a caller that must not read the screen
 		echo "note: another agent-start holds the lock, so $SESSION was left in place (kept: agent-start stop $SESSION ends it)" >&2
@@ -1159,7 +1161,7 @@ lock_for_cleanup() {
 cleanup_own_attempt() {
 	lock_for_cleanup || return 0
 	if [ "$(cat "$sdir/attempt" 2>/dev/null)" = "$ATTEMPT" ]; then
-		cleanup "$@"
+		cleanup "$@" || { CLEANUP_LEFT=$SESSION; return 1; } # tmux did not confirm it ended: the session is still there
 	else
 		log "left $SESSION: it is not the session this run started"
 	fi

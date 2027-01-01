@@ -210,13 +210,8 @@ queue_login() {
 # ends [login] or [limit]. A failed start whose cleanup could not get the lock leaves its kept session and says so on that line, after
 # "; left in place: NAME"
 account_refused() {
-	local login what='nothing started' left=''
-	case $2 in
-	*'; left in place: '*)
-		left=${2#*'; left in place: '}
-		left=${left%% *}
-		case $left in *[!A-Za-z0-9_.-]*) left='' ;; esac ;;
-	esac
+	local login what='nothing started' left
+	left=$(left_in_place "$2")
 	[ -z "$left" ] || what="session $left was left in place, not ended (agentd status $left, then agentd stop $left, before you start again)"
 	case $2 in
 	*'[limit]')
@@ -225,6 +220,18 @@ account_refused() {
 		login=$(login_name "$1") &&
 			echo "agentd: $1 is signed out: $what; $(queue_login "agentd-login-$login" "$login" "sign the $login account in again"). Never switch accounts on your own" >&2 ;;
 	*) echo "agentd: $1 is signed out or at its limit: $what. Tell Daniel, and never switch accounts on your own" >&2 ;;
+	esac
+}
+
+# The session a refused start left, from agent-start's last line $1 (empty when none, or a name that is not one)
+left_in_place() {
+	local left
+	case $1 in
+	*'; left in place: '*)
+		left=${1#*'; left in place: '}
+		left=${left%% *}
+		case $left in *[!A-Za-z0-9_.-]*) left='' ;; esac
+		printf '%s\n' "$left" ;;
 	esac
 }
 
@@ -291,7 +298,7 @@ reconcile() {
 
 # Upkeep's step: start the developer of each queued claim, then list the pull requests that are ready. Never fails the run
 dispatch() {
-	local claims id dir prompt out err rc session name top
+	local claims id dir prompt out err rc session name top left
 	[ -x "$ISSUE" ] || return 0
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || return 0
 	reconcile
@@ -320,8 +327,10 @@ dispatch() {
 				"$AGENT_START" stop "$session" </dev/null >/dev/null 2>&1
 			fi ;;
 		3)
-			account_refused claude/personal "$(tail -n 1 "$err")" # run ended the session it began
-			issue requeue "$id" ;;
+			account_refused claude/personal "$(tail -n 1 "$err")" # run ended the session it began, unless it says it left one
+			left=$(left_in_place "$(tail -n 1 "$err")")
+			# a session left in place would refuse the next start of this name: the claim waits (launching) for reconcile to end it
+			if [ -z "$left" ] || "$AGENT_START" stop "$left" </dev/null >/dev/null 2>&1; then issue requeue "$id"; fi ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
 		*) # a start that failed ended what it began (a harness that exited at once too, for this caller); a refusal (the name
 			# is taken by a session that is not this claim's) left it alone
