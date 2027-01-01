@@ -1348,6 +1348,43 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                                                        '--name', 't2', '--group', 'work', '--prompt-file',
                                                        str(self.prompt)).stderr)
 
+    def test_start_refuses_a_folder_in_a_repository_that_reaches_above_the_roots(self):
+        # the configured root is inside a larger repository: its worktree would hold every file of that repository
+        outer = self.roots
+        git('init', '-q', '-b', 'main', str(outer), cwd=self.work)
+        self.addCleanup(shutil.rmtree, str(outer / '.git'), True)
+        plain = self.roots / 'src/plain'
+        plain.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, str(plain), True)
+        (plain / 'ok').write_text('1\n')
+        (self.roots / 'secret').write_text('2\n')
+        git('add', '-A', cwd=outer)
+        git('-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'a', cwd=outer)
+        result = self.manager('start', '--pair', 'claude/personal', '--dir', str(plain), '--name', 't1', '--content', 'auto',
+                              '--prompt-file', str(self.prompt))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('top folder', result.stderr)
+        self.assertTrue(self.no_calls())
+
+    def test_a_path_through_a_link_and_dotdot_is_the_folder_the_shell_reaches(self):
+        src = self.roots / 'src'
+        nested = src / 'nested'
+        (nested / 'child').mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, str(nested), True)
+        self.addCleanup((src / 'link').unlink)
+        near = self.repo('ra')
+        self.repo('rb', under=nested)
+        (nested / 'rb').rename(nested / 'ra')
+        (src / 'link').symlink_to(nested / 'child')
+        # src/link/../ra: the link first (to src/nested/child), then .. is src/nested, so ra is src/nested/ra, not src/ra
+        result = self.manager('start', '--pair', 'claude/personal', '--dir', str(src / 'link/../ra'), '--name', 't1',
+                              '--content', 'auto', '--prompt-file', str(self.prompt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, _, cwd = self.call('claude')
+        common = git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=Path(cwd)).stdout.decode().strip()
+        self.assertEqual(Path(common), nested / 'ra/.git')  # the worktree belongs to the repository the shell reaches
+        self.assertNotEqual(near, nested / 'ra')  # two different repositories share the name
+
     def test_tilde_roots_are_expanded(self):
         text = (self.out / 'agentd-tilde').read_text()
         line = next(x for x in text.splitlines() if x.startswith('ROOTS='))
