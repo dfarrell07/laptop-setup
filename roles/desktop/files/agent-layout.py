@@ -27,6 +27,7 @@ NAME = re.compile(r"^[A-Za-z0-9._-]{1,24}$")
 SAFE_WS = re.compile(r'^[^"\\;\x00-\x1f]{1,64}$')  # a workspace name safe inside "..." in a command
 # Workspaces after 10 (key 0) are letters, one key each: the ones no window-manager binding needs
 LETTERS = "ACGIMNOPTUXYZ"
+DIGITS = {str(n): n for n in range(1, 11)}
 LETTER_SLOTS = {f"{n}:{key}": n for n, key in enumerate(LETTERS.lower(), 11)}
 AGENTS = {"claude", "codex", "agy"}
 TMUX_CLIENTS = {"tmux", "tmux: client"}  # a client's process name: Linux retitles it, macOS shows the binary
@@ -84,16 +85,16 @@ def label(n):
 
 def number(name):
     """Number of a bare workspace, including a default letter label. Bare letters belong to AeroSpace only."""
-    if name.isascii() and name.isdigit():
-        return int(name) if len(name) <= 2 and (int(name) <= 10 or not MACOS) else None
+    if name in DIGITS:
+        return DIGITS[name]
     if MACOS:
         return 11 + LETTERS.index(name) if len(name) == 1 and name in LETTERS else None
     return LETTER_SLOTS.get(name)
 
 
 def workspace_name(n, project):
-    """A letter keeps its single-key label. Other Linux workspaces keep their project names."""
-    return label(n) if 11 <= n <= last_workspace() else f"{n}:{project}"
+    """Only digit workspaces take the project's name."""
+    return f"{n}:{project}" if n <= 10 else label(n)
 
 
 def order_sides(projects, reserved):
@@ -352,17 +353,14 @@ class Model:
     def __init__(self, tree, classify_window, project_names=None):
         self.nodes, self.parent, self.ws_of = {}, {}, {}
         self.workspaces = {}  # name -> workspace node
-        self.by_number = collections.defaultdict(list)
         self.ws_projects = {}
         self.letter_marks = collections.defaultdict(dict)  # slot -> mark -> project, including windows moved away
-        self.marked_windows = set()
         self.focused = self.focused_ws = None
         self.floating = set()
         self._index(tree, None, None, False)
         if project_names is not None:  # include live projects before classifying named browsers
             project_names.update(self.ws_projects.values())
         self.windows = {}
-        unmarked = collections.defaultdict(set)
         for cid, n in self.nodes.items():
             if n.get("type") in ("con", "floating_con") and not n.get("nodes") and self.ws_of.get(cid) \
                     and (n.get("pid") or n.get("window")):
@@ -373,19 +371,6 @@ class Model:
                 if not w["floating"]:
                     w.update(classify_window(w))
                 self.windows[cid] = w
-                if w["project"] and cid not in self.marked_windows:
-                    unmarked[w["workspace"]].add(w["project"])
-        # Before letter bindings, project "a" could be on 11 or 11:a. Only the windows
-        # can distinguish that second case from an unclaimed letter key.
-        for slot in range(11, last_workspace() + 1):
-            names = self.by_number.get(slot, [])
-            if len(names) != 1 or names[0] in self.ws_projects:
-                continue
-            ws = names[0]
-            if len(unmarked[ws]) == 1:
-                project, = unmarked[ws]
-                if ws in (str(slot), f"{slot}:{project}"):
-                    self.ws_projects[ws] = project
 
     def _index(self, n, parent, ws, floating):
         cid = n.get("id")
@@ -393,19 +378,17 @@ class Model:
             ws = n.get("name")
             if ws != "__i3_scratch":
                 self.workspaces[ws] = n
-                self.by_number[self.ws_number(ws)].append(ws)
                 prefix, _, project = (ws or "").partition(":")
-                if ws not in LETTER_SLOTS and number(prefix) is not None and NAME.fullmatch(project):
+                if prefix in DIGITS and NAME.fullmatch(project):
                     self.ws_projects[ws] = project
         for mark in n.get("marks") or []:
             # The id makes the mark unique, but i3 assigns new container ids on restart.
             match = re.fullmatch(r"_al_([0-9]{2})_[0-9]+_(.+)", mark)
             if match and NAME.fullmatch(match[2]):
                 slot, project = int(match[1]), match[2]
-                self.marked_windows.add(cid)
                 self.letter_marks[slot][mark] = project
                 if LETTER_SLOTS.get(ws) == slot:
-                    # Conflicts left by an older daemon have no timestamps. Break ties by project name.
+                    # Break ties between conflicting marks independently of tree order.
                     self.ws_projects[ws] = min(project, self.ws_projects.get(ws, project))
         if cid is not None:
             self.nodes[cid] = n
@@ -461,7 +444,7 @@ class Model:
             return num if num >= 0 else None
         # Without an IPC number (e.g. a proposed name), read the leading ASCII digits.
         prefix = re.match(r"[0-9]+", name or "")
-        return number(prefix[0]) if prefix else None
+        return int(prefix[0]) if prefix and len(prefix[0]) <= 2 else None
 
     def ws_project(self, name):
         return self.ws_projects.get(name)
@@ -494,19 +477,11 @@ def target_workspace(model, project, config):
     project's agents, then the lowest number with no window at all.
     A reserved workspace is never a project's, whatever it is named."""
     reserved = set(config["reserved_workspaces"])
-    by_number = model.by_number
-
-    def adopt(old):
-        name = workspace_name(model.ws_number(old), project)
-        return name, old if name != old else None
-
     name = project_workspace(model, project, config)
     if name:
-        n = model.ws_number(name)
-        if n in range(11, last_workspace() + 1) and len(by_number[n]) == 1:
-            return adopt(name)
         return name, None
-    claimed = {n for n, names in by_number.items() if len(names) > 1 or model.ws_project(names[0])}
+    # A custom name (even "11mail") occupies its number, as does a marked letter.
+    claimed = {model.ws_number(ws) for ws in model.workspaces if number(ws) is None or model.ws_project(ws)}
     pins = {p["workspace"]: p["name"] for p in config["projects"] if p.get("workspace")}
 
     def adoptable(name):
@@ -515,27 +490,24 @@ def target_workspace(model, project, config):
             and all(w["project"] == project for w in model.agents(ws=name))
 
     def empty(name):
-        node = model.workspaces[name]
+        node = model.workspaces.get(name, {})
         return not node.get("nodes") and not node.get("floating_nodes")
 
+    def adopt(bare):
+        name = workspace_name(number(bare), project)
+        return name, bare if name != bare and bare in model.workspaces else None
+
     pinned = next((n for n, name in pins.items() if name == project), None)
-    if pinned and pinned not in claimed:
-        here = by_number.get(pinned)
-        if not here:
-            return workspace_name(pinned, project), None
-        if number(here[0]) == pinned:
-            return adopt(here[0])
+    if pinned and pinned not in claimed | reserved:
+        return adopt(label(pinned))
     held = sorted({w["workspace"] for w in model.agents(project) if adoptable(w["workspace"])}, key=number)
     if held:
         return adopt(held[0])
     for n in range(1, last_workspace() + 1):
         if n in claimed | reserved or pins.get(n, project) != project:
             continue
-        here = by_number.get(n)
-        if not here:
-            return workspace_name(n, project), None
-        if number(here[0]) == n and empty(here[0]):
-            return adopt(here[0])
+        if empty(label(n)):
+            return adopt(label(n))
     return None, None
 
 
@@ -856,7 +828,7 @@ class Layout:
                 return None, False
         elif name not in model.workspaces:
             self._assign_output(name, model.ws_number(name))
-        return name, model.ws_project(rename or name) == project
+        return name, model.ws_project(name) == project
 
     def _mark_letter(self, model, ws, wid, project):
         # Like the tab-group marks, this survives reload and is visible to a separate tidy process.
@@ -881,6 +853,14 @@ class Layout:
         if output in known:  # a rule for a monitor that is not plugged in is the WM config's to apply
             self.ipc.run(f'workspace "{name}" output {output}')
 
+    def _placement_model(self, w, ws):
+        # During the output lookup or rename a window can close, change project or be moved by hand.
+        m = self.model(reuse_procs=True)
+        current = m.windows.get(w["id"])
+        if current and current["workspace"] in (w["workspace"], ws) and current["project"] == w["project"]:
+            return m
+        return None
+
     def place_agent(self, wid, follow=None, reuse_procs=False, open_shell=True):
         """Move one agent window to its project's workspace and fit it in; True when it moved. reuse_procs: the
         caller scanned /proc a moment ago (see model())."""
@@ -891,10 +871,8 @@ class Layout:
         ws, existed = self.ensure_workspace(m, w["project"])
         if not ws:
             return False
-        m = self.model(reuse_procs=True)
-        # During the output lookup or rename a window can close or be moved by hand.
-        current = m.windows.get(wid)
-        if not current or current["workspace"] not in (w["workspace"], ws) or current["project"] != w["project"]:
+        m = self._placement_model(w, ws)
+        if not m:
             return False
         how = placement(m, wid, ws, self.config)
         had_focus = m.focused == wid
@@ -993,16 +971,19 @@ class Layout:
         project = w.get("project")
         if not project:
             return False
-        current = project_workspace(m, project, self.config)
+        ws = project_workspace(m, project, self.config)
         # `tidy` takes one off a reserved workspace even when its project has no agent left
         stranded = off_reserved and m.ws_number(w["workspace"]) in self.config["reserved_workspaces"]
-        if not stranded and (not current or not m.agents(project, current)):
+        if stranded and not ws:
+            ws, _ = self.ensure_workspace(m, project)
+        if not ws or not (stranded or m.agents(project, ws)):
             return False
-        ws, _ = self.ensure_workspace(m, project)
-        if not ws:
+        m = self._placement_model(w, ws)
+        if not m:
             return False
-        self.shell_wanted.pop(project, None) if w["kind"] == "shell" else None
-        if w["workspace"] not in (current, ws) and not self.ipc.run(f'[con_id={wid}] move container to workspace "{ws}"'):
+        if w["kind"] == "shell":
+            self.shell_wanted.pop(project, None)
+        if m.windows[wid]["workspace"] != ws and not self.ipc.run(f'[con_id={wid}] move container to workspace "{ws}"'):
             return False
         self._mark_letter(m, ws, wid, project)
         self.arrange(ws, project, only={wid})

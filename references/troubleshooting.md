@@ -248,12 +248,14 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 - **Bar too wide for the screen:** the Linux bar's text is right-aligned, so when it runs to the screen's width it covers the
   workspace buttons and then the first fields. The fields are kept short (agents show the provider names without "AI";
   disks show the unit once when free and total share it), and the gap after each field is 5 px instead of swaybar's 9
-  (`desktop_i3status_separator_width`; 9 leaves it alone). The text also follows the workspaces open now
-  and the display (`desktop_i3status_fit`): each update takes the width of the least wide active, powered output
-  (`swaymsg -t get_outputs` with `jq`, over `desktop_i3status_cell_px` per character; swaybar shows one text on every output)
-  less the workspace buttons from `swaymsg -t get_workspaces` (visible label length plus 2 per button after stripping
-  number prefixes). It can lag a workspace or monitor change by up to 2 s. Without sway or `jq` it assumes
-  `desktop_i3status_fallback_chars` and ten buttons. The text can run over the resize mode box and tray icons
+  (`desktop_i3status_separator_width`; 9 leaves it alone). With `desktop_i3status_fit` enabled, the bar uses
+  `swaymsg` when `SWAYSOCK` is nonempty and `i3-msg` otherwise. It reads `get_workspaces` every update and
+  `get_outputs` every 15 s. For each active, powered output it divides the width by `desktop_i3status_cell_px`
+  and subtracts the visible label length plus 2 per workspace button (`11:a` shows as `a`).
+  The output with the least space left sets the text width.
+  Without output widths it uses `desktop_i3status_fallback_chars` minus the widest row of buttons.
+  Without workspace data or `jq` it reserves 30 characters of that fallback width for ten buttons.
+  The text can run over the resize mode box and tray icons
   because the calculation excludes them. The laptop panel alone gets
   short text, a monitor alone long text, both the shorter of the two. With few workspaces open the clear text shows (`Claude 5 Codex 1 Gemini 1`, `LOAD` with three averages); with more it
   is shorter a level at a time (the network totals go only if the last is still too long; no other field goes): shorter names (`CLD 5 CDX 1 AGY 1`, `VOL off`); no units (`%`, `°C`, the disk's

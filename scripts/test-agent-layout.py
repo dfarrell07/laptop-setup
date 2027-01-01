@@ -145,13 +145,12 @@ class SideTests(unittest.TestCase):
             al.order_sides(projects, [1])
         self.assertEqual(projects[-1]["workspace"], 10)
 
-    def test_bare_letters_only_on_macos_and_high_numbers_still_work_on_linux(self):
-        with unittest.mock.patch.object(al, "MACOS", False):
-            self.assertEqual((al.number("C"), al.number("11")), (None, 11))
-            self.assertEqual([al.workspace_name(n, "ls") for n in (11, 24)], ["11:a", "24:ls"])
-            self.assertEqual(al.label(24), "24")
-        with unittest.mock.patch.object(al, "MACOS", True):
-            self.assertEqual((al.number("C"), al.number("11")), (12, None))
+    def test_letter_labels_match_each_window_manager(self):
+        for mac, label, other in ((False, "12:c", "C"), (True, "C", "12:c")):
+            with unittest.mock.patch.object(al, "MACOS", mac):
+                self.assertEqual(al.label(12), label)
+                self.assertEqual(al.number(label), 12)
+                self.assertIsNone(al.number(other))
 
     def test_the_row_gets_longer_into_the_letters(self):
         for mac in (False, True):
@@ -290,41 +289,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(al.target_workspace(model(t, {}), "new", CONFIG), (None, None))
 
     def test_letter_defaults_are_not_project_names(self):
-        config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}])
-        for bare, rename in (("11", "11"), ("11:a", None)):
-            m = model(Tree().workspace(bare).workspace("12:c"), {})
-            self.assertEqual(al.target_workspace(m, "demo", config), ("11:a", rename))
-            self.assertEqual(al.target_workspace(m, "c", config), ("2:c", None))
-        m = model(Tree().workspace("11:other").workspace("A"), {})
-        self.assertEqual(al.target_workspace(m, "demo", config), ("2:demo", None))
-        self.assertEqual(al.target_workspace(m, "other", config), ("11:a", "11:other"))
-
-    def test_upgrade_keeps_a_project_together_on_eleven(self):
-        # The old allocator renamed bare 11 to 11:a for a project literally named a.
-        for ws, project, rename in (("11", "demo", "11"), ("11:a", "a", None)):
-            for kind in ("agent", "shell"):
-                with self.subTest(ws=ws, kind=kind):
-                    m = model(Tree().workspace(ws, (5, 1)).workspace("2", (6, 2)),
-                              {5: (kind, project), 6: ("agent", project)})
-                    self.assertEqual(al.target_workspace(m, project, CONFIG), ("11:a", rename))
-                    config = dict(CONFIG, projects=[{"name": project, "workspace": 3}, {"name": "new", "workspace": 11}])
-                    self.assertEqual(al.target_workspace(m, "new", config), ("1:new", None))
-                    self.assertEqual(al.target_workspace(m, project, config), ("11:a", rename))
-
-    def test_legacy_project_workspace_is_renamed_in_place(self):
-        layout = al.Layout(unittest.mock.Mock(), CONFIG)
-        m = model(Tree().workspace("11:demo", (5, 1)), {5: ("agent", "demo")})
-        self.assertEqual(layout.ensure_workspace(m, "demo"), ("11:a", True))
-        layout.ipc.run.assert_called_once_with('rename workspace "11:demo" to "11:a"')
-
-    def test_browser_joining_a_legacy_workspace_uses_its_letter(self):
-        layout = al.Layout(unittest.mock.Mock(), CONFIG)
-        m = model(Tree().workspace("11:demo", (5, 1)).workspace("2", (6, 2)),
-                  {5: ("agent", "demo"), 6: ("browser", "demo")})
-        layout.model = unittest.mock.Mock(return_value=m)
-        self.assertTrue(layout.place_aux(6))
-        layout.ipc.run.assert_any_call('rename workspace "11:demo" to "11:a"')
-        layout.ipc.run.assert_any_call('[con_id=6] move container to workspace "11:a"')
+        config = dict(CONFIG, projects=[{"name": "demo", "workspace": 11}, {"name": "c", "workspace": 3}])
+        m = model(Tree().workspace("11:a").workspace("12:c", (5, 1)), {5: ("agent", "c")})
+        self.assertEqual(al.target_workspace(m, "demo", config), ("11:a", None))
+        self.assertIsNone(m.ws_project("12:c"))
+        self.assertEqual(al.target_workspace(m, "c", config), ("3:c", None))
 
     def test_compositor_number_blocks_a_pin_and_a_free_slot(self):
         tree = Tree().workspace("11mail", (5, 1)).build()
@@ -337,7 +306,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNone(m.ws_project("11mail"))
 
     def test_bare_workspace_sharing_a_number_cannot_be_adopted(self):
-        tree = Tree().workspace("011mail").workspace("11", (5, 1)).build()
+        tree = Tree().workspace("011mail").workspace("11:a", (5, 1)).build()
         for ws in tree["nodes"][0]["nodes"]:
             ws["num"] = 11
         m = al.Model(tree, lambda w: {"kind": "agent", "project": "demo"})
@@ -356,12 +325,6 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("unmark mine", commands)
         self.assertIn("[con_id=6] mark --add _al_11_6_new", commands)
 
-    def test_a_moved_window_matching_the_key_is_not_a_legacy_owner(self):
-        tree = Tree().workspace("12:c", (8, 1)).build()
-        tree["nodes"][0]["nodes"][0]["nodes"][0]["marks"] = ["_al_11_5_c"]
-        m = al.Model(tree, lambda w: {"kind": "agent", "project": "c"})
-        self.assertIsNone(m.ws_project("12:c"))
-
     def test_preexisting_mark_conflicts_are_independent_of_tree_order(self):
         tree = Tree().workspace("11:a", (5, 1), (6, 2)).build()
         windows = tree["nodes"][0]["nodes"][0]["nodes"]
@@ -373,11 +336,15 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_a_manual_move_while_the_target_is_chosen_wins(self):
         config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}])
-        layout = al.Layout(unittest.mock.Mock(), config)
-        layout.model = unittest.mock.Mock(side_effect=[
-            model(Tree().workspace(ws, (5, 1)), {5: ("agent", "demo")}) for ws in ("1", "12:c")])
-        self.assertFalse(layout.place_agent(5))
-        layout.ipc.run.assert_not_called()
+        for kind in ("agent", "browser"):
+            with self.subTest(kind=kind):
+                layout = al.Layout(unittest.mock.Mock(), config)
+                layout.model = unittest.mock.Mock(side_effect=[
+                    model(Tree().workspace(ws, (5, 1)), {5: (kind, "demo")}) for ws in ("1", "12:c")])
+                moved = layout.place_agent(5) if kind == "agent" else layout.place_aux(5, off_reserved=True)
+                self.assertFalse(moved)
+                self.assertEqual(layout.model.call_count, 2)
+                layout.ipc.run.assert_not_called()
 
     def test_letter_output_rule_and_project_survive_new_container_ids(self):
         config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}], outputs={"11": "DP-1"},
