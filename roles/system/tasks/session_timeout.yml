@@ -3,7 +3,6 @@
 - name: Scan /etc/profile.d before writing any startup files
   ansible.builtin.shell:
     executable: /bin/bash
-    strip_empty_ends: false
     cmd: |
       set -o pipefail
       dir="/etc/profile.d"
