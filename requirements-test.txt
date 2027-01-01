@@ -1,4 +1,4 @@
-ansible>=14.6.0,<15
+ansible>=14.7.0,<15
 molecule>=26.12.0,<27
 molecule-plugins[podman,vagrant]>=26.11.0,<27
 ansible-lint>=26.11.1,<26.12.0
