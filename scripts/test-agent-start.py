@@ -1347,6 +1347,16 @@ class AgentStartStartedSession(AgentStartBase):
         again = self.start(*self.run_args(), AGENT_START_CALLER='agentd')
         self.assertEqual(again.returncode, 0, again.stderr)  # the retry is not refused as started before
 
+    def test_agentds_cleanup_after_an_immediate_exit_leaves_a_newer_attempt_of_the_name_alone(self):
+        """The record is the launch's own only while its attempt mark is: a start of the name that came after (same folder and
+        flags, so the same record) must not be ended with the failed one."""
+        (self.bin / 'claude').write_text(
+            '#!/bin/bash\necho another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\nexit 3\n')
+        result = self.start(*self.run_args(), AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('started again meanwhile and was left alone', result.stderr)
+        self.assertEqual((self.state() / S / 'attempt').read_text(), 'another-start-1\n')
+
     def test_a_harness_at_a_login_or_limit_screen_is_ended_so_the_caller_can_use_another_pair(self):
         src = self.repo()  # the first case also has a worktree to give back
         for pair, name, screen, where in (('claude/personal', 'claude', 'Select login method:', src),
