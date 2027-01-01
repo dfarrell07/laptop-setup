@@ -58,7 +58,7 @@ class PinnedGitTests(unittest.TestCase):
             executable.chmod(0o755)
             production = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/main.yml').read_text())
             ohmyzsh = next(task for task in production if task.get('name') == 'Install oh-my-zsh')
-            block = next(task['block'] for task in production if task.get('name') == 'Forgit and legacy oh-my-zsh cleanup')
+            block = next(task['block'] for task in production if task.get('name') == 'Forgit and legacy oh-my-zsh migration notice')
             forgit = next(task for task in block if task['name'].startswith('Install forgit'))
             tasks = copy.deepcopy([ohmyzsh, forgit])
             for index, task in enumerate(tasks):

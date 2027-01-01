@@ -63,6 +63,7 @@ CASES = {
     'containers_conf': ('roles/containers/templates/containers.conf.j2', {}),
     'usbguard': ('roles/system/templates/usbguard-rules.conf.j2', {}),
     'gitconfig': ('roles/dotfiles/templates/gitconfig.j2', {}),
+    'gitconfig_name': ('roles/dotfiles/templates/gitconfig.j2', {'dotfiles_user_name': r'DOMAIN\Jéss "JJ" #1; Smith'}),
     'gitconfig_linux': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Linux'}}),
     'gitconfig_darwin': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Darwin'}}),
     'sway': ('roles/desktop/templates/sway.config.j2', {}),
@@ -337,6 +338,10 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertIn('bindsym $mod+Ctrl+n exec makoctl dismiss\n', self.read('sway'))
         self.assertIn('bindsym $mod+Ctrl+Shift+n exec makoctl dismiss --all\n', self.read('sway'))
 
+    def test_sway_widgets_use_the_python_with_distro_bindings(self):
+        launch = next(line for line in self.read('sway').splitlines() if '/linux_widgets.py ' in line)
+        self.assertEqual(shlex.split(launch)[:3], ['exec_always', '/usr/bin/python3', '-I'])
+
     def test_sway_bar_has_no_tray(self):
         """swaybar cannot draw an item's menu, so a click on nm-applet's Wi-Fi icon did nothing; i3bar's tray works."""
         for wm, expected in (('sway', True), ('i3', False)):
@@ -453,6 +458,11 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertTrue(any(l.startswith('allow id 1050:*') for l in rules))
         for rule in rules:
             self.assertNotRegex(rule, r'\bname\b[^\n]*\*', rule)
+
+    def test_gitconfig_round_trips_printable_names(self):
+        name = subprocess.check_output(['git', 'config', '--file', self.out / 'gitconfig_name', '--get', 'user.name'],
+                                       text=True)
+        self.assertEqual(name.rstrip('\n'), CASES['gitconfig_name'][1]['dotfiles_user_name'])
 
     def test_gitconfig_aliases_sign_off(self):
         text = self.read('gitconfig')
@@ -2899,6 +2909,16 @@ clicks
                                                                  WLR_BACKENDS='headless', WLR_RENDERER='pixman'))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which('zsh'), 'zsh not installed')
+    def test_zsh_saves_history_into_a_directory_it_may_have_to_create(self):
+        history = self.read('zshrc').split('HISTFILE=', 1)[1].split('HISTSIZE=', 1)[0]
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home) / 'other-state'
+            state.mkdir()
+            subprocess.run(['zsh', '-fic', 'HISTFILE=' + history + 'HISTSIZE=10 SAVEHIST=10; print -s after; '
+                            'fc -A "$HISTFILE"'], env=dict(os.environ, HOME=home, XDG_STATE_HOME=str(state)), check=True)
+            self.assertEqual((state / 'zsh/history').read_text().splitlines(), ['after'])
+
     def test_tmux_passes_the_pane_title_to_the_terminal(self):
         """The window title bar shows the active pane's title: Claude Code's session name, or zsh's directory or command."""
         tmux = self.read('tmux').splitlines()
@@ -5180,19 +5200,32 @@ class SystemSafetyTests(unittest.TestCase):
         self.assertIn('_ks_existing.rc', str(block[fetch_idx].get('when', '')))
         self.assertIn('_ks_existing.rc', str(block[seed_idx].get('when', '')))
 
-    def test_legacy_oh_my_zsh_cleanup_checks_hidden_files_and_symlinks(self):
+    def test_legacy_oh_my_zsh_keeps_user_files_anywhere_in_the_tree(self):
         tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/main.yml').read_text())
-        stat_task = production_task('roles/dotfiles/tasks/main.yml', 'Check for a legacy ~/.oh-my-zsh/custom directory')
-        self.assertIs(stat_task['ansible.builtin.stat'].get('follow'), False)
-        files_task = production_task('roles/dotfiles/tasks/main.yml', 'Find user files in legacy ~/.oh-my-zsh/custom')
-        self.assertIs(files_task['ansible.builtin.find'].get('hidden'), True)
-        links_task = production_task('roles/dotfiles/tasks/main.yml', 'Find user symlinks in legacy ~/.oh-my-zsh/custom')
-        self.assertEqual(links_task['ansible.builtin.find'].get('file_type'), 'link')
-        self.assertIs(links_task['ansible.builtin.find'].get('hidden'), True)
-        rm_task = production_task('roles/dotfiles/tasks/main.yml', 'Remove legacy ~/.oh-my-zsh (migrated to XDG path)')
-        when = ' '.join(rm_task['when'])
-        self.assertIn('_dotfiles_legacy_omz_custom_links.matched', when)
-        self.assertIn('islnk', when)
+        block = next(t['block'] for t in tasks if t['name'].startswith('Forgit and legacy'))
+        with tempfile.TemporaryDirectory() as home:
+            legacy = Path(home) / '.oh-my-zsh'
+            files = [legacy / 'themes/mine.zsh-theme', legacy / 'custom/plugins/example-theme.plugin.zsh']
+            for path in files:
+                path.parent.mkdir(parents=True)
+                path.write_text('mine')
+            run_tasks([t for t in block if 'ansible.builtin.git' not in t], {'ansible_facts': {'user_dir': home}})
+            for path in files:
+                self.assertEqual(path.read_text(), 'mine')
+
+    def test_repeat_xdg_migration_keeps_every_backup_even_with_clock_collision(self):
+        source = (ROOT / 'roles/dotfiles/tasks/xdg_migrate.yml').read_text()
+        tasks = yaml.safe_load(source.replace("now(utc=true, fmt='%Y%m%dT%H%M%SZ')", "'20260101T000000Z'"))
+        with tempfile.TemporaryDirectory() as home:
+            legacy = Path(home) / '.tmux.conf'
+            backup = Path(home) / '.tmux.conf.pre-xdg-migration'
+            backup.write_text('first')
+            Path(str(backup) + '.20260101T000000Z').write_text('second')
+            legacy.write_text('latest')
+            run_tasks(tasks, {'_legacy_path': str(legacy), '_backup_path': str(backup)})
+            self.assertFalse(legacy.exists())
+            self.assertCountEqual([p.read_text() for p in Path(home).glob(backup.name + '*')],
+                                  ['first', 'second', 'latest'])
 
     def test_package_download_rescues_refail_on_checksum_mismatch(self):
         for rel in ('roles/packages/tasks/install_binary.yml', 'roles/packages/tasks/install_tarball.yml',
