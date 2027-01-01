@@ -102,7 +102,7 @@ def read_chart(data, now):
     marks, hours, sun = [], [], []
     for raw in data['marks']:
         mark = reading(raw, 'text detail', 'at value', required='at text value')
-        if mark and (not sea or mark['at'] >= now):
+        if mark and start <= mark['at'] <= end and (not sea or mark['at'] >= now):
             marks.append(mark)
     if sea:
         for raw in sequence(data.get('hours')):
@@ -293,7 +293,7 @@ def chart(data, x, y, width, height, now=None):
         return place(at, first + (last - first) * ((at - a) / (b - a)))
 
     out = forecast(data, x, y, width, along) if combined else []
-    spot = None
+    spot = last = None
     for run in data['runs']:
         points = []
         for before, after in zip(run, run[1:]):
@@ -304,11 +304,13 @@ def chart(data, x, y, width, height, now=None):
                 points.append(sample(left, before, after))
             points.append(sample(right, before, after))
             if combined and now is not None and left <= now <= right:
-                spot = sample(now, before, after)
+                if now < right and spot is None:  # the first, as collect.py reads
+                    spot = sample(now, before, after)
+                last = sample(now, before, after)
         if points:
             out.append(line(points, SEA, 2))
-    if spot:
-        out.append(dot(*spot, 3, PLAIN))
+    if spot or last:
+        out.append(dot(*(spot or last), 3, PLAIN))
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width
