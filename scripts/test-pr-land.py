@@ -102,6 +102,8 @@ class PrLandTests(unittest.TestCase):
     def land(self, views, *extra, **state):
         if '--no-merge' not in extra and '--reviewed-head' not in extra:
             extra += ('--reviewed-head', views[0]['headRefOid'])
+            if '--base' not in extra:
+                extra += ('--base', 'main')
         if 'runs' not in state:
             ids = {int(item['detailsUrl'].split('/')[-3]) for view in views for item in view['statusCheckRollup']
                    if '/actions/runs/' in item.get('detailsUrl', '')}
@@ -174,7 +176,7 @@ class PrLandTests(unittest.TestCase):
     def test_required_success_replaced_by_skip_before_clean_verdict(self):
         green = pr(rollup=[run_check('Lint')])
         skipped = pr(rollup=[run_check('Lint', run='200', conclusion='SKIPPED')])
-        done, calls = self.land([skipped, pr(state='MERGED', sha='unexpected')], initial=green,
+        done, calls = self.land([skipped, skipped, pr(state='MERGED', sha='unexpected')], initial=green,
                                 required=['Lint'], runs=[workflow_run(100, 'h1', status='completed')])
         self.assertFalse(self.merged(calls), calls)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -188,6 +190,35 @@ class PrLandTests(unittest.TestCase):
                                 required=['Lint'], runs=runs)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(self.merged(calls))
+
+    def test_replacement_appears_between_actions_and_snapshot(self):
+        runs = [workflow_run(run, 'h1', status='completed') for run in (100, 200)]
+        jobs = [run_check('Lint'), run_check('Other', run='200')]
+        for order in (jobs, jobs[::-1]):
+            for reports_lint in (False, True):
+                with self.subTest(order=order, reports_lint=reports_lint):
+                    refreshed = order + ([run_check('Lint', run='200')] if reports_lint else [])
+                    views = [pr(rollup=order), dict(pr(rollup=refreshed), changes={'runs': runs}),
+                             pr(state='MERGED', sha='abc')]
+                    done, calls = self.land(views, '--timeout', '0', required=['Lint'], runs=runs[:1])
+                    self.assertEqual(self.merged(calls), reports_lint, calls)
+                    self.assertEqual(done.returncode, 0 if reports_lint else 1, done.stdout + done.stderr)
+                    self.assertEqual(sum('statusCheckRollup' in call for call in calls), 2)
+
+    def test_unknown_run_after_refresh_blocks_merge(self):
+        view = pr(rollup=[run_check('Lint'), run_check('Other', run='200')])
+        done, calls = self.land([view], '--timeout', '0', required=['Lint'],
+                                runs=[workflow_run(100, 'h1', status='completed')])
+        self.assertFalse(self.merged(calls))
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn('200', done.stdout)
+
+    def test_required_run_without_a_pr_explains_timeout(self):
+        run = dict(workflow_run(100, 'h1', status='completed'), pull_requests=[])
+        done, calls = self.land([pr(rollup=[run_check('Lint')])], '--timeout', '0', required=['Lint'], runs=[run])
+        self.assertFalse(self.merged(calls))
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('run 100 lists no pull request', done.stdout)
 
     def test_superseded_required_success_needs_a_new_success(self):
         old = workflow_run(100, 'h1', status='completed')
@@ -369,7 +400,7 @@ class PrLandTests(unittest.TestCase):
         self.assertFalse(self.merged(calls))
 
     def test_a_merge_of_another_head_than_the_reviewed_one_is_not_reported_as_success(self):
-        done, calls = self.land([pr(state='MERGED', head='h2', sha='new1')], '--reviewed-head', 'h1')
+        done, calls = self.land([pr(state='MERGED', head='h2', sha='new1')], '--reviewed-head', 'h1', '--base', 'main')
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn('MERGED o/r', done.stdout)
 
@@ -483,9 +514,17 @@ class PrLandTests(unittest.TestCase):
         self.assertTrue(self.merged(calls))
 
     def test_merge_requires_reviewed_head(self):
-        done = subprocess.run([sys.executable, '-I', '-B', str(LAND), '7'], env=self.env, capture_output=True, text=True)
+        done = subprocess.run([sys.executable, '-I', '-B', str(LAND), '7', '--base', 'main'],
+                              env=self.env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn('--reviewed-head', done.stderr)
+
+    def test_merge_requires_reviewed_base(self):
+        green = pr(base='release', rollup=[run_check('Lint')])
+        done, calls = self.land([green, pr(base='release', state='MERGED')], '--reviewed-head', 'h1')
+        self.assertFalse(self.merged(calls), calls)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('--base', done.stderr)
 
     def test_reviewed_head_must_still_match(self):
         done, calls = self.land([pr(rollup=[queued('a')]), pr(head='h2', rollup=[run_check('a')]), pr(state='MERGED')])
@@ -549,7 +588,8 @@ class PrLandTests(unittest.TestCase):
         self.assertFalse(self.merged(calls))
 
     def test_progress_reaches_a_pipe_before_it_exits(self):
-        self.state.write_text(json.dumps({'views': [pr(rollup=[queued('a')])], 'calls': []}))
+        self.state.write_text(json.dumps({'views': [pr(rollup=[queued('a')])], 'calls': [],
+                                          'runs': [workflow_run(100, 'h1')]}))
         cmd = [sys.executable, '-I', '-B', str(LAND), '7', '--no-merge', '--poll', '60', '--repo', 'o/r']
         with subprocess.Popen(cmd, env=self.env, stdout=subprocess.PIPE) as proc:
             try:  # read while it sleeps between looks: a buffered line would be lost when it is killed
@@ -573,6 +613,7 @@ class PrLandTests(unittest.TestCase):
         self.assertFalse(any(call.startswith('run ') for call in calls))
 
     def cancelled(self, runs, *extra, **state):
+        runs = runs + [workflow_run(100, 'h2', workflow=3, status='completed')]
         waiting = pr(head='h2', rollup=[queued('Molecule (macOS)')])
         done, calls = self.land([waiting, waiting, pr(head='h2', rollup=[run_check('a')]), pr(state='MERGED', head='h2', sha='s9')],
                                 *extra, runs=runs, **state)
@@ -599,7 +640,7 @@ class PrLandTests(unittest.TestCase):
     def test_no_merge_cancels_nothing(self):
         waiting = pr(head='h2', rollup=[queued('a')])
         done, calls = self.land([waiting, pr(head='h2', rollup=[run_check('a')])], '--no-merge',
-                                runs=[workflow_run(20, 'h2'), workflow_run(10, 'h1')])
+                                runs=[workflow_run(20, 'h2'), workflow_run(10, 'h1'), workflow_run(100, 'h2', workflow=3)])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(any(call.startswith('run cancel') for call in calls))
 
