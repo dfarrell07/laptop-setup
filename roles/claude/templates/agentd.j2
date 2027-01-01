@@ -332,6 +332,8 @@ dispatch() {
 			# ends that session once the claim is stale (an attempt counted, in this rare case only)
 			[ -n "$(left_in_place "$(tail -n 1 "$err")")" ] || issue requeue "$id" ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
+		124) # tmux gave no answer: the session it began may be there, so the claim stays launching and reconcile looks once it is stale
+			cat -- "$err" >&2 ;;
 		*) # a start that failed ended what it began (a harness that exited at once too, for this caller); a refusal (the name
 			# is taken by a session that is not this claim's) left it alone
 			cat -- "$err" >&2

@@ -679,6 +679,16 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertTrue((state / left / 'launched').exists(), done.stderr)  # not ended or started again behind the claim
         self.assertEqual([(c['state'], c['attempts']) for c in self.claims()], [('launching', 0)], done.stderr)
 
+    def test_a_developer_start_that_got_no_answer_from_tmux_waits_for_reconcile_and_is_not_failed(self):
+        # agent-start exits 124 when tmux gave no answer in time: whether the session it began is still there is not known, so
+        # the claim is neither failed nor queued again (a second start of the name would meet the first): it stays launching
+        _, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        executable(self.home / '.local/bin/agent-start', '#!/bin/sh\necho "agent-start: tmux gave no answer" >&2\nexit 124\n')
+        done = self.manager('upkeep')
+        self.assertIn('tmux gave no answer', done.stderr)
+        self.assertEqual([(c['state'], c['attempts']) for c in self.claims()], [('launching', 0)], done.stderr)
+
     def test_a_developer_is_not_started_on_an_internal_folder_by_agent_starts_own_check(self):
         # pins the fixer launch (--content auto): the refusal itself is agent-start's, not agentd's legacy-group check
         _, ident = self.issue_setup()
