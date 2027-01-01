@@ -6527,7 +6527,7 @@ class AgentStartContent(AgentStartBase):
         # the command is agentd-recover (docs/agentd.md); `agentd recover`, also across a line break, is not one
         doc = ' '.join((ROOT / 'docs/agent-start.md').read_text().split())
         self.assertIsNone(re.search(r'\bagentd\s+recover\b', doc))
-        self.assertIn('agentd-recover recover', doc)
+        self.assertIn('agentd-recover resolve SELECTOR', doc)  # the verb that prints the id (`recover` takes a second argument)
 
     def test_the_documented_data_class_table_is_what_check_does(self):
         doc = (ROOT / 'docs/agent-start.md').read_text()
