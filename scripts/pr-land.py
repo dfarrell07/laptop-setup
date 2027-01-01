@@ -101,28 +101,21 @@ def rollup_jobs(items):
     return jobs
 
 
-def checks(jobs, latest, unlinked, needed):
-    ignored = {run for run, current in latest.items() if current is None}
-    jobs = [job for job in jobs if job[1] not in ignored]
-    # A newer run under either event may still report a required job.
-    unfinished = {}
-    for candidate in latest.values():
-        if candidate and candidate['status'] != 'completed':
-            workflow = candidate['workflow_id']
-            unfinished[workflow] = max(candidate['id'], unfinished.get(workflow, 0))
+def checks(jobs, latest, unlinked, needed, allow_no_checks):
+    # Either event may still report a required job, regardless of run ID.
+    unfinished = {run['workflow_id'] for run in latest.values() if run and run['status'] != 'completed'}
     seen = {(name, run) for name, run, _ in jobs}
     needed = needed | {name for name, _ in seen if name in AGGREGATES}
     missing = needed.copy()
+    reported = False
     pending, bad = [], []
     for name, run, item in jobs:
         current = latest.get(run)
         strict = name in needed
         result = item.get('conclusion') if 'status' in item else item['state']
         latest_id = str(current['id']) if current else run
-        if strict and current and (active := unfinished.get(current['workflow_id'], 0)) > current['id']:
-            pending.append((name, str(active)))
-            continue
-        if current and current['status'] != 'completed' and (strict or latest_id != run):
+        if current and ((strict and current['workflow_id'] in unfinished)
+                        or (latest_id != run and current['status'] != 'completed')):
             pending.append((name, latest_id))
             continue
         if latest_id != run:
@@ -135,12 +128,15 @@ def checks(jobs, latest, unlinked, needed):
             continue
         if result == 'SUCCESS' and (run in unlinked or (run and not current)):
             continue  # Success needs a confirmed link to this PR or its branch.
+        reported = True
         missing.discard(name)
         if item.get('status', 'COMPLETED') != 'COMPLETED' or result in ('PENDING', 'EXPECTED'):
             pending.append((name, run))
         elif result in BAD or (strict and result != 'SUCCESS'):
             bad.append((name, run))
     pending.extend((name, None) for name in missing)
+    if not reported and not pending and not bad and not allow_no_checks:
+        pending.append(('(no checks reported yet)', None))
     return pending, bad
 
 
@@ -239,20 +235,18 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if lookups >= 3:
             say('cannot read the required checks of the base branch: retry later')
             return 3
-        items = data.get('statusCheckRollup') or []
-        rollup = rollup_jobs(items)
+        ignored = {run for run, current in latest.items() if current is None}
+        rollup = [job for job in rollup_jobs(data.get('statusCheckRollup') or []) if job[1] not in ignored]
         unknown = {run for _, run, _ in rollup if run and run not in latest}
         if unknown and not refreshed:
             # A replacement may have started between the Actions and PR reads. Refresh both once before polling.
             refreshed = True
             continue
         refreshed = False
-        waiting_jobs, bad = checks(rollup, latest, unlinked, needed or set())
+        waiting_jobs, bad = checks(rollup, latest, unlinked, needed or set(), args.allow_no_checks)
         pending = list(dict.fromkeys(name for name, _ in waiting_jobs))
         if unknown:
             pending.append('Actions run metadata for ' + ', '.join(sorted(unknown)))
-        if not items and not args.allow_no_checks:
-            pending.append('(no checks reported yet)')
         if data.get('mergeable') == 'UNKNOWN':
             pending.append('(mergeability still computed)')
         if needed is None:
@@ -274,7 +268,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
                 say(f'#{number}: GitHub merge state {verdict}, refusing to merge')
                 return 2 if verdict == 'DIRTY' else 1
         if pending:
-            held = {item['name'] for item in items if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
+            held = {name for name, _, item in rollup if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
             waiting = ', '.join(f'{name} (queued)' if name in held else name
                                 for name in ([n for n in pending if n not in AGGREGATES] or pending))
             for name, run, item in rollup:
