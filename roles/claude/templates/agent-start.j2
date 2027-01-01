@@ -2302,7 +2302,9 @@ EOF3
 		[ "$HARNESS" = claude ] || die "refused: keep=1 in $sdir/meta, which only a claude session takes"
 		sid=$resume
 		[ -n "$sid" ] || sid=$(new_uuid) || die "cannot make a conversation id"
-		[ ! -f "$sdir/conversation" ] || cp "$sdir/conversation" "$sdir/conversation.prev"
+		# the backup is of the conversation before this one: a launch of the same one (the boot retry of a restart a reboot cut off
+		# before its first turn) must not make the last conversation that holds work unreachable
+		[ ! -f "$sdir/conversation" ] || [ "$(head -n 1 "$sdir/conversation")" = "$sid" ] || cp "$sdir/conversation" "$sdir/conversation.prev"
 		printf '%s\n' "$sid" > "$sdir/conversation" || die "cannot write $sdir/conversation"
 		export AGENT_START_CONVERSATION=$sdir/conversation
 	fi

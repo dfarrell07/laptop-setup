@@ -6005,6 +6005,18 @@ class AgentStartResume(AgentStartBase):
         self.assertFalse((self.state() / S / 'conversation.prev').exists())  # taken back, not left
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
 
+    def test_a_relaunch_of_the_same_conversation_leaves_the_backup_of_the_one_before_it(self):
+        # a reboot between a restart and the new harness's first turn: the boot retry resumes the new id, and the last
+        # conversation that holds work must stay reachable
+        _, sid = self.kept()
+        state = self.state() / S
+        (state / 'conversation.prev').write_text('0b7c1f52-93aa-4c1e-8d5e-000000000000\n')
+        self.reboot()
+        result = self.start('revive')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((state / 'conversation').read_text().strip(), sid)
+        self.assertEqual((state / 'conversation.prev').read_text().strip(), '0b7c1f52-93aa-4c1e-8d5e-000000000000')
+
     def test_a_restart_refused_at_launch_ignores_a_backup_that_is_not_of_the_conversation_before_it(self):
         self.answers('open')
         self.started('claude/personal', content='open', extra=['--keep'])
