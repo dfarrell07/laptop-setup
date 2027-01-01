@@ -274,10 +274,13 @@ load_live() {
 }
 # What a failed list-sessions said: no server or no sessions is none running, anything else is an error
 live_failed() {
+	none_running "$1" || die "the tmux server at $SOCK cannot be reached: $1"
+}
+none_running() {
 	case $1 in
-	*'no server running'* | *'no sessions'* | *'(Connection refused)'* | *'server exited unexpectedly'* | *'lost server'*) ;; # its socket outlived it
-	*) die "the tmux server at $SOCK cannot be reached: $1" ;;
+	*'no server running'* | *'no sessions'* | *'(Connection refused)'* | *'server exited unexpectedly'* | *'lost server'*) return 0 ;; # its socket outlived it
 	esac
+	return 1
 }
 alive() { printf '%s\n' "$LIVE" | grep -qxF -- "$1"; }
 # load_live, but 124 when tmux has not answered in $1 seconds
@@ -1049,11 +1052,19 @@ pids_under() {
 # pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
 # its children not. Status 124: tmux gave no answer in time
 harness_of() {
-	local p k panes rc=0 up=0
+	local p k panes names rc=0 up=0 lrc=0
 	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null) || rc=$?
 	if [ "$rc" != 0 ]; then # a listing that failed names nothing: only a session tmux says is gone has nothing running in it
 		session_up "$1" || up=$?
 		[ "$up" = 1 ] || return 124
+		# has-session says 1 for a connection error too: the sessions tmux lists, or its saying there are none, is the proof
+		[ -S "$SOCK" ] || return 0 # no server at all
+		names=$(PROBE_ERR=1 tmux_asked list-sessions -F '#{session_name}') || lrc=$?
+		if [ "$lrc" = 0 ]; then
+			! printf '%s\n' "$names" | grep -qxF -- "$1" || return 124
+		else
+			none_running "$names" || return 124
+		fi
 	fi
 	for p in $panes; do
 		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
@@ -1439,15 +1450,15 @@ check_up_after_launch() {
 			# so the name is free (a record it left would be refused as started before). The screen is not printed: agentd
 			# relays this stderr to a manager that reads untrusted text. A record that changed while the lock was awaited
 			# (a stop and a new start of the name, or a revive) is not this launch's: it is left alone
-			if ! lock_for_cleanup; then
-				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
+			if ! lock_for_cleanup; then # the record is still there, and only a 124 keeps the caller's claim on the name
+				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION" 124
 			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ] ||
 				[ "$(cat "$sdir/attempt" 2>/dev/null)" != "$ATTEMPT" ]; then # revive removes the note; a start of the name writes its own mark
 				die "$SESSION: $HARNESS exited at once (rc $exrc); that session was started again meanwhile and was left alone"
 			elif cleanup "$SESSION" nokeep >&2; then
 				die "$SESSION: $HARNESS exited at once (rc $exrc); it was ended so the name is free"
 			fi
-			die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
+			die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION" 124
 		fi
 		die "$SESSION: $HARNESS exited at once (rc $exrc); its last screen: agent-start status $SESSION"
 	fi
@@ -1947,11 +1958,14 @@ relaunch_or_roll_back() {
 	# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale. Under the
 	# lock, and only while this launch's attempt ($5) is the session's: a later start or restart has a conversation of its own
 	if [ -n "$4" ] && short_lock_wait && lock soft; then
-		if live_within "$ASKED_SECS" && [ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] &&
+		local lrc=0
+		live_within "$ASKED_SECS" || lrc=$?
+		if [ "$lrc" = 0 ] && [ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] &&
 			[ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$4" ] && { ! alive "$2" || [ -e "$1/exited" ]; }; then
 			mv "$1/conversation.prev" "$1/conversation"
 		fi
 		unlock
+		[ "$lrc" = 0 ] || exit "$lrc" # no answer in time (124): nothing was rolled back, and the exit says so
 	fi
 	LOCK_WAIT=$was
 	exit "$erc"
