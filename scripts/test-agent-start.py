@@ -1574,7 +1574,7 @@ class AgentStartWorktreesAndTrust(AgentStartBase):
             git('commit', '-qm', 'link', cwd=src)
             git('push', '-q', '-f', 'origin', 'HEAD:main', cwd=src)
             git('checkout', '-q', 'keep', cwd=src)
-            self.refused(self.start(*self.run_args(dir=src / 'a/b')), 'or a link leads out of the worktree')
+            self.refused(self.start(*self.run_args(dir=src / 'a/b')), 'not a plain folder of its worktree')
             self.assertEqual(list((self.state() / 'worktrees').glob('*')), [])
 
     def test_here_uses_head_and_no_worktree_uses_the_dir(self):
@@ -2009,6 +2009,16 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [S])  # B is still there, and so is its record
         self.assertTrue((self.state() / S / 'meta').exists())
         self.assertIn('not the session this run started', (self.state() / 'agent-start.log').read_text())
+
+    def test_a_start_does_not_wait_on_a_screen_read_that_never_answers(self):
+        tmux = (self.bin / 'tmux').read_text()
+        launched = self.state() / S / 'launched'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e {launched} ] || case "$*" in *capture-pane*) sleep 25 ;; esac\n', 1))
+        begun = time.monotonic()
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='3')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)  # nothing read says nothing is wrong
+        self.assertLess(time.monotonic() - begun, 14)  # not the shim's 25
 
     def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
         # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
@@ -3879,6 +3889,16 @@ class AgentStartAddDirAndSettings(AgentStartBase):
 
     # --- --settings ---
 
+    def test_the_settings_digest_is_not_hashed_from_the_file_again(self):
+        # the check already holds the digest of the bytes it validated: no second read of the copy, at start or at launch
+        log = self.home / 'hashed'
+        for tool in ('sha256sum', 'shasum'):
+            (self.bin / tool).write_text(f'#!/bin/sh\necho "$*" >> {log}\nexec {shutil.which(tool) or "/bin/true"} "$@"\n')
+            (self.bin / tool).chmod(0o755)
+        self.started(extra=['--settings', str(self.settings_file())])
+        self.call('claude')
+        self.assertNotIn('settings.json', log.read_text() if log.exists() else '')
+
     def test_a_posture_file_reaches_claude_as_a_pinned_copy_and_is_recorded(self):
         f = self.settings_file(mode=0o644)  # readable by others is fine; only writable is refused
         self.started(extra=['--settings', str(f)])
@@ -5422,6 +5442,28 @@ class AgentStartResume(AgentStartBase):
         self.started()
         self.reboot()
         self.assertEqual(self.start('revive').stdout, '')
+
+    def test_a_relaunch_takes_over_the_mark_of_the_start_that_made_the_session(self):
+        self.started()
+        mark = (self.state() / S / 'attempt').read_text()
+        self.assertTrue(mark.strip())
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotEqual((self.state() / S / 'attempt').read_text(), mark)  # a start still failing cannot clean up the new harness
+
+    def test_a_restart_does_not_hang_on_a_tmux_that_stops_answering_once_it_has_launched(self):
+        self.started()
+        tmux = (self.bin / 'tmux').read_text()
+        armed, spawned = self.home / 'armed', self.home / 'spawned'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\ncase "$*" in *new-session*) [ ! -e {armed} ] || touch {spawned} ;; esac\n'
+                   f'[ ! -e {spawned} ] || case "$*" in *has-session*|*list-sessions*) sleep 25 ;; esac\n', 1))
+        armed.touch()
+        begun = time.monotonic()
+        result = self.start('restart', S, '--handoff', str(self.handoff()), AGENT_START_LAUNCH_WAIT='3')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn('tmux did not answer within 3 s', result.stderr)
+        self.assertLess(time.monotonic() - begun, 20)  # not the shim's 25, nor two of them
 
     def test_restart_of_a_kept_session_records_the_new_conversation(self):
         _, sid = self.kept()
