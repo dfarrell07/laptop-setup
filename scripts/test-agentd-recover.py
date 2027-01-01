@@ -93,6 +93,31 @@ class ResolveTests(unittest.TestCase):
             self.assertEqual(len(mod.default_homes(str(home), failed)), 2)
             self.assertEqual(failed, [])
 
+    def test_an_account_folder_that_cannot_be_looked_at_is_named_as_a_failure(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name).resolve()
+            (home / '.claude/sessions').mkdir(parents=True)
+            (home / '.claude-per2/sessions').mkdir(parents=True)
+            (home / '.claude-per3').mkdir()  # no sessions folder: not an account
+            real = mod.os.stat
+
+            def stat(path, *args, **kwargs):
+                if str(path).endswith('.claude-per2/sessions'):
+                    raise PermissionError(13, 'denied')
+                return real(path, *args, **kwargs)
+            failed = []
+            with mock.patch.object(mod.os, 'stat', side_effect=stat):
+                found = mod.default_homes(str(home), failed)
+            self.assertEqual(found, [str(home / '.claude')])
+            self.assertEqual(failed, ['.claude-per2'])
+            failed = []  # the main account's own folder, when it cannot be looked at
+            with mock.patch.object(mod.os, 'stat', side_effect=PermissionError(13, 'denied')):
+                self.assertEqual(mod.load_records([str(home / '.claude')], 'true', home=str(home), failed=failed), [])
+            self.assertEqual(failed, ['.claude'])
+            failed = []  # a missing folder is no failure
+            mod.load_records([str(home / '.claude-none')], 'true', home=str(home), failed=failed)
+            self.assertEqual(failed, [])
+
     def test_id_at_the_wrong_account_says_so(self):
         with self.assertRaises(mod.Refused) as caught:
             mod.resolve('c0ffee@.claude-per2', self.records)

@@ -15,6 +15,7 @@ reports "conversation resumed" (the same session id is back under a new pid) and
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -27,6 +28,16 @@ def clean(text, width=60):
     return "".join(c if c.isprintable() else "?" for c in str(text))[:width]
 
 
+def dir_state(path):
+    """"dir", "missing" (or not a folder), or "unreadable": os.path.isdir hides a permission error as no folder."""
+    try:
+        return "dir" if stat.S_ISDIR(os.stat(path).st_mode) else "missing"
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except (OSError, ValueError):
+        return "unreadable"
+
+
 def load_records(homes, claude="claude", home=None, failed=None):
     """One record per interactive session: account, config_dir, id, name, pid, cwd, started (s), status, bridge.
     FAILED, a list, gets the account of each home whose listing failed (its sessions are missing from the result)."""
@@ -35,7 +46,10 @@ def load_records(homes, claude="claude", home=None, failed=None):
     records = []
     for config_dir in homes:
         config_dir = os.path.abspath(config_dir)
-        if not os.path.isdir(config_dir) or not (os.path.realpath(config_dir) + "/").startswith(os.path.realpath(home) + "/"):
+        state = dir_state(config_dir)
+        if state == "unreadable" and failed is not None:
+            failed.append(os.path.basename(config_dir))
+        if state != "dir" or not (os.path.realpath(config_dir) + "/").startswith(os.path.realpath(home) + "/"):
             continue
         try:
             done = subprocess.run([claude, "agents", "--json"], capture_output=True, text=True, timeout=30,
@@ -208,8 +222,13 @@ def default_homes(home=None, failed=None):
     found = [os.path.join(home, ".claude")]
     try:
         for name in sorted(os.listdir(home)):
-            if name.startswith(".claude-") and os.path.isdir(os.path.join(home, name, "sessions")):
+            if not name.startswith(".claude-"):
+                continue
+            state = dir_state(os.path.join(home, name, "sessions"))
+            if state == "dir":
                 found.append(os.path.join(home, name))
+            elif state == "unreadable" and failed is not None:
+                failed.append(name)  # an account whose sessions folder cannot be looked at may hold the session
     except OSError:
         if failed is not None:
             failed.append("(the accounts in the home folder)")
