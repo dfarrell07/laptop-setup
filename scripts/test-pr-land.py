@@ -75,7 +75,7 @@ def run_check(name, status='COMPLETED', conclusion='SUCCESS', run='100', app=153
 
 def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None, base='main'):
     return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'headRefName': 'topic', 'isCrossRepository': False,
-            'baseRefName': base, 'statusCheckRollup': list(rollup),
+            'headRepository': {'id': 'base'}, 'baseRefName': base, 'statusCheckRollup': list(rollup),
             'mergeCommit': {'oid': sha} if sha else None}
 
 
@@ -85,6 +85,7 @@ def queued(name):
 
 def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1, event='pull_request', conclusion='success', base='main'):
     return {'id': run, 'head_sha': sha, 'status': status, 'conclusion': conclusion, 'workflow_id': workflow, 'event': event, 'repository': {'id': 1},
+            'head_branch': 'topic', 'head_repository': {'id': 1},
             'pull_requests': [{'number': pr_number, 'base': {'ref': base, 'repo': {'id': base_repo}}}]}
 
 
@@ -355,16 +356,55 @@ class PrLandTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
                 self.assertIn('Lint', done.stdout)
 
-    def test_completed_replacement_needs_a_link_for_success(self):
+    def test_unlinked_success_cannot_displace_required_pr_result(self):
         old = workflow_run(100, 'h1', status='completed')
-        new = workflow_run(200, 'h1', status='completed')
-        links = new['pull_requests'] + workflow_run(200, 'h1', pr_number=8)['pull_requests']
-        for prs, job, rc in [([], 'Other', 1), ([], 'Lint', 3), (links, 'Lint', 0)]:
-            with self.subTest(prs=prs, job=job):
-                jobs = [run_check('Lint'), run_check(job, run='200')]
-                done, _ = self.land([pr(rollup=jobs)], '--no-merge', '--timeout', '0', required=['Lint'],
-                                    runs=[old, dict(new, pull_requests=prs)])
-                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+        push = dict(old, id=150, event='push', pull_requests=[])
+        new = dict(old, id=200, pull_requests=[])
+        for result in ('SKIPPED', 'NEUTRAL'):
+            with self.subTest(result=result):
+                jobs = [run_check('Lint', conclusion=result), run_check('Lint', run=150), run_check('Lint', run=200)]
+                done, calls = self.land([pr(rollup=jobs), pr(state='MERGED', sha='abc')], '--timeout', '0',
+                                        required=['Lint'], runs=[old, push, new])
+                self.assertFalse(self.merged(calls))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+
+    def test_completed_unlinked_run_leaves_linked_success_alone(self):
+        old = workflow_run(100, 'h1', status='completed')
+        new = dict(old, id=200, pull_requests=[])
+        for run, job, result in [(new, 'Other', 'SUCCESS'), (new, 'Lint', 'SUCCESS'),
+                                 (new, 'Lint', 'FAILURE'), (dict(new, head_branch='other'), 'Lint', 'SUCCESS')]:
+            with self.subTest(run=run, job=job, result=result):
+                jobs = [run_check('Lint'), run_check(job, run=200, conclusion=result)]
+                done, calls = self.land([pr(rollup=jobs), pr(state='MERGED', sha='abc')], '--timeout', '0',
+                                        required=['Lint'], runs=[old, run])
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertTrue(self.merged(calls))
+
+    def test_other_pr_heads_do_not_hold_required_checks_pending(self):
+        old = workflow_run(100, 'h1', status='completed')
+        for links in ([], old['pull_requests']):
+            new = dict(workflow_run(200, 'h1'), pull_requests=links)
+            for other in (dict(new, head_branch='other'), dict(new, head_repository={'id': 2})):
+                with self.subTest(other=other):
+                    done, calls = self.land([pr(rollup=[run_check('Lint')]), pr(state='MERGED', sha='abc')],
+                                            '--timeout', '0', required=['Lint'], runs=[old, other])
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue(self.merged(calls))
+
+    def test_fork_pr_checks_match_the_fork_repository(self):
+        view = dict(pr(rollup=[run_check('Lint')]), isCrossRepository=True, headRepository={'id': 'fork'})
+        old = dict(workflow_run(100, 'h1', status='completed'), head_repository={'id': 2, 'node_id': 'fork'})
+        other = dict(workflow_run(200, 'h1'), head_repository={'id': 3, 'node_id': 'other'}, pull_requests=[])
+        done, _ = self.land([view], '--no-merge', '--timeout', '0', required=['Lint'], runs=[old, other])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_multiple_links_can_replace_required_result(self):
+        old = workflow_run(100, 'h1', status='completed')
+        links = old['pull_requests'] + workflow_run(200, 'h1', pr_number=8)['pull_requests']
+        jobs = [run_check('Lint', conclusion='SKIPPED'), run_check('Lint', run=200)]
+        done, _ = self.land([pr(rollup=jobs)], '--no-merge', '--timeout', '0', required=['Lint'],
+                            runs=[old, dict(old, id=200, pull_requests=links)])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_success_on_another_base_cannot_replace_skipped_lint(self):
         runs = [workflow_run(100, 'h1', status='completed'), workflow_run(200, 'h1', status='completed', base='release')]
