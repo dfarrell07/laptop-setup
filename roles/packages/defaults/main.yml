@@ -407,7 +407,8 @@ packages_kubectx_archive_sha256: "1c8eb6b30c0067f89e5b2f9480865b0e3229a221fadddb
 packages_krew_plugin_ctx_sha256: "1905c04422efe305d5b27f7526c3573a8c00b9e291e825dba6dd8a5350d59037"
 packages_krew_plugin_ns_sha256: "bf81b4a515e96bfb1878e3b85950bd5742d96a5d6b398e737495ab1b3972ef70"
 
-packages_gosumdb: 'sum.golang.org'  # GOSUMDB server; override with corporate proxy (e.g. sum.myproxy.com)
+# HTTPS host serving the sum.golang.org signed database (e.g. sum.example.com:8443). The verifier stays sum.golang.org.
+packages_gosumdb: 'sum.golang.org'
 # GOSUMDB-specific proxy (optional; independent of network_proxied); if set, overrides network_proxied proxy detection
 packages_gosumdb_proxy: ''
 # GOPROXY value for go install; override with corporate mirror (e.g. 'https://goproxy.corp.com,direct')

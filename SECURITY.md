@@ -678,9 +678,9 @@ their bytes depend on the local toolchain and flags, so no upstream binary hash 
 1. **Version pinning** in `roles/packages/defaults/main.yml` (`packages_*_version`); bumps need deliberate review
 2. **GONOSUMDB validation** (`main.yml`) — the effective `GONOSUMDB`/`GOPRIVATE` value may contain only private patterns; public hosts,
    wildcard owners, patterns covering the installed public tools and unsupported glob syntax are rejected
-3. **GOSUMDB enforcement** (`install_go_tools.yml`) — set to `sum.golang.org` (default; override with `packages_gosumdb`), must not be
-   `off` or empty, and the server must be reachable for Go tool installs to run (if unreachable, they are skipped with a warning and the
-   play does not fail); CI also rejects a disabled GOSUMDB
+3. **GOSUMDB enforcement** (`install_go_tools.yml`) — Go verifies the database with the `sum.golang.org` key even when
+   `packages_gosumdb` selects an HTTPS mirror. If the server is unreachable, the role warns and skips Go tool installs,
+   including versioned subctl builds. CI also rejects a disabled GOSUMDB.
 4. **No retry on integrity failures** — only `permission denied` and dropped connections to the module proxy (stream errors, resets,
    timeouts) are retried; checksum mismatches fail fast
 5. **Sanity checks** — `scripts/smoke-test.sh` runs each installed Go tool's version command (gofumpt, gopls, stern, govulncheck, gci,
@@ -701,11 +701,12 @@ their bytes depend on the local toolchain and flags, so no upstream binary hash 
 **Configuration** (`config.yml`):
 
 ```yaml
-packages_gosumdb: "sum.example.com"                          # corporate sumdb (FQDN or FQDN:port)
+packages_gosumdb: "sum.example.com"                          # GOSUMDB becomes "sum.golang.org https://sum.example.com"
 dotfiles_gonosumdb: "*.internal.example.com"                  # private module domains only
 packages_goproxy: "https://goproxy.example.com,direct"        # corporate proxy with direct fallback
 ```
 
+With `packages_gotoolchain: auto`, Go also uses `packages_goproxy` for toolchain downloads.
 For air-gapped environments set `packages_goproxy: 'off'` or point it at an internal proxy only.
 
 **Corporate builds with fapolicyd** may block `go install` compilation in `/tmp`. Options: set the proxy variables above, ask your IT team

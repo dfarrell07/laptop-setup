@@ -10,18 +10,7 @@
         that: packages_kubectl_sha256 | length == 64
         fail_msg: "packages_kubectl_sha256 must be a 64-char hex string — update defaults/main.yml when bumping packages_kubectl_version"
 
-    - name: Check if kubectl is installed
-      ansible.builtin.command:
-        cmd: /usr/local/bin/kubectl version --client
-      register: _kubectl_upstream_check
-      changed_when: false
-      failed_when: false
-      check_mode: false
-
     - name: Kubectl present at {{ packages_kubectl_version }}
-      when: >-
-        _kubectl_upstream_check.rc != 0 or
-        packages_kubectl_version not in _kubectl_upstream_check.stdout
       ansible.builtin.get_url:
         url: https://dl.k8s.io/release/v{{ packages_kubectl_version }}/bin/linux/amd64/kubectl
         dest: /usr/local/bin/kubectl

@@ -463,6 +463,10 @@ class VerifyAndDocsTests(unittest.TestCase):
             with self.subTest(chunk=name):
                 self.assertRegex(text, r'(?m)^## ' + re.escape(name) + r'$')
 
+    def test_packages_recovery_uninstalls_one_pipx_environment_at_a_time(self):
+        text = (ROOT / 'docs/rollout-recovery.md').read_text().split('## packages\n')[1].split('\n## ')[0]
+        self.assertCountEqual(re.findall(r'`pipx uninstall ([^`]+)`', text), ['yamllint', 'ansible-lint'])
+
     def test_renamed_chunk_and_empty_request_hint(self):
         self.assertIn("renamed to 'agents_swarm'", rollout.suggest('agents_fleet', list(CATALOG)))
         res = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/rollout.py'), 'secret-fields', '--request', ''],
