@@ -180,6 +180,12 @@ class RenderTests(unittest.TestCase):
         data = scene.read_chart(dict(ROWS[2]["chart"], runs=[run], marks=[], hours=hours), now)
         return ET.fromstring("<svg>" + scene.chart(data, 0, 0, 100, 90, now) + "</svg>")
 
+    @patch("time.time", return_value=5)
+    def test_lone_zero_tide_sample_draws_the_current_dot(self, _):
+        card = dict(rows=collect.tide_row([], [(5, 0)], 5))
+        root = ET.fromstring(scene.render(dict(cards=[card]), 1280, 750))
+        self.assertIsNotNone(root.find(f".//{SVG}circle[@r='3']"))
+
     def test_rejected_tide_sample_breaks_the_curve_and_hides_the_dot(self):
         root = self.tide_chart([[0, 1], [2, 2], [5, None], [8, 2], [10, 3]], now=5)
         self.assertIsNone(root.find("circle"))
@@ -237,6 +243,14 @@ class RenderTests(unittest.TestCase):
         label = root.find("text[.='now']")
         self.assertEqual(label.get("text-anchor"), "end")
         self.assertEqual(float(label.get("x")), 20 + 400 * .99 - 3)
+
+    @patch("time.time", return_value=0)
+    def test_high_tide_caption_clears_now(self, _):
+        turns = [(1800, 4, "H"), (23400, 0, "L"), (45000, 6, "H")]
+        card = dict(rows=collect.tide_row(turns, [(0, 3.9)], 0))
+        root = ET.fromstring(scene.render(dict(cards=[card]), 1280, 750))
+        labels = {node.text: float(node.get("x")) for node in root.iter(SVG + "text")}
+        self.assertGreaterEqual(labels[f"High {collect.clock(1800)} 4.0 ft"], labels["now"] + 24)
 
     def test_fully_clipped_runs_are_absent_before_layout(self):
         chart = dict(ROWS[2]["chart"], runs=[[[-5, 1], [0, 2]], [[10, 2], [15, 3]]], marks=[])
@@ -444,6 +458,10 @@ class RenderTests(unittest.TestCase):
                 root = ET.fromstring(scene.render(board, 800, 600))
                 self.assertIn("no data", " ".join(root.itertext()).lower())
                 self.assertIsNotNone(root.find(SVG + "rect"))
+
+    def test_empty_board_on_a_narrow_screen(self):
+        root = ET.fromstring(scene.render(None, 320, 640))
+        self.assertIn("No data", list(root.itertext()))
 
     def test_long_text_is_cut(self):
         self.assertEqual(scene.fit("a" * 50, 10, 60), "a" * 9 + "…")
