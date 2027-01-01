@@ -191,9 +191,10 @@ Three pieces, none of which needs anything from the agent but the habit:
   `billing_error`, `server_error` ...) leaves one record per session in `~/.local/state/agent-handoff/stop-failures/` (the closed error
   kind, the session's name and folder, the time; never the error's own text, which can echo prompts or secrets; a record older than 2
   days is removed at the next failure) and is mirrored to the notes store as a `handoff`-area item with id
-  `<machine>:stop-failure:<hash>` (no `text` key), for the manager to read; the same error of one session is mirrored once an hour, and
+  `<machine>:stop-failure:<hash>` (no `text` key), for the manager to read; an unchanged failure (the same error, folder and session name) is mirrored once an hour, a changed one at once, and
   nothing marks a recovery, so judge staleness from `at`. It answers nothing, retries nothing, resumes nothing and changes no permission:
-  a rate-limited session stays as it is until its limit resets or someone acts. Work sessions are not mirrored.
+  a rate-limited session stays as it is until its limit resets or someone acts. Work sessions are not mirrored (the record has
+  `work: true`, and the copy refuses it).
 The guard reads command text only: a loop or detach inside a script the command runs (`./watch.sh &`) is invisible to it, and it
 also denies `pkill -f` (it kills your own watchers and other sessions' jobs; stop a job with TaskStop or its pid). `agent-wait file`
 searches the last 4 MB of a regular file on every try, so a truncated or replaced log is no problem, but an old marker in the same

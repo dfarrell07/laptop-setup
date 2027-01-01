@@ -1368,7 +1368,13 @@ class AgentHandoffTests(unittest.TestCase):
         self.run_it('mirror', 'failure', str(record), asked)  # the delayed worker, with the digest it was started for
         self.run_it('mirror', 'failure', str(record))  # and one with none
         self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
-        self.run_it('mirror', 'failure', str(record), self.says(record))  # what it does copy
+        self.run_it('mirror', 'failure', str(record), self.says(record))  # a work record is not copied, whatever the digest
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
+        self.stop_failure(error='server_error')  # a personal record is, by the copy the hook starts
+        for _ in range(100):
+            if log.exists() and 'server_error' in log.read_text():
+                break
+            time.sleep(0.1)
         self.assertIn('server_error', log.read_text())
 
     def test_stop_failure_mirrors_an_ongoing_error_once_an_hour_with_a_current_time(self):
@@ -1421,7 +1427,9 @@ class AgentHandoffTests(unittest.TestCase):
         record.write_text(json.dumps(dict(body, at=body['at'] - 100, mirrored_at=body['at'] - 100)))  # the first failure, earlier
         asked = self.says(record)
         self.stop_failure(error='rate_limit')  # the second: the same record with a newer time
-        self.assertEqual(json.loads(record.read_text())['at'], body['at'])
+        now = json.loads(record.read_text())
+        self.assertGreater(now['at'], body['at'] - 100)  # a newer time, in the record the copy will read
+        self.assertEqual(now['mirrored_at'], body['at'] - 100)
         self.assertEqual(self.says(record), asked)
         tool = self.home / '.local/bin/agent-notes'
         tool.parent.mkdir(parents=True)
@@ -1456,12 +1464,17 @@ class AgentHandoffTests(unittest.TestCase):
                         f'echo "$*" >> {log}\ncat >> {log}\n')
         tool.chmod(0o755)
         self.stop_failure(error='rate_limit')
+        for _ in range(100):  # the first copy reads its record before the second failure replaces it
+            if log.exists() and log.read_text().count('append --area handoff') >= 1:
+                break
+            time.sleep(0.1)
         self.stop_failure(error='rate_limit', cwd=str(self.repo / 'other'))
         for _ in range(100):
-            if log.exists() and log.read_text().count('append --area handoff') >= 2:
+            if log.read_text().count('append --area handoff') >= 2:
                 break
             time.sleep(0.1)
         self.assertEqual(log.read_text().count('append --area handoff'), 2)
+        self.assertIn('other', log.read_text())
 
     def test_mirror_failure_refuses_a_symlink(self):
         log = self.home / 'notes.log'

@@ -345,9 +345,10 @@ def mirror_run(kind, path, rev="", session=""):
                 return
             data = p.read_bytes()
             # the record is the one this copy was started for, not what a later failure of the session (a work one too) wrote over it
-            if failure_digest(json.loads(data)) != rev:
+            payload = json.loads(data)
+            if failure_digest(payload) != rev or payload.get("work") is not False:  # a work record is never copied
                 return
-            item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(data)
+            item, event = f"{info['machine']}:stop-failure:{p.stem}", "item"
         elif kind == "item":
             data = p.read_bytes()
             # the mark is looked for after the read: a work session is marked before it can write the file
