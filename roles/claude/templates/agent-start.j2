@@ -1758,11 +1758,11 @@ EOF4
 			# agentd tries again with the same name, and its claim keeps no record of the session: end it here, under the lock,
 			# so the name is free (a record it left would be refused as started before). The screen is not printed: agentd
 			# relays this stderr to a manager that reads untrusted text. A record that changed while the lock was awaited
-			# (a stop and a new start of the name) is not this launch's: it is left alone
+			# (a stop and a new start of the name, or a revive) is not this launch's: it is left alone
 			if ! lock_for_cleanup; then
 				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
-			elif [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ]; then
-				die "$SESSION: $HARNESS exited at once (rc $exrc); a session of that name started meanwhile and was left alone"
+			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ]; then # revive removes the note
+				die "$SESSION: $HARNESS exited at once (rc $exrc); that session was started again meanwhile and was left alone"
 			elif cleanup "$SESSION" nokeep >&2; then
 				die "$SESSION: $HARNESS exited at once (rc $exrc); it was ended so the name is free"
 			fi
