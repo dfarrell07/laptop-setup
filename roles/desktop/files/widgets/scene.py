@@ -59,6 +59,11 @@ def tracks(runs, *, timed=False):
             yield points
 
 
+def countdown(seconds):
+    minutes = int(seconds) // 60
+    return f'{minutes // 60}h {minutes % 60:02}m' if minutes >= 60 else f'{minutes}m'
+
+
 def read_scene(data, now):
     if not isinstance(data, dict):
         return None
@@ -75,6 +80,8 @@ def read_scene(data, now):
         if body:
             if 'at' in body and body['at'] <= now:
                 body.pop('text', None)
+            elif 'at' in body:
+                body['text'] = f"{name}{'rise' if body['below'] else 'set'} {countdown(body['at'] - now)}"
             for key in ('past', 'ahead'):
                 body[key] = list(tracks(raw.get(key)))
             scene[name] = body
@@ -86,7 +93,10 @@ def read_scene(data, now):
     if not {'height', 'from', 'rising', 'top', 'bottom', 'until', 'togo', 'level'} <= tide.keys():
         tide.pop('to', None)
     if 'at' in tide and tide['at'] <= now:
-        tide['until'] = ''
+        for key in ('to', 'until', 'togo'):
+            tide.pop(key, None)
+    elif 'at' in tide and 'rising' in tide:
+        tide['until'] = f"{'high' if tide['rising'] else 'low'} water in {countdown(tide['at'] - now)}"
     scene['tide'] = tide
     return scene
 
