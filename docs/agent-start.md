@@ -378,11 +378,13 @@ It exits 1 when the harness does not start or exits at once.
 
 `agent-start restart S --handoff FILE` stops session S as `resume` does (same checks, `--pid` included) and starts a
 fresh conversation in its folder with the same environment, mode, model, title and extra folders. Its first message says
-to read FILE and continue, names the original prompt file while it can still be read (a manager start deletes its relay file), and keeps `run`'s footer (result file, `--report-to`). FILE
+to read FILE and continue, names the original prompt file while it can still be read (a manager start deletes its
+relay file), and keeps `run`'s footer (result file, `--report-to`). FILE
 must be a named session's handoff: a plain `named-*.md` file directly in `~/.local/state/agent-handoff/`. With
 `--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or a key was pressed in a
 terminal attached to the session within the last hour (an open terminal alone does not
-count; a `tmux -CC` client does). A session that wrote its result is done and is refused (a kept or swarm-owned one excepted; boot revival skips any with a result). It waits for the harness
+count; a `tmux -CC` client does). A session that wrote its result is done and is refused (a kept or swarm-owned one excepted; boot
+revival skips any with a result). It waits for the harness
 to stay up as `run` does: exit 3 when it sits at a sign-in or usage-limit screen, 1 when it exited. It prints the new
 harness's pid (`pid=N`). `agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
 compaction"). Claude sessions only.
@@ -490,7 +492,8 @@ withdrawn, as the flag only (an entry that existed before keeps its other fields
 A run killed between a grant and the write that records it leaves that one grant with no line for `reap` to take back: it
 stays trusted. That is accepted on purpose, since a line written before the grant could make `reap` withdraw a trust the
 user gave meanwhile, which `reap` never does. An extra folder that passes the ownership and permission checks is trusted until stop even when
-it holds agent files (`.claude`, `CLAUDE.md`, `.mcp.json`, ...), as `--dir` is (see Folder trust). Codex and agy show no such question for `--add-dir` (agy read a file in an
+it holds agent files (`.claude`, `CLAUDE.md`, `.mcp.json`, ...), as `--dir` is (see Folder trust). Codex and agy show no such question for `--add-dir` (agy read a
+file in an
 extra folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
 
 agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is
