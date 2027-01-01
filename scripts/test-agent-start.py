@@ -5516,6 +5516,29 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.start('revive').returncode, 0)  # and nothing is launched from it
         self.assertEqual(len(self.calls()), 1)
 
+    def reap_after_meta_damage(self, damage):
+        _, sid = self.kept()
+        self.reboot()
+        meta = self.state() / S / 'meta'
+        if damage == 'empty':
+            meta.write_text('')  # a crash that cut the file before its keep line
+        else:
+            meta.chmod(0)
+        try:
+            result = self.start('reap', '--ended-only')
+        finally:
+            if meta.exists():
+                meta.chmod(0o600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(f'reaping {S}', result.stdout)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
+
+    def test_reap_leaves_a_kept_session_whose_meta_lost_its_keep_line(self):
+        self.reap_after_meta_damage('empty')
+
+    def test_reap_leaves_a_kept_session_whose_meta_cannot_be_read(self):
+        self.reap_after_meta_damage('unreadable')
+
     def test_reap_does_not_stop_a_session_that_is_running_again_when_it_gets_the_lock(self):
         self.started()
         go = self.work / 'go'
