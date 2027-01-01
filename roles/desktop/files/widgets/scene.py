@@ -593,20 +593,21 @@ class Beach:
         add(box(0, cut, w, h - cut, self.gradient('section', '#223052', '#11162a')))
         span = self.span
         try:
-            depth = float((waves.get('depth') or '10').partition(' ')[0])
+            asked = float(waves.get('depth', '').partition(' ')[0])
         except ValueError:
-            depth = 10
-        depth = min(depth, 40) if depth > 0 else 10
+            asked = 0
+        depth = min(asked, 40) if asked > 0 else 10
         offshore = waves.get('length') and waves.get('far') and waves.get('offshore', 0) > 1.1
         swell = max(waves.get('height', 0), 0)
-        # Reserve the labels and the crest above high water on the same scale as the bed.
-        floor = h - 9
-        top = cut + 58 + max(h - cut - 176, 0) * .08
-        unit = min((floor - top) / (span + depth),
-                   (floor - cut - (50 if offshore else 32)) / (span + depth + .68 * swell))
+        # Fit the bed and the lowest trough below the crest labels. Below low water the
+        # station needs up to 60 px plus 27 for the panel, the dial 42 plus 41 for the thermometer.
+        ceiling = cut + 50
+        unit = min((h - 9 - ceiling) / (span + depth + .68 * swell),
+                   (h - 88 - ceiling) / (span + swell))
         fall, tall = depth * unit, swell * unit
-        foot = floor - fall
-        top = foot - span * unit
+        top = ceiling + .68 * tall
+        foot = top + span * unit
+        floor = foot + fall
         ground = [(0, top-15), (.35*w, top-12), (.42*w, top), (.56*w, foot), (.63*w, foot+.5*fall),
                   (.71*w, foot+.22*fall), (.86*w, floor), (w, floor+2)]
 
@@ -705,7 +706,6 @@ class Beach:
             self.note(edge + 1, level_y, tide['level'], bold=True)
             self.note(8, low + 13, 'predicted, above MLLW')
             self.note(8, low + 28, tide.get('station'), room=w * 0.5)
-            self.held.append((0, high - 12, max(150, len(tide['until']) * 8 + 76), low - high + 24))
         elif tide:  # older boards with just the readings
             for i, key in enumerate(('level', 'until', 'togo', 'station')):
                 self.note(8, top + 16 * i, tide.get(key), room=w * 0.45)
@@ -725,34 +725,37 @@ class Beach:
                     add(path(f'M{first} {y-4}v8M{shown} {y}{tick}', stroke=TINT))
                     self.note(middle, y - 15, waves['far'] + ' offshore')
                     self.held.append((first - 6, y - 18, shown - first + 12, 24))
-            self.held.append((middle - 45, over - 18, 90, trough - over + 36))
+            self.held.append((middle - 30, over - 18, 60, trough - over + 36))
             add(path(f'M{first} {crest}H{middle}', stroke=PAPER, alpha=0.5, dash='2 3'))
             dimension(middle, crest, middle, trough)
             self.note(middle, trough + 3, waves.get('text'), align=0.5)
-            if waves.get('every') and waves.get('depth'):
+            if waves.get('every') and period > 0:
+                self.held.append((middle - 22, trough + 18, 26, 30))
+                add(f'<g transform="translate({middle-9} {trough+33})">')
+                add(f'<circle r="9" fill="{INK}" fill-opacity=".45" stroke="{PAPER}" stroke-width="1.5"/>')
+                angle = clamp(period / 20, 0.02, 0.99999) * 2 * pi
+                add(path(f'M0 0V-6.5A6.5 6.5 0 {int(angle>pi)} 1 {6.5*sin(angle)} {-6.5*cos(angle)}Z', TINT))
+                add(path('M0-9V-12', stroke=PAPER, width=2) + '</g>')
+                self.note(middle + 5, trough + 24, waves['every'], bold=True, size=14)
+            if waves.get('depth'):
                 x = edge
                 while x < w - 4 and bed(x) < sea + fall:
                     x += 1
-                # Leave the period dial clear. Beyond it, label the top to avoid the thermometer.
-                if abs(x - middle) > 35:
+                # Both the ticks and the reading must clear the tide and period labels.
+                ticks = (x - 5, sea, 10, fall)
+                wide = len(waves['depth']) * 6.82
+                left, y = (x - 7 - wide, sea + fall - 15) if x < middle else (x + 7, sea + 4)
+                if asked == depth and free(ticks, self.held) and free((left, y, wide, 15), self.held):
                     dimension(x, sea, x, sea + fall)
-                    self.held.append((x - 5, sea, 10, fall))
-                    if x > middle:
-                        self.note(x + 7, sea + 4, waves['depth'])
-                    else:
-                        self.note(x - 7, bed(x) - 15 if fall > 22 else bed(x) + 2, waves['depth'], align=1)
-                if period > 0:
-                    self.held.append((middle - 26, trough + 18, 68, 30))
-                    add(f'<g transform="translate({middle-9} {trough+33})">')
-                    add(f'<circle r="9" fill="{INK}" fill-opacity=".45" stroke="{PAPER}" stroke-width="1.5"/>')
-                    angle = clamp(period / 20, 0.02, 0.99999) * 2 * pi
-                    add(path(f'M0 0V-6.5A6.5 6.5 0 {int(angle>pi)} 1 {6.5*sin(angle)} {-6.5*cos(angle)}Z', TINT))
-                    add(path('M0-9V-12', stroke=PAPER, width=2) + '</g>')
-                    self.note(middle + 5, trough + 24, waves['every'], bold=True, size=14)
-        self.temperature(floor)
+                    self.held.append(ticks)
+                    self.note(left, y, waves['depth'])
+                else:
+                    self.note(w - 8, sea + 4, 'depth', align=1)
+                    self.note(w - 8, sea + 19, waves['depth'], align=1)
+        self.temperature()
         return (edge + 8, sea + 14, w - edge - 14, floor - sea - 14), bed
 
-    def temperature(self, floor):
+    def temperature(self):
         year = reading(self.scene.get('water'), 'now', 'low', 'high', 'least', 'most', 'text', 'trend')
         water, add = self.scene.get('water_c'), self.out.append
         if year:
@@ -770,7 +773,7 @@ class Beach:
             self.note(w - 9, y + 2, year['text'], align=1, size=13, bold=True, color=PLAIN)
             self.note(w - 6, y + 4, '↑' if year['trend'] > 0 else '↓' if year['trend'] < 0 else '−', color=DIM)
         elif water is not None:
-            x, y = self.w - 70, floor - 8
+            x, y = self.w - 70, self.h - 17
             heat = ['#89b4fa', '#74c7ec', '#94e2d5', '#a6e3a1', '#f9e2af', '#fab387', '#f38ba8']
             at = clamp((water + 7) / 45) * 6
             i = min(int(at), 5)
@@ -1395,6 +1398,9 @@ def card(data, x, y, width, bottom, now=None, screen=0):
     try:
         return draw_card(data, x, y, width, bottom, now, screen)
     except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
+        if data.get('scene') is not None:
+            # The picture and its compact summary are optional. Keep the alert rows first.
+            return card(dict(data, scene=None), x, y, width, bottom, now, screen)
         # Both measuring a later card and drawing it must leave the rest of the board usable.
         fallback = dict(title=data.get('title', ''), rows=[dict(text='Unavailable', color='bad')])
         return draw_card(fallback, x, y, width, bottom, now, screen)
@@ -1445,8 +1451,9 @@ def draw_card(data, x, y, width, bottom, now, screen):
 
 def render(board, width, height, scale=1.0):
     cards = [c for c in board.get('cards') or [] if isinstance(c, dict)]
+    now = time.time()
     generated = board.get('generated')
-    if isinstance(generated, (int, float)) and 0 <= generated < time.time() - 300:
+    if isinstance(generated, (int, float)) and 0 <= generated < now - 300:
         since = f'since {datetime.fromtimestamp(generated):%a %H:%M}' if generated else 'nothing read yet'
         cards.insert(0, dict(title='Not updated', rows=[dict(text=f'{since}: see the log', color='bad')]))
     numbers = [c.get('column') if c.get('column') in (2, 3) else 1 for c in cards]
@@ -1472,10 +1479,10 @@ def render(board, width, height, scale=1.0):
         y = ends[number]
         if height - y < 4 * LINE:
             continue  # no room for its title and a row
-        below = sum(card(later, x, 0, across, height, generated)[1] + GAP
+        below = sum(card(later, x, 0, across, height, now)[1] + GAP
                     for later, column in zip(cards[index + 1:], numbers[index + 1:]) if column == number)
         bottom = max(height - below, y + (height - y) // 3)  # never less than a third of what is left
-        drawn, used = card(data, x, y, across, bottom, generated, height)
+        drawn, used = card(data, x, y, across, bottom, now, height)
         out.append(drawn)
         ends[number] = y + used + GAP
     out.append('</svg>')
