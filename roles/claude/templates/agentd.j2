@@ -1528,7 +1528,7 @@ print(digest if isinstance(digest, str) and len(digest) == 64 and all(ch in "012
 
 # JSON goes in on file descriptors, not arguments: a long document would pass the argument limit
 fleet_status() {
-	local st pl src=0 prc=0 digest moved st2 again
+	local st pl src=0 prc=0 digest moved st2 again rc2
 	st=$("$AGENT_SWARM" status --json 2>/dev/null) || src=$?
 	[ -n "$st" ] || die "agent-swarm status --json printed nothing (exit $src): is agent_swarm_enabled on here? (docs/agent-swarm.md)"
 	# the plan is of the spec status showed: a spec applied in between is refused, not joined to it
@@ -1539,8 +1539,11 @@ fleet_status() {
 	# plan with no digest to hold it to may be of a spec applied since): a read that gives no JSON says nothing
 	moved=0
 	if [ -z "$digest" ] || [[ $pl == *unverified* ]]; then
-		st2=$("$AGENT_SWARM" status --json 2>/dev/null) || : # it exits 1 for an error it lists, and still prints the digest
-		if again=$(printf '%s' "$st2" | fleet_json); then
+		# status exits 1 for an error it lists and may still print the digest; one that failed with no digest (a damaged pointer)
+		# says only that it failed
+		rc2=0
+		st2=$("$AGENT_SWARM" status --json 2>/dev/null) || rc2=$?
+		if again=$(printf '%s' "$st2" | fleet_json) && { [ "$rc2" = 0 ] || [ -n "$again" ]; }; then
 			[ "$again" = "$digest" ] || moved=1
 		fi
 	fi
