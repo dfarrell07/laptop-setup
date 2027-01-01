@@ -287,6 +287,20 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-500:])
         self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
 
+    def test_a_marker_with_a_value_that_cannot_be_an_argument_does_not_stop_the_markers_after_it(self):
+        self.fresh()
+        good = self.marker()
+        body = json.loads(good.read_text())
+        for index, (field, value) in enumerate((('cwd', 'a\x00b'), ('transcript', 'a\x00b'), ('handoff', 'x\ud800y'),
+                                                ('pid', -5), ('at', 10 ** 15))):
+            bad = good.parent / (str(index) * 16 + '.json')  # sorts before the valid marker
+            bad.write_text(json.dumps(dict(body, **{field: value})))
+            bad.chmod(0o600)
+        result = self.run_it()
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
+        self.assertEqual(result.stdout.count('not a version 1 marker'), 5, result.stdout)
+
     def test_a_marker_just_written_waits_for_the_next_run(self):
         self.marker(at=int(time.time()))
         self.assertIn('only just written', self.run_it().stdout)

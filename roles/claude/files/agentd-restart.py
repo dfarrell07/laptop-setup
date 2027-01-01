@@ -76,7 +76,9 @@ def read_marker(path):
     except (OSError, ValueError, RecursionError) as why:  # the last: a deeply nested file within the cap overflows the decoder
         raise Refused("unreadable: %s" % recover.clean(why, 120))
     if (not isinstance(data, dict) or data.get("v") != 1
-            or any(type(data.get(key)) is not kind for key, kind in FIELDS.items())):
+            or any(type(data.get(key)) is not kind for key, kind in FIELDS.items())
+            # a value that cannot be an argument or a time would stop every other restart
+            or not all(text(data[key]) for key, kind in FIELDS.items() if kind is str) or data["pid"] < 1 or not number(data["at"])):
         raise Refused("not a version 1 marker")
     return data
 
