@@ -711,11 +711,16 @@ def stale_settings_candidate(hook):
     return None if marker.exists() else (text, marker)
 
 
+def nothing_running(hook):
+    """Only completed jobs and no timers. Missing or unknown status cannot establish that."""
+    tasks = hook.get("background_tasks")
+    return (hook.get("session_crons") == [] and isinstance(tasks, list)
+            and all(isinstance(t, dict) and t.get("status") == "completed" for t in tasks))
+
+
 def standing_hold(hook, p):
     """Why a session with standing work must not end its turn: nothing would wake it again."""
-    tasks = hook.get("background_tasks")
-    if (hook.get("session_crons") != [] or not isinstance(tasks, list)
-            or any(not isinstance(t, dict) or t.get("status") != "completed" for t in tasks)):
+    if not nothing_running(hook):
         return None  # something will wake it, or this Claude Code does not say
     owner = named(hook.get("session_id"))
     if not p or not p.is_file() or not owner:
@@ -1040,7 +1045,7 @@ def restart_monitor(hook, p):
     mtime = p.stat().st_mtime if p.is_file() else 0
     state_file.parent.mkdir(parents=True, exist_ok=True)
     if asks and mtime > state.get("handoff_mtime", 0):  # saved since we asked
-        if hook.get("background_tasks") != [] or hook.get("session_crons") != []:
+        if not nothing_running(hook):
             return None  # work is running (or this Claude Code does not say): its end wakes the session, then we look again
         rev = restart_marker(hook, owner, p, reason, context, pid)
         if not rev:

@@ -2809,6 +2809,7 @@ park() {
 	parkable "$s" || return 1
 	if [ -n "$dry" ]; then echo "would park $s"; return 0; fi
 	lock
+	load_restarts
 	# someone may have attached or typed while the lock was awaited
 	harness=$(harness_of "$s")
 	if parkable "$s" && t kill-session -t "=$s" 2>/dev/null; then
@@ -2825,29 +2826,48 @@ park() {
 swarm_owned() { [ "$(meta_get "$STATE/$1" via)" = swarm ] && valid_sdir "$STATE/$1"; }
 
 # agentd-restart writes pending before it asks us to stop the old harness. The run lock alone leaves a gap
-# between restart and a fallback resume, which can be on a later timer run. Match its six-hour PENDING_FOR.
-restart_clear() {
+# between restart and a fallback resume, which can be on a later timer run. Only a valid reservation skips
+# one session. If the ledger cannot be checked, stop the whole reap (also when parking or under the lock).
+load_restarts() {
 	local ledger=$HOME/.local/state/agentd/restarts.json py
-	[ -f "$ledger" ] || return 0
-	py=$(trust_py) && [ -n "$py" ] || { echo "cannot check $ledger without python3" >&2; return 1; }
-	"$py" -I -c '
-import json, sys, time
+	py=$(trust_py) && [ -n "$py" ] || die "cannot check $ledger without python3"
+	RESTARTS=$("$py" -I -c '
+import json, os, stat, sys, time
+def timestamp(value):
+    return type(value) in (int, float) and 0 <= value < 1e11
+
 try:
+    if not stat.S_ISREG(os.lstat(sys.argv[1]).st_mode):
+        sys.exit(1)
     with open(sys.argv[1]) as handle:
         entries = json.load(handle)
-    if not isinstance(entries, dict):
-        raise ValueError
+except FileNotFoundError:
+    sys.exit(0)
 except (OSError, ValueError, RecursionError):
-    sys.exit("cannot read the restart ledger " + sys.argv[1])
+    sys.exit(1)
+if not isinstance(entries, dict):
+    sys.exit(1)
 now = time.time()
 for entry in entries.values():
-    pending = entry.get("pending") if isinstance(entry, dict) else None
-    if isinstance(pending, dict) and pending.get("session") == sys.argv[2]:
-        at = pending.get("at")
-        # Allow the same clock skew as the handoff hook, never an indefinite hold from a bad date.
-        if type(at) in (int, float) and now - 6 * 3600 < at <= now + 60:
-            sys.exit(1)' "$ledger" "$1"
+    if not isinstance(entry, dict):
+        sys.exit(1)
+    times = entry.get("times", [])
+    if not isinstance(times, list) or not all(map(timestamp, times)) or not timestamp(entry.get("halt_until", 0)):
+        sys.exit(1)
+    pending = entry.get("pending")
+    if pending is None:
+        continue
+    if (not isinstance(pending, dict) or not timestamp(pending.get("at"))
+            or type(pending.get("pid")) is not int or not 0 < pending["pid"] < 2 ** 31
+            or not all(isinstance(s, str) and s.isprintable() for s in
+                       (pending.get("session"), pending.get("id"), pending.get("started", "")))):
+        sys.exit(1)
+    # Match agentd-restart reconcile (MARKER_SKEW and PENDING_FOR).
+    if -60 <= now - pending["at"] < 6 * 3600:
+        print(pending["session"])' "$ledger") ||
+		die "reap stopped: cannot read the restart ledger, check permissions or repair $ledger and retry"
 }
+restart_clear() { ! grep -qxF -- "$1" <<<"$RESTARTS"; }
 
 # Why session $1 is to be reaped, nothing when it is not (reap's limit, ended_only and now): asked before the lock and again
 # once it is held
@@ -2881,6 +2901,7 @@ reap() {
 		esac
 		shift
 	done
+	load_restarts
 	load_live
 	now=$(date +%s)
 	for s in $(sessions); do
@@ -2906,6 +2927,7 @@ reap() {
 		# yet its tmux session, which the list above cannot show. Decide again once the lock is ours: a replacement may have
 		# been started, or the session resumed work, while this waited.
 		lock
+		load_restarts
 		load_live
 		now=$(date +%s)
 		why=''

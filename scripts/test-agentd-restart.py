@@ -410,6 +410,23 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn('pending', self.ledger())
         self.assertEqual(len(self.calls()), 4)
 
+    def test_recovery_matches_reap_after_a_backward_clock_step_and_at_expiry(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        pending = {'session': NAME, 'id': OLD, 'pid': self.ended()}
+        for offset in (-6 * 3600, 120, 30):
+            with self.subTest(offset=offset):
+                pending['at'] = time.time() + offset
+                ledger.write_text(json.dumps({str(self.handoff): {'pending': pending}}))
+                result = self.run_it()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn('pending', self.ledger())
+                if offset == 30:
+                    self.assertIn('the old conversation is resumed', result.stdout)
+                else:
+                    self.assertIn('given up', result.stdout)
+                    self.assertEqual(self.calls(), [])
+
     def test_another_process_under_the_old_pid_does_not_hold_the_session_stopped(self):
         ledger = self.home / '.local/state/agentd/restarts.json'
         ledger.parent.mkdir(parents=True)

@@ -371,7 +371,8 @@ def reconcile(ledger, opts, only=None):
         if only is not None and (was["id"], was["pid"]) != only:
             continue
         said = None
-        if time.time() - was["at"] >= PENDING_FOR:
+        # Match agent-start reap: it may remove the session outside this window.
+        if not -handoffs.MARKER_SKEW <= time.time() - was["at"] < PENDING_FOR:
             said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
                 was["session"], was["id"])
         elif alive(was["pid"]) and started(was["pid"]) in ("", was.get("started")):

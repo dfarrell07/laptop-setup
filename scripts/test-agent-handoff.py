@@ -1027,7 +1027,9 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(path, (later, later))
         self.assertEqual(self.restart_stop(session, 150_000, background_tasks=busy), {})  # work running: wait
         self.assertEqual(self.markers(), [])
-        done = self.restart_stop(session, 150_000)
+        busy[0]['status'] = 'completed'
+        done = self.restart_stop(session, 150_000, background_tasks=busy)
+        self.assertNotIn('decision', done)
         self.assertIn('fresh session', done['systemMessage'])
         (marker,) = self.markers()
         body = json.loads(marker.read_text())
