@@ -8,19 +8,161 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import atan2, cos, degrees, hypot, isfinite, pi, radians, sin, sqrt
-from xml.sax.saxutils import escape
+from sys import float_info
+from xml.sax.saxutils import escape, quoteattr
 
 PLAIN, DIM, TRACK, CARD, SEA = '#cdd6f4', '#a6adc8', '#45475a', '#181825', '#74c7ec'
 COLORS = {'dim': '#9399b2', 'good': '#a6e3a1', 'warn': '#f9e2af', 'bad': '#f38ba8', 'low': '#cba6f7'}
 PAD, GAP, LINE = 14, 14, 20
 FONT = 'DejaVu Sans'
-BAD_DATA = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
+
+
+def sequence(value):
+    return value if isinstance(value, (list, tuple)) else ()
+
+
+def number(value, limit=1e12):
+    # A generous bound on readings (including Unix seconds) keeps intermediate geometry finite.
+    return type(value) in (int, float) and abs(value) <= limit
+
+
+def words(value):
+    # An event or agent name may contain characters XML cannot represent.
+    if not isinstance(value, str):
+        return ''
+    text = ' '.join(value.split())
+    return ''.join(c for c in text if ' ' <= c < '\ud800' or '\udfff' < c < '\ufffe' or c > '\uffff').strip()
+
+
+def reading(data, text='', numbers='', flags='', required=''):
+    """Keep only the usable fields of one reading. Nulls and wrong types count as missing."""
+    if not isinstance(data, dict):
+        return {}
+    found = {k: s for k in text.split() if (s := words(data.get(k)))}
+    found.update((k, data[k]) for k in numbers.split() if number(data.get(k)))
+    found.update((k, data[k]) for k in flags.split() if isinstance(data.get(k), bool))
+    return found if all(k in found for k in required.split()) else {}
+
+
+def tracks(runs):
+    for run in sequence(runs):
+        points = [p[:2] for p in sequence(run) if len(sequence(p)) >= 2 and number(p[0]) and number(p[1])]
+        if len(points) >= 2:
+            yield points
+
+
+def read_scene(data):
+    if not isinstance(data, dict):
+        return None
+    scene = reading(data, numbers='water_c faces')
+    scene['air'] = reading(data.get('air'), 'text detail kind', 'cloud', 'heavy')
+    scene['wind'] = reading(data.get('wind'), 'text', 'speed toward', 'bugs')
+    scene['waves'] = reading(data.get('waves'), 'text every depth length far', 'height period offshore')
+    scene['water'] = reading(data.get('water'), 'text least most', 'now low high trend',
+                             required='text least most now low high trend')
+    scene['life'] = [reading(one, 'icon', 'chance', required='icon chance') for one in sequence(data.get('life'))]
+    for name in ('sun', 'moon'):
+        raw = data.get(name)
+        body = reading(raw, 'text', 'up bearing rise lit limb', 'below', 'up bearing below')
+        if body:
+            for key in ('past', 'ahead'):
+                body[key] = list(tracks(raw.get(key)))
+            scene[name] = body
+    tide = reading(data.get('tide'), 'level until togo station top bottom', 'height low high from to', 'rising')
+    if not {'low', 'high'} <= tide.keys() or tide['high'] < tide['low']:
+        for key in ('low', 'high', 'height'):
+            tide.pop(key, None)  # keep text readings without a usable scale
+    if not {'height', 'from', 'rising', 'top', 'bottom', 'until', 'togo', 'level'} <= tide.keys():
+        tide.pop('to', None)
+    scene['tide'] = tide
+    return scene
+
+
+def read_chart(data, now):
+    if not isinstance(data, dict) or data.get('kind') not in ('sea', 'heat'):
+        return None
+    if not all(isinstance(data.get(k), (list, tuple)) for k in ('runs', 'marks')):
+        return None
+    bounds = [data.get(k) for k in ('start', 'end', 'low', 'high')]
+    if not all(number(v, float_info.max) for v in bounds):
+        return None
+    start, end, low, high = map(float, bounds)
+    if end <= start or high < low or not isfinite(end - start) or not isfinite(high - low):
+        return None
+    sea = data['kind'] == 'sea'
+    runs = list(tracks(data['runs']))
+    marks, hours, sun = [], [], []
+    for raw in data['marks']:
+        mark = reading(raw, 'text detail', 'at value', required='at text value')
+        if mark and (not sea or mark['at'] >= now):
+            marks.append(mark)
+    if sea:
+        for raw in sequence(data.get('hours')):
+            hour = reading(raw, 'temp icon mph shore', 'at from rain', required='at temp')
+            if hour and start <= hour['at'] <= end:
+                try:
+                    hour['when'] = datetime.fromtimestamp(hour['at'])
+                except (OverflowError, OSError, ValueError):
+                    continue
+                hours.append(hour)
+        for crossing in sequence(data.get('sun')):
+            if len(sequence(crossing)) == 3:
+                at, rises, caption = crossing
+                if number(at) and start <= at <= end and rises in (0, 1) and (text := words(caption)):
+                    sun.append((at, rises, text))
+    if runs or marks or hours or sun:
+        return dict(kind=data['kind'], start=start, end=end, low=low, high=high, runs=runs, marks=marks,
+                    hours=hours, sun=sorted(sun))
+
+
+def read_rows(rows, now):
+    result = []
+    for raw in sequence(rows):
+        if not isinstance(raw, dict):
+            continue
+        row = reading(raw, 'name text detail note lead color', 'left target', 'spare')
+        if 'lead' in row:
+            lead = row['lead']
+            row['lead'] = 'in person' if lead.startswith('in person') else lead.split()[0].rstrip(',')
+        if raw.get('chart') is not None:
+            row['chart'] = read_chart(raw['chart'], now)
+            if not row['chart'] and row.get('color') not in ('warn', 'bad'):
+                continue  # drop the chart's caption too, but never lose an alert
+        row['season'] = reading(raw.get('season'), 'text least most', 'now low high',
+                                required='text least most now low high')
+        row['days'] = [day for d in sequence(raw.get('days'))
+                       if (day := reading(d, 'name', 'low high', required='name low high'))]
+        row['body'] = read_rows(raw.get('body'), now)
+        if 'left' in row or any(row.get(k) for k in 'name text detail note lead chart season days body'.split()):
+            result.append(row)
+    return result
+
+
+def read_board(board, now):
+    board = board if isinstance(board, dict) else {}
+    cards = []
+    for raw in sequence(board.get('cards')):
+        if not isinstance(raw, dict):
+            continue
+        card = reading(raw, 'title detail color')
+        card['rows'] = read_rows(raw.get('rows'), now)
+        card['scene'] = read_scene(raw.get('scene'))
+        card['column'] = raw.get('column') if raw.get('column') in (2, 3) else 1
+        if card.get('title') or card.get('detail') or card['rows'] or card['scene']:
+            cards.append(card)
+    if not cards:
+        cards.append(dict(title='No data', rows=[], column=1))
+    generated = board.get('generated')
+    if number(generated) and 0 <= generated < now - 300:
+        since = f'since {datetime.fromtimestamp(generated):%a %H:%M}' if generated else 'nothing read yet'
+        cards.insert(0, dict(title='Not updated', column=1, rows=[dict(text=f'{since}: see the log', color='bad')]))
+    return cards
 
 
 def fit(text, size, width):
     """The text on one line in width, cut with an ellipsis; an estimate, as there is no font to measure with."""
     room = max(int(width / (size * 0.6)), 0)
-    text = ' '.join(str(text).split())
+    text = ' '.join(text.split())
     if len(text) <= room:
         return text
     return text[:room - 1] + '…' if room > 1 else ''
@@ -31,8 +173,7 @@ def label(x, y, text, width, size=13, color=PLAIN, end=False, bold=False):
     shown = fit(text, size, width)
     if not shown:
         return ''
-    # XML allows no control characters, surrogates or U+FFFE/F, and an event's or an agent's name may carry one
-    shown = escape(''.join(c for c in shown if ' ' <= c < '\ud800' or '\udfff' < c < '\ufffe' or c > '\uffff'))
+    shown = escape(shown)
     extra = (' text-anchor="end"' if end else '') + (' font-weight="bold"' if bold else '')
     return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{color}"{extra}>{shown}</text>'
 
@@ -43,8 +184,6 @@ def box(x, y, width, height, fill, radius=0):
 
 
 def line(points, color, width=1.5, dash=''):
-    if len(points) < 2:
-        return ''
     path = ' '.join(f'{x:.1f},{y:.1f}' for x, y in points)
     dashed = f' stroke-dasharray="{dash}"' if dash else ''
     return f'<polyline points="{path}" fill="none" stroke="{color}" stroke-width="{width}"{dashed}/>'
@@ -54,34 +193,116 @@ def dot(x, y, radius, color):
     return f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius}" fill="{color}"/>'
 
 
+def sky_icon(name, x, y):
+    """The collector's weather symbols in a 15 px square."""
+    parts = name.split('.')
+    out = [f'<g data-icon={quoteattr(name)} transform="translate({x:.1f} {y:.1f})">']
+    if 'sun' in parts:
+        out.append(dot(8, 6, 5, '#f9e2af'))
+    if 'moon' in parts:
+        out.append(path('M10 1A6 6 0 1 0 14 10A7 7 0 0 1 10 1', PLAIN))
+    if 'cloud' in parts:
+        out.append(path('M4 11a3 3 0 1 1 0-6a4 4 0 0 1 8 1a2.5 2.5 0 0 1 0 5Z', DIM))
+    if 'bolt' in parts:
+        out.append(path('M7 6L5 11H8L7 15L12 9H9L11 6Z', '#f9e2af'))
+    elif 'fog' in parts:
+        out.append(path('M1 13H14M4 15H12', stroke=DIM))
+    elif 'snow' in parts or 'sleet' in parts:
+        out.extend(dot(i, 13, 1, PLAIN) for i in (4, 8, 12))
+    elif any('rain' in part or part == 'drizzle' for part in parts):
+        out.append(path('M5 12l-2 3M9 12l-2 3M13 12l-2 3', stroke=SEA, width=1.5))
+    return ''.join(out) + '</g>'
+
+
+def forecast(data, x, y, width, along):
+    """Weather above the tide, rain and night behind it, local time below."""
+    hours, sun = data['hours'], data['sun']
+    water, sand, foot = '#8fc7d8', '#cbb08e', y + 90
+    out, taken = [], []
+
+    def clock(at, text, color):
+        wide = min(7 * len(text) + 2, width)
+        left = clamp(along(at) - wide / 2, x, x + width - wide)
+        slot = (left, foot, wide, 14)
+        if free(slot, taken, -4):
+            taken.append(slot)
+            out.append(label(left, foot + 12, text, wide, 10, color))
+
+    dark = x if sun and sun[0][1] else None
+    for at, rises, _ in sun:
+        if dark is not None and rises:
+            out.append(box(dark, y + 31, along(at) - dark, 59, '#000', 5))
+        dark = None if rises else along(at)
+    if dark is not None:
+        out.append(box(dark, y + 31, x + width - dark, 59, '#000', 5))
+    if out:
+        out = ['<g class="night" opacity=".22">', *out, '</g>']
+    for at, _, text in sun:
+        clock(at, text, '#cbbd8e')
+    if hours:
+        out.append(label(x, y + 26, 'N↑', 20, 10, DIM))
+    if any(h.get('shore') in ('on', 'off') for h in hours):
+        out += [label(x, y + 36, 'on', 20, 10, water), label(x, y + 46, 'off', 20, 10, sand)]
+    for hour in hours:
+        at, when = hour['at'], hour['when']
+        px = along(at)
+        if when.hour % 6 == 0:
+            clock(at, f'{when.hour}h' if when.hour else when.strftime('%a'), DIM)
+        if hour.get('rain', 0) >= .3:
+            rain = 16 * clamp(hour['rain'])
+            bar = box(clamp(px - 2, x, x + width - 4), foot - rain, 4, rain, water)
+            out.append('<g class="rain" opacity=".3">' + bar + '</g>')
+        if not x + 18 <= px <= x + width - 12:
+            continue
+        if 'icon' in hour:
+            out.append(sky_icon(hour['icon'], px - 18, y))
+        out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
+        if 'mph' in hour and 'from' in hour and px >= x + 34:
+            color = {'on': water, 'off': sand}.get(hour.get('shore'), DIM)
+            turn = (hour['from'] + 180) % 360
+            out.append(f'<g class="wind" transform="translate({px-11:.1f} {y+22.5:.1f}) rotate({turn:g})">' +
+                       path('M0-5L3 4L0 2L-3 4Z', color) + '</g>')
+            out.append(label(px - 3, y + 26, hour['mph'], 36, 10, color))
+    return out
+
+
 def chart(data, x, y, width, height, now=None):
     """The runs of a chart over its span, with what is marked on it."""
     start, end, low, high = data['start'], data['end'], data['low'], data['high']
-    if end <= start or not isfinite(high - low):
-        raise ValueError('Invalid chart range')
-    top, bottom = y + 16, y + height - 30  # under it the lower labels and the hours
+    combined = data.get('hours') or data.get('sun')
+    top, bottom = (y + 47, y + 75) if combined else (y + 16, y + height - 30)
+
+    def along(at):
+        return x + width * clamp((at - start) / (end - start))
 
     def place(at, value):
-        return (x + width * min(max((at - start) / (end - start), 0), 1),
-                bottom - (bottom - top) * min(max((value - low) / ((high - low) or 1), 0), 1))
+        part = clamp((value - low) / (high - low)) if high > low else .5
+        return along(at), bottom - (bottom - top) * part
 
-    out = [line([place(*p[:2]) for p in run], SEA, 2) for run in data['runs']]
-    if data.get('kind') == 'sea' and now is not None and start <= now <= end:
-        px = place(now, low)[0]
+    out = forecast(data, x, y, width, along) if combined else []
+    for run in data['runs']:
+        out.append(line([place(*p) for p in run], SEA, 2))
+        if combined and now is not None:
+            for (a, first), (b, last) in zip(run, run[1:]):
+                if a <= now < b:
+                    out.append(dot(*place(now, first + (last - first) * ((now - a) / (b - a))), 3, PLAIN))
+    if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
+        px = along(now)
         left = px + 3 + 24 > x + width
         out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),
                 label(px - 3 if left else px + 3, top + 8, 'now', 24, 10, end=left)]
     for mark in data['marks']:
         px, py = place(mark['at'], mark['value'])
-        if mark['text'].endswith('°') and mark.get('detail'):  # a forecast point: its hour goes on the axis
+        if data['kind'] == 'heat':
             out += [dot(px, py, 2.5, SEA), label(px - 8, py - 6, mark['text'], 30, 11),
-                    label(px - 8, y + height - 3, mark['detail'], 30, 10, DIM)]
+                    label(px - 8, y + height - 3, mark.get('detail', ''), 30, 10, DIM)]
             continue
-        text = f'{mark["text"]} {mark.get("detail") or ""}'
-        half = len(text) * 11 * 0.3
-        middle = min(max(px, x + half), x + width - half)
-        under = mark['value'] < (low + high) / 2
-        out += [dot(px, py, 2.5, SEA), label(middle - half, py + 14 if under else py - 6, text, width, 11, DIM)]
+        high_turn = mark['text'].startswith('High')
+        turn = mark['text'].split()[-1] if combined else mark['text']
+        text = f'{turn} {mark.get("detail", "")}'.strip()
+        wide = min(len(text) * 6.6, width)
+        left = clamp(px - wide / 2, x + (22 if combined and high_turn else 0), x + width - wide)
+        out += [dot(px, py, 2.5, SEA), label(left, py - 6 if high_turn else py + 14, text, wide + 1, 11, DIM)]
     return ''.join(out)
 
 
@@ -99,49 +320,34 @@ class Row:
 
 
 def draw_rows(rows, x, width, now, leads=False):
-    """Only a row that drew successfully can take space on the card or in a nested list."""
-    if not isinstance(rows, (list, tuple)):
-        return []
-    # Draw the leads first. Reserve their column only if at least one survived.
-    drawn = [None] * len(rows)
-    for lead in (True, False):
-        indent = leads or lead or any(drawn)
-        for i, row in enumerate(rows):
-            if not isinstance(row, dict) or bool(row.get('lead')) != lead:
-                continue
-            try:
-                drawn[i] = draw_row(row, x, width, now, indent)
-            except BAD_DATA:
-                continue
-    return [row for row in drawn if row]
+    indent = leads or any(row.get('lead') for row in rows)
+    return [draw_row(row, x, width, now, indent) for row in rows]
 
 
 def draw_row(row, x, width, now, leads):
     color = COLORS.get(row.get('color'), PLAIN)
-    name = row.get('name') or row.get('text') or ''
-    detail = row.get('detail') or ''
+    name = row.get('name') or row.get('text', '')
+    detail = row.get('detail', '')
     if row.get('name') and row.get('text'):
         detail = f'{row["text"]}  {detail}'.strip()
-    lead = row.get('lead') or ''
-    if lead:  # the kind: root, YubiKey, browser, in person
-        lead = 'in person' if lead.startswith('in person') else lead.split()[0].rstrip(',')
+    lead = row.get('lead', '')
     start = x + (56 if leads else 0)  # one column for every name of a list that has kinds
-    right = min(len(str(detail)) * 11 * 0.6, width * 0.55)
+    right = min(len(detail) * 11 * 0.6, width * 0.55)
     base = 14
     out = [label(x, base, lead, 52, 10, DIM), label(start, base, name, x + width - start - right - 8, 13, color),
            label(x + width, base, detail, right, 11, DIM, end=True)]
     y = LINE if name or detail or lead else 0
     if row.get('left') is not None:
-        share = min(max(row['left'], 0), 1)
+        share = clamp(row['left'])
         out += [box(x, y, width, 4, TRACK, 2), box(x, y, width * share, 4, COLORS.get(row.get('color'), SEA), 2)]
         if row.get('target') is not None:
-            out.append(box(x + width * min(max(row['target'], 0), 1) - 1, y - 2, 2, 8, PLAIN))
+            out.append(box(x + width * clamp(row['target']) - 1, y - 2, 2, 8, PLAIN))
         y += 8
     season = row.get('season')
     if season:  # a chance now between the year's lowest and highest, in percent
         low, high = season['low'], season['high']
         left, span = x + 44, width - 130
-        at = min(max((season['now'] - low) / ((high - low) or 1), 0), 1)
+        at = clamp((season['now'] - low) / ((high - low) or 1))
         out += [label(left - 6, y + 11, season['least'], 40, 11, DIM, end=True), box(left, y + 6, span, 2, TRACK),
                 dot(left + span * at, y + 7, 4, COLORS['good']), label(left + span + 6, y + 11, season['most'], 36, 11, DIM),
                 label(x + width, y + 11, season['text'], 40, 11, PLAIN, end=True, bold=True)]
@@ -149,15 +355,16 @@ def draw_row(row, x, width, now, leads):
     if row.get('note'):
         out.append(label(start, y + 11, row['note'], x + width - start, 11, DIM))
         y += 15
-    for day in row.get('days') or []:
+    for day in row.get('days', ()):
         out += [label(x, y + 13, day['name'], 80, 13),
                 label(x + width, y + 13, f'{day["low"]:.0f}° to {day["high"]:.0f}°', 120, 11, DIM, end=True)]
         y += 18
     plot = row.get('chart')
     if plot is not None:
-        out.append(chart(plot, x, y, width, 90, now))
-        y += 90
-    for inner in draw_rows(row.get('body'), x + 10, width - 10, now):
+        height = 110 if plot['hours'] or plot['sun'] else 90
+        out.append(chart(plot, x, y, width, height, now))
+        y += height
+    for inner in draw_rows(row.get('body', ()), x + 10, width - 10, now):
         out.append(inner.at(y))
         y += inner.height
     return Row(''.join(out), y, alert=row.get('color') in ('warn', 'bad'),
@@ -207,14 +414,6 @@ def free(rect, held, dx=0, dy=0):
 INK, PAPER, TINT = '#11111b', '#eff1f5', '#89dceb'
 
 
-def reading(data, *required):
-    """Treat nulls like missing fields so optional readings use their usual defaults."""
-    if not isinstance(data, dict):
-        return {}
-    known = {k: v for k, v in data.items() if v is not None and (not isinstance(v, float) or isfinite(v))}
-    return known if all(k in known for k in required) else {}
-
-
 class Beach:
     """Local coordinates in the picture, looking out to sea above the cut, from the side below it."""
 
@@ -222,23 +421,17 @@ class Beach:
         self.scene, self.w, self.h, self.prefix = scene, width, height, prefix
         self.out, self.held = [], []
         self.k = clamp(width / 420, 1, 1.6)
-        self.air, self.wind = reading(scene.get('air')), reading(scene.get('wind'))
+        self.air, self.wind = scene.get('air', {}), scene.get('wind', {})
         self.cloud, self.kind = clamp(self.air.get('cloud', 0)), self.air.get('kind')
         self.speed, self.toward = self.wind.get('speed', 0), self.wind.get('toward')
         self.across = sin(radians(self.toward or 0))
-        self.sun = reading(scene.get('sun'), 'up', 'bearing', 'below')
-        self.moon = reading(scene.get('moon'), 'up', 'bearing', 'below')
+        self.sun = scene.get('sun', {})
+        self.moon = scene.get('moon', {})
         self.up = self.sun.get('up', 20)
         self.light, self.dark = ease((self.up + 10) / 18), ease((-self.up - 4) / 8)
-        self.waves = reading(scene.get('waves'))
-        self.tide = tide = reading(scene.get('tide'))
-        span = tide.get('high', 7) - tide.get('low', 0)
-        if not {'low', 'high'} <= tide.keys() or not isfinite(span):
-            span = 7
-            tide.pop('height', None)  # keep the text readings even without a usable scale
-        self.span = max(span, 1)
-        if not {'height', 'from', 'rising', 'top', 'bottom', 'until', 'togo', 'level'} <= tide.keys():
-            tide.pop('to', None)
+        self.waves = scene.get('waves', {})
+        self.tide = tide = scene.get('tide', {})
+        self.span = max(tide.get('high', 7) - tide.get('low', 0), 1)
         self.more = max(height - 424, 0)
         self.horizon = 134 + self.more * .32
         self.cut = self.horizon + 102 + self.more * .36
@@ -392,10 +585,8 @@ class Beach:
         add(f'<svg width="{w}" height="{h}" overflow="hidden">')
         for body, color, moon in bodies:
             for key, alpha, pen, dash in [('past', 0.22, 1, ''), ('ahead', 0.35 if body['below'] else 0.7, 1.3, '.5 4.5')]:
-                for run in body.get(key) or []:
-                    track = [place(*p[:2]) for p in run if len(p) >= 2]
-                    if len(track) > 1:
-                        add(path(points(track), 'none', color, pen, alpha, dash))
+                for run in body.get(key, ()):
+                    add(path(points(place(*p) for p in run), 'none', color, pen, alpha, dash))
         add('</svg>')
         for body, color, moon in sorted(bodies, key=lambda item: item[0]['below']):
             below = body['below']
@@ -773,7 +964,7 @@ class Beach:
         return (edge + 8, sea + 14, w - edge - 14, floor - sea - 14), bed
 
     def temperature(self):
-        year = reading(self.scene.get('water'), 'now', 'low', 'high', 'least', 'most', 'text', 'trend')
+        year = self.scene.get('water')
         water, add = self.scene.get('water_c'), self.out.append
         if year:
             w, y = min(self.w * 0.56, 278), self.h - 27
@@ -802,8 +993,8 @@ class Beach:
 
     def inhabit(self, rooms, bed):
         """Keep the collector's order, including the index of a sighting left to the list."""
-        for n, one in enumerate(self.scene.get('life') or []):
-            if not reading(one, 'icon', 'chance'):
+        for n, one in enumerate(self.scene.get('life', ())):
+            if not one:
                 continue
             name = one['icon']
             home = HABITATS.get(name)
@@ -1393,16 +1584,18 @@ def animal(name):
 
 def compact(scene, width):
     """Readings for a short screen, after alerts and before the tide chart."""
-    air, wind = reading(scene.get('air')), reading(scene.get('wind'))
-    tide, waves = reading(scene.get('tide')), reading(scene.get('waves'))
-    now = ' · '.join(filter(None, (air.get('text'), wind.get('text'))))
-    if air and wind and len(now) * 8 + len(air.get('detail', '')) * 7 > width:
-        yield dict(text=air.get('text'), detail=air.get('detail'))
-        yield dict(text=wind.get('text'))
-    elif now:
-        yield dict(text=now, detail=air.get('detail'))
-    if tide:
-        yield dict(text=tide.get('until'), detail=' · '.join(filter(None, (tide.get('level'), tide.get('station')))))
+    air, wind = scene['air'], scene['wind'].get('text', '')
+    tide, waves = scene['tide'], scene['waves']
+    temp, detail = air.get('text', ''), air.get('detail', '')
+    now = ' · '.join(filter(None, (temp, wind)))
+    if temp and wind and len(now) * 8 + len(detail) * 7 > width:
+        yield dict(text=temp, detail=detail)
+        yield dict(text=wind)
+    elif now or detail:
+        yield dict(text=now, detail=detail)
+    level = ' · '.join(filter(None, (tide.get('level'), tide.get('station'))))
+    if level or 'until' in tide:
+        yield dict(text=tide.get('until', ''), detail=level)
     sea = [waves.get('text'), waves.get('every')]
     if scene.get('water_c') is not None:
         sea.append(f'Water {scene["water_c"]:.0f}°C')
@@ -1414,31 +1607,30 @@ def card(data, x, y, width, bottom, now=None, screen=0):
     """(svg, height) of one card from y down, no further than bottom."""
     inner = width - 2 * PAD
     out, at = [], y + PAD
-    rows = draw_rows(data.get('rows'), x + PAD, inner, now)
+    rows = draw_rows(data['rows'], x + PAD, inner, now)
     scene, title = data.get('scene'), data.get('title', '')
     if scene is not None:
         head = clamp(screen * 0.35, 424, 600)
         alerts = next((i for i, row in enumerate(rows) if not row.alert), len(rows))
         needed = max([alerts] + [i + 1 for i, row in enumerate(rows) if row.tide])
         room = bottom - y - PAD
-        try:
-            if screen < 800 or width < 400 or head + sum(row.height for row in rows[:needed]) + LINE > room:
-                leads = any(row.lead for row in rows)
-                rows[alerts:alerts] = draw_rows(list(compact(scene, inner)), x + PAD, inner, now, leads)
-                scene = None
-            else:
-                if bottom == screen and y == 0:
-                    head = max(head, room - sum(row.height for row in rows))
-                art = Beach(scene, width, head - 10, f'b{int(x)}-{int(y)}-')
-                out.append(f'<g transform="translate({x} {y})">' + art.draw(title) + '</g>')
-                at = y + head
-        except BAD_DATA:  # The picture and compact summary are optional.
+        if screen < 800 or width < 400 or head + sum(row.height for row in rows[:needed]) + LINE > room:
+            leads = any(row.lead for row in rows)
+            rows[alerts:alerts] = draw_rows(list(compact(scene, inner)), x + PAD, inner, now, leads)
             scene = None
+        else:
+            if bottom == screen and y == 0:
+                head = max(head, room - sum(row.height for row in rows))
+            art = Beach(scene, width, head - 10, f'b{int(x)}-{int(y)}-')
+            out.append(f'<g transform="translate({x} {y})">' + art.draw(title) + '</g>')
+            at = y + head
     if scene is None:
+        if not rows and not title and not data.get('detail'):
+            title = 'No data'
         out.append(label(x + PAD, at + 13, title, inner * 0.7, 14, bold=True))
         at += 24
     out.append(label(x + width - PAD, y + PAD + 13, data.get('detail') or '', inner * 0.3, 11,
-                     COLORS.get(str(data.get('color')), DIM), end=True))
+                     COLORS.get(data.get('color'), DIM), end=True))
     excess = at + sum(row.height for row in rows) + PAD - bottom
     for i in reversed(range(len(rows))):
         if excess <= 0:
@@ -1457,13 +1649,9 @@ def card(data, x, y, width, bottom, now=None, screen=0):
 
 
 def render(board, width, height, scale=1.0):
-    cards = [c for c in board.get('cards') or [] if isinstance(c, dict)]
     now = time.time()
-    generated = board.get('generated')
-    if isinstance(generated, (int, float)) and 0 <= generated < now - 300:
-        since = f'since {datetime.fromtimestamp(generated):%a %H:%M}' if generated else 'nothing read yet'
-        cards.insert(0, dict(title='Not updated', rows=[dict(text=f'{since}: see the log', color='bad')]))
-    numbers = [c.get('column') if c.get('column') in (2, 3) else 1 for c in cards]
+    cards = read_board(board, now)
+    numbers = [c['column'] for c in cards]
     if any(c.get('scene') is not None for c in cards):
         # As on the Mac, put the two lists together on narrow screens so the beach has room.
         right = 420

@@ -4,6 +4,7 @@ import importlib.util
 import re
 import unittest
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from itertools import product
 from pathlib import Path
 from unittest.mock import patch
@@ -40,7 +41,8 @@ BOARD = {"cards": [
 
 
 class RenderTests(unittest.TestCase):
-    def test_whole_board_is_svg_inside_the_screen(self):
+    @patch("time.time", return_value=5)
+    def test_whole_board_is_svg_inside_the_screen(self, _):
         for width, height in ((768, 1366), (1280, 800), (1536, 830), (1920, 1080), (3440, 1440)):
             root = ET.fromstring(scene.render(BOARD, width, height))
             self.assertEqual((root.get("width"), root.get("height")), (str(width), str(height)))
@@ -64,6 +66,21 @@ class RenderTests(unittest.TestCase):
                 root = ET.fromstring(scene.render({"cards": [beach, BOARD["cards"][2]]}, 1536, 830))
                 self.assertIn("12°C top", list(root.itertext()))
                 self.assertIn("Tokens", list(root.itertext()))
+
+    def test_empty_rows_take_no_space_or_place_before_alerts(self):
+        at = datetime(2026, 1, 1, 1).timestamp()  # no three-hour mark
+        sample, = collect.hours_row(dict(time=[at], temperature_2m=[10]), at)
+        alert = dict(text="Weather warning", color="warn")
+
+        def draw(rows):
+            beach = dict(title="Beach", scene=dict(water_c=12), rows=rows)
+            return scene.render(dict(cards=[beach]), 1280, 120)
+
+        expected = draw([alert])
+        self.assertEqual(list(ET.fromstring(expected).itertext()), ["Beach", "Weather warning", "Sea Water 12°C"])
+        for empty in (dict(chart=None), sample, dict(body=[sample]), dict(text="  ")):
+            with self.subTest(empty=empty):
+                self.assertEqual(draw([empty, alert]), expected)
 
     def test_broken_chart_is_absent_from_drawing_and_layout(self):
         alert, after = dict(text="Weather warning", color="bad"), dict(text="More readings")
@@ -90,15 +107,63 @@ class RenderTests(unittest.TestCase):
         labels = {node.text: node.get("x") for node in root.iter(SVG + "text")}
         self.assertEqual(labels["Group"], labels["List"])  # no column for the broken row's lead
 
-    def test_bad_scene_keeps_alerts_and_other_rows(self):
+    def test_malformed_optional_fields_keep_warning_text(self):
+        alert = dict(text="Alert", color="warn", chart={"kind": "sea"}, days=1, lead=[], left=10**500)
+        beach = dict(title=[], scene=dict(water_c=float("inf")), rows=[alert])
+        root = ET.fromstring(scene.render({"cards": [beach]}, 1280, 799))
+        self.assertEqual(list(root.itertext()), ["Alert"])
+
+    @patch("time.time", return_value=5)
+    def test_bad_scene_keeps_alerts_and_other_rows(self, _):
         rows = [dict(text="Alert", color="bad"), ROWS[2], dict(text="More readings")]
         for data in (dict(waves=dict(WAVES, height=1e18)), dict(sun=dict(BODY, past=[[[None, 0], [10, 30]]]))):
             with self.subTest(data=data):
                 beach = dict(title="Beach", scene=data, rows=rows)
-                words = list(ET.fromstring(scene.render({"cards": [beach]}, 1536, 830)).itertext())
-                self.assertEqual(words[:2], ["Beach", "Alert"])
+                root = ET.fromstring(scene.render({"cards": [beach]}, 1536, 830))
+                self.assertIn("Beach", list(root.itertext()))
+                # A bad reading need not suppress the other labels inside the picture.
+                words = [t.text for t in root.findall(f"{SVG}g/{SVG}text")]
+                self.assertEqual(words[0], "Alert")
                 self.assertIn("High 02:08 4.6 ft", words)
                 self.assertEqual(words[-1], "More readings")
+
+    def test_united_forecast_shares_the_tide_axis(self):
+        start = datetime(2026, 1, 15).timestamp()
+        at = [start + i * 3600 for i in range(25)]
+        hours = dict(time=at, temperature_2m=[13] * 25, weather_code=[61] * 25, is_day=[1] * 25,
+                     wind_direction_10m=[180] * 25, wind_speed_10m=[7] * 25, precipitation_probability=[75] * 25)
+        tide = dict(ROWS[2]["chart"], start=start, end=at[-1], runs=[[[start, 1], [at[-1], 3]]],
+                    marks=[dict(at=at[18], value=3, text="High 18:00", detail="3 ft")])
+        beach = dict(title="Beach", scene=dict(faces=180), rows=[dict(chart=tide), dict(text="After")])
+        ahead = dict(rows=collect.hours_row(hours, start))
+        collect.unite(beach, ahead, hours, dict(lat=0, lon=0))
+        self.assertFalse(ahead["rows"])
+        with patch("time.time", return_value=at[12]):
+            root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, 799))
+        words = list(root.itertext())
+        for word in ("13°", "N↑", "on", "off", "7", "After", *(s[2] for s in tide["sun"])):
+            self.assertIn(word, words)
+        self.assertIn("18:00", " ".join(words))
+        self.assertTrue({"6h", "12h", "18h"} & set(words))
+        self.assertIsNotNone(root.find(".//*[@data-icon='cloud.rain.fill']"))
+        self.assertIsNotNone(root.find(".//*[@class='night']"))
+        self.assertIn("rotate(0)", root.find(".//*[@class='wind']").get("transform"))  # from south, points north
+        self.assertIsNotNone(root.find(f".//*[@class='rain']/{SVG}rect[@height='12.0']"))  # 75% of 16 px
+        self.assertIsNotNone(root.find(f".//{SVG}polyline"))
+
+    @patch("time.time", return_value=1000)
+    def test_stale_tides_drop_only_past_turns(self, _):
+        marks = [dict(at=at, value=1, text=text) for at, text in [(999, "Low past"), (1000, "High due"), (1001, "Low next")]]
+        tide = dict(ROWS[2]["chart"], end=2000, marks=marks)
+        for hours in (None, [dict(at=1000, temp="8°", icon="sun.max.fill")]):
+            with self.subTest(hours=hours):
+                card = dict(title="Beach", rows=[dict(chart=dict(tide, hours=hours))])
+                root = ET.fromstring(scene.render(dict(generated=1, cards=[card]), 1280, 799))
+                words = " ".join(root.itertext())
+                self.assertIn("Not updated", words)
+                self.assertNotIn("past", words)
+                self.assertIn("due", words)
+                self.assertIn("next", words)
 
     def test_tide_mark_uses_render_time_only_inside_chart(self):
         board = dict(generated=2, cards=[dict(title="Beach", scene={}, rows=[ROWS[2]])])
@@ -121,6 +186,13 @@ class RenderTests(unittest.TestCase):
         label = root.find("text[.='now']")
         self.assertEqual(label.get("text-anchor"), "end")
         self.assertEqual(float(label.get("x")), 20 + 400 * .99 - 3)
+
+    def test_overflowing_time_span_is_absent_before_layout(self):
+        chart = dict(ROWS[2]["chart"], start=-1e308, end=1e308, runs=[[[0, 1], [10, 3], [1e308, 3]]])
+        card = dict(title="Beach", rows=[dict(text="Alert", color="bad")])
+        expected = scene.render(dict(cards=[card]), 1280, 799)
+        card["rows"].insert(0, dict(chart=chart))
+        self.assertEqual(scene.render(dict(cards=[card]), 1280, 799), expected)
 
     def test_overflowing_tide_range_uses_fallback(self):
         extremes = dict(low=-1e308, high=1e308)
@@ -207,7 +279,8 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(night.find(".//*[@class='stars']"))
         self.assertIsNone(self.picture(air=dict(kind="fog")).find(".//*[@class='stars']"))
 
-    def test_compact_beach_keeps_readings_and_alerts(self):
+    @patch("time.time", return_value=5)
+    def test_compact_beach_keeps_readings_and_alerts(self, _):
         beach = dict(BOARD["cards"][0], rows=[dict(text="Alert", color="warn"), *ROWS])
         root = ET.fromstring(scene.render({"cards": [beach]}, 1280, 799))
         self.assertIsNone(root.find(".//*[@class='reflection']"))
@@ -311,7 +384,11 @@ class RenderTests(unittest.TestCase):
         self.assertLessEqual({"Agents", "Tokens", "Forecast"}, set(text))
 
     def test_empty_board(self):
-        ET.fromstring(scene.render({}, 800, 600))
+        for board in (None, {}, {"cards": None}, {"cards": 1}, {"cards": [None, {}, {"rows": [{}]}]}):
+            with self.subTest(board=board):
+                root = ET.fromstring(scene.render(board, 800, 600))
+                self.assertIn("no data", " ".join(root.itertext()).lower())
+                self.assertIsNotNone(root.find(SVG + "rect"))
 
     def test_long_text_is_cut(self):
         self.assertEqual(scene.fit("a" * 50, 10, 60), "a" * 9 + "…")
