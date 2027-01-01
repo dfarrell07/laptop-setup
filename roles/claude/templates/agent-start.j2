@@ -1147,6 +1147,16 @@ lock_for_cleanup() {
 	[ "$rc" = 0 ] || echo "note: another agent-start holds the lock, so $SESSION is left for agent-start reap" >&2
 	return "$rc"
 }
+# The cleanup after a failed start, for the attempt this run made: under the lock, and only while the session's folder still holds
+# this run's mark (the session may have been stopped and the name started again while the run waited). $@ are cleanup's arguments
+cleanup_own_attempt() {
+	lock_for_cleanup || return 0
+	if [ "$(cat "$sdir/attempt" 2>/dev/null)" = "$ATTEMPT" ]; then
+		cleanup "$@"
+	else
+		log "left $SESSION: it is not the session this run started"
+	fi
+}
 unlock() {
 	case $LOCKED in
 	flock) exec 9>&- ;;
@@ -1677,6 +1687,8 @@ EOF4
 
 	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "refused: cannot create $sdir"
 	write_meta || die "refused: cannot write the session record in $sdir"
+	ATTEMPT=$$-$SECONDS-$RANDOM # this run's mark in the folder, for the cleanup after a failure
+	printf '%s\n' "$ATTEMPT" > "$sdir/attempt" || die "refused: cannot write the session record in $sdir"
 	# The session's environment, NUL-separated, read by _exec
 	{
 		printf '%s\0' "${TENV[@]+"${TENV[@]}"}"
@@ -1700,7 +1712,7 @@ EOF4
 	# for a harness that exits at once
 	local why
 	why=$(launch_wait "$sdir" "$SESSION") || {
-		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
+		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: $why"
 		die "$SESSION failed: $why"
 	}
@@ -1718,7 +1730,7 @@ EOF4
 		die "$SESSION: tmux did not answer within $LAUNCH_WAIT s, so the session is left as it is (agent-start status $SESSION)"
 	fi
 	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
-		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
+		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: gone right after it began"
 		die "$SESSION failed: it ended before it was up"
 	fi
@@ -1734,7 +1746,7 @@ EOF4
 	if why=$(stuck_screen "$HARNESS" "$screen" "$prompt") && sleep 1 &&
 		t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$prompt"); then
 		grep -v '^[[:space:]]*$' "$screen" | tail -n 15 >&2
-		! lock_for_cleanup || cleanup "$SESSION" nokeep >&2
+		cleanup_own_attempt "$SESSION" nokeep >&2
 		log "stuck $SESSION: its screen shows '$why'"
 		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair [$(stuck_kind "$why")]" 3
 	fi

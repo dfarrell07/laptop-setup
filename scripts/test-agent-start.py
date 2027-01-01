@@ -1987,6 +1987,29 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [S])  # no answer says nothing of the session: it and its state stay
         self.assertTrue((self.state() / S).exists())
 
+    def test_a_failed_start_does_not_clean_up_a_session_started_under_its_name_since(self):
+        # start A asks tmux if it is up and is held at the answer; A is stopped and B starts under the same name; A then hears "gone"
+        tmux = (self.bin / 'tmux').read_text()
+        held, release = self.home / 'held', self.home / 'release'
+        launched = self.state() / S / 'launched'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e {launched} ] || [ -e {held} ] || case "$*" in *has-session*) touch {held}; '
+                   f'while [ ! -e {release} ]; do sleep 0.1; done; exit 1 ;; esac\n', 1))
+        first = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(extra=['--no-worktree'])],
+                                 env=self.env(AGENT_START_LAUNCH_WAIT='30'), cwd=self.work,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(first.kill)
+        self.assertTrue(wait_for(held.exists))
+        self.assertEqual(self.start('stop', S).returncode, 0)
+        second = self.start(*self.run_args(extra=['--no-worktree']))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        release.touch()
+        out, err = first.communicate(timeout=60)
+        self.assertNotEqual(first.returncode, 0, out)
+        self.assertEqual(self.sessions(), [S])  # B is still there, and so is its record
+        self.assertTrue((self.state() / S / 'meta').exists())
+        self.assertIn('not the session this run started', (self.state() / 'agent-start.log').read_text())
+
     def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
         # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
