@@ -1423,7 +1423,7 @@ check_up_after_launch() {
 	local up=0
 	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
 	# a failed query says nothing of the session (1 is also a connection error): only tmux's own word that it is gone ends it
-	[ "$up" != 1 ] || [ -e "$sdir/exited" ] || session_absent "$SESSION" || up=124
+	[ "$up" = 0 ] || [ "$up" = 124 ] || [ -e "$sdir/exited" ] || session_absent "$SESSION" || up=124
 	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
 		own_record_or_die
 		log "failed $SESSION: tmux gave no answer"
@@ -1848,7 +1848,7 @@ EOF4
 # data-group, and so gh, about its folder again, which takes long on a slow network or a machine that just booted: a session
 # that is still there gets LAUNCH_WAIT seconds, one that is gone gets no more
 launch_wait() {
-	local end=$((SECONDS + LAUNCH_WAIT)) n=0 left
+	local end=$((SECONDS + LAUNCH_WAIT)) n=0 left rc
 	while [ ! -e "$1/launched" ] && [ ! -e "$1/error" ] && [ "$SECONDS" -lt "$end" ]; do
 		sleep 0.05
 		n=$((n + 1))
@@ -1856,7 +1856,12 @@ launch_wait() {
 		[ $((n % 20)) != 0 ] || {
 			left=$((end - SECONDS))
 			[ "$left" -gt 0 ] || break
-			PROBE_SECS=$left probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || [ $? = 125 ] || break # 125: no python3 to bound it, which says nothing of the session
+			rc=0
+			PROBE_SECS=$left probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || rc=$?
+			# 125: no python3 to bound it, which says nothing of the session; 124: no answer in time, and the limit is near. Any other
+			# failure (1 is also a connection error) ends the wait only when a listing shows the session gone
+			[ "$rc" = 0 ] || [ "$rc" = 125 ] || [ "$rc" = 124 ] || ! session_absent "$2" || break
+			[ "$rc" != 124 ] || break
 		}
 	done
 	[ -e "$1/launched" ] || {
@@ -1937,6 +1942,7 @@ relaunch_up() {
 	local up=0
 	[ ! -e "$1/exited" ] || die "$2: $HARNESS exited at once (rc $(cat "$1/exited")): agent-start status $2"
 	session_up "$2" || up=$?
+	[ "$up" = 0 ] || [ "$up" = 124 ] || session_absent "$2" || up=124 # a failed query is no proof: see check_up_after_launch
 	[ "$up" != 124 ] || die "$2: tmux did not answer within $ASKED_SECS s, so it is left as it is (agent-start status $2)" 124
 	[ "$up" = 0 ] || die "$2 failed: it ended before it was up" # its server went down, which leaves no exit note
 }
@@ -1968,7 +1974,11 @@ result_done() { [ "$2" != resume ] && [ "$M_via" != swarm ] && [ -z "$M_keep" ] 
 relaunch_or_roll_back() {
 	local erc=0 was=$LOCK_WAIT
 	(relaunch_check "$1" "$2" "$3") || erc=$?
-	[ "$erc" != 0 ] || return 0
+	if [ "$erc" = 0 ]; then # up: but a start of the name since (after a stop) may be what is up
+		[ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] ||
+			die "$2: not the session this launch started: it was stopped or started again meanwhile and was left alone"
+		return 0
+	fi
 	[ "$erc" != 124 ] || exit 124 # tmux gave no answer: whether the new harness is gone is not known, so nothing is rolled back
 	# only if the new harness is gone: a slow launch may still start under the new id
 	asked_limit
@@ -1978,8 +1988,12 @@ relaunch_or_roll_back() {
 	if [ -n "$4" ]; then
 		short_lock_wait
 		lock soft || {
-			echo "note: another agent-start holds the lock, so the earlier conversation of $2 was not put back: agent-start resume $2 --session-id $4 puts it back" >&2
-			exit 124
+			if [ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ]; then
+				echo "note: another agent-start holds the lock, so the earlier conversation of $2 was not put back: agent-start resume $2 --session-id $4 puts it back" >&2
+				exit 124
+			fi
+			echo "note: another agent-start holds the lock, and $2 was stopped or started again meanwhile: its earlier conversation was left alone" >&2
+			exit "$erc"
 		}
 		local lrc=0
 		live_within "$ASKED_SECS" || lrc=$?

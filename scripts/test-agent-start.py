@@ -2037,6 +2037,18 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [S])
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_CONTENT'], 'personal')
 
+    def test_a_slow_launch_is_not_ended_on_a_has_session_that_fails_while_tmux_lists_the_session(self):
+        """The launch wait asks tmux each second: a failed answer (1 is also a connection error) ends the wait only when a listing
+        shows the session gone, or a slow start would be killed after a second of its limit."""
+        self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || sleep 4\necho personal\n')
+        tmux = (self.bin / 'tmux').read_text()
+        state = self.state() / S
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e {state}/attempt ] || [ -e {state}/launched ] || case "$*" in *has-session*) exit 1 ;; esac\n', 1))
+        result = self.start(*self.run_args(content='personal', extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='30')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
     def test_a_start_does_not_wait_past_its_limit_nor_for_a_session_that_is_gone(self):
         self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || sleep 30\necho personal\n')
         args = self.run_args(content='personal', extra=['--no-worktree'])
@@ -6028,6 +6040,47 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('not put back', err)
         self.assertIn(f'agent-start resume {S} --session-id {sid}', err)  # the command that does it, for this session
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), other)
+
+    def test_a_resume_whose_session_was_replaced_while_it_settled_is_not_reported_as_resumed(self):
+        """The success is this launch's own only while its attempt mark is the session's: a later start owns the record."""
+        self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        (self.bin / 'claude').write_text('#!/bin/bash\necho another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\n'
+                                         'exec sleep 300\n')
+        result = self.start('resume', S, '--session-id', other, AGENT_START_SETTLE='10')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn('resumed:', result.stdout)
+        self.assertIn('started again meanwhile and was left alone', result.stderr)
+
+    def test_a_failed_resume_whose_session_was_replaced_does_not_advise_resuming_the_old_conversation(self):
+        _, sid = self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        (self.bin / 'claude').write_text('#!/bin/bash\n: > "$HOME/began"\nsleep 2\n'
+                                         'echo another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\nexit 3\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'resume', S, '--session-id', other],
+                                env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        self.assertTrue(wait_for((self.home / 'began').exists, 30))
+        release = self.hold_the_run_lock()
+        out, err = proc.communicate(timeout=60)
+        release()
+        self.assertNotEqual(proc.returncode, 124, out + err)
+        self.assertIn('started again meanwhile', err)
+        self.assertNotIn(f'--session-id {sid}', err)
+
+    def test_a_resume_keeps_a_session_when_tmux_fails_its_has_session_but_still_lists_it(self):
+        """As for a start: a connection error answers has-session with 1, and only a listing without the session shows it gone."""
+        self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        flaky = self.home / 'flaky'
+        (self.bin / 'claude').write_text(f'#!/bin/bash\n: > {flaky}\nexec sleep 300\n')
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\n[ ! -e {flaky} ] || case "$*" in *has-session*) exit 1 ;; esac\n', 1))
+        result = self.start('resume', S, '--session-id', other, AGENT_START_SETTLE='10')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertNotIn('resumed:', result.stdout)
+        self.assertEqual(self.sessions(), [S])
 
     def test_a_restart_waiting_for_the_lock_refuses_a_session_that_wrote_its_result_meanwhile(self):
         """A session that wrote its result is done, and reap stops its successor: the look at the result before the lock must be
