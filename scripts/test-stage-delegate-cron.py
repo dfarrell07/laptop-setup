@@ -341,6 +341,9 @@ class PrefetchTests(unittest.TestCase):
             self.assertIn('`<repo>#<n>@<head_sha>`' if number == '42' else '`<folder>#<n>@<head_sha>`', by_number[number])
         for number in ('40', '43', '44'):  # the prompts whose cursor feeds the seen state
             self.assertIn('the full 40-character', by_number[number], number)
+            self.assertIn('`<folder>#<n>@<head_sha>@<discussion_id>`', by_number[number], number)
+            self.assertIn('review the discussion without repeating the code review', by_number[number], number)
+            self.assertIn('Only when both head and discussion match', by_number[number], number)
             self.assertIn('also when every unit was skipped', by_number[number], number)
             self.assertIn('on that line, separated by spaces and without backticks', by_number[number], number)
         self.assertIn('`repos/<repo>/<base with / as __>/`', by_number['40'])
@@ -378,7 +381,10 @@ class PrefetchTests(unittest.TestCase):
             self.assertNotRegex(by_number[number], 'conflict with (each other|main)')
             self.assertIn('no commit, review or comment by a person in the last 14 (`commits.json`', by_number[number], number)
             self.assertIn('Do not review or read the checks of, only name and list in `covered:`, a pull request that a kept', by_number[number], number)
-            self.assertRegex(by_number[number], r'`covered:` line of any kept cursor: it was already reviewed unchanged\. Read only its `checks\.json`')
+            if number == '42':
+                self.assertRegex(by_number[number], r'`covered:` line of any kept cursor: it was already reviewed unchanged\. Read only its `checks\.json`')
+            else:
+                self.assertIn('skip the review and read only `checks.json`', by_number[number], number)
             self.assertIn('Dependabot, renovate and submariner-bot pull requests have no diff', by_number[number], number)
         for number in ('40', '42'):
             self.assertIn('no file:line evidence, except a failing check', by_number[number], number)

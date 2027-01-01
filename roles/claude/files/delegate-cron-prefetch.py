@@ -737,7 +737,7 @@ def read_state(state_dir, rel):
 
 
 def cursor_tokens(text):
-    """The keys on the `covered:` line of a run's cursor.txt (`<repo>#<n>@<head_sha>`, separated by blanks or commas)."""
+    """The keys on the `covered:` line of a run's cursor.txt (`<folder>#<n>@<head_sha>@<discussion_id>`, separated by blanks or commas)."""
     for line in (text or '').splitlines():
         if line.startswith('covered:'):
             return set(t for t in re.split(r'[\s,]+', line[len('covered:'):].strip()) if t)
@@ -746,7 +746,7 @@ def cursor_tokens(text):
 
 def key_tokens(key, folder=None):
     """The ways a cursor may write a pr_key's pull request: OWNER/REPO#N@head, REPO#N@head and OWNER__REPO#N@head, and
-    FOLDER#N@head for the folder under prs/ that holds it. The updated time is never part of it: the head decides."""
+    FOLDER#N@head for the folder under prs/ that holds it. These code keys are prefixes of discussion keys."""
     try:
         repo, rest = key.split('#', 1)
         number, head = rest.split('@', 2)[:2]
@@ -757,8 +757,11 @@ def key_tokens(key, folder=None):
     return set(['%s#%s@%s' % (name, number, head) for name in (repo, repo.split('/')[-1], repo.replace('/', '__'), folder) if name])
 
 
-def is_covered(key, folder, tokens):
-    return bool(key_tokens(key, folder) & tokens)
+def is_covered(key, folder, tokens, discussion=None):
+    """A versioned PR needs an exact discussion match. Old head-only ops can record only bare heads."""
+    if discussion is None:
+        return key.count('@') == 1 and bool(key_tokens(key, folder) & tokens)
+    return any(t + '@' + discussion in tokens for t in key_tokens(key, folder))
 
 
 def apply_commit(state_dir, ops, covered=None):
@@ -768,10 +771,18 @@ def apply_commit(state_dir, ops, covered=None):
     for op in ops:
         if 'state' in op:
             if 'cover' in op['data']:
-                folders = op['data'].get('dir') if isinstance(op['data'].get('dir'), list) else []
-                cover = [k for i, k in enumerate(op['data']['cover'])
-                         if isinstance(k, str) and is_covered(k, folders[i] if i < len(folders) and isinstance(folders[i], str) else None,
-                                                              covered or set())]
+                candidates = op['data']['cover']
+                cover = []
+                if isinstance(candidates, dict):
+                    for key, pair in candidates.items():
+                        if not (isinstance(key, str) and isinstance(pair, list) and len(pair) == 2
+                                and all(isinstance(v, str) for v in pair)):
+                            continue
+                        folder, discussion = pair
+                        if is_covered(key, folder, covered or (), discussion):
+                            cover.append(key)
+                elif isinstance(candidates, list):
+                    cover = [k for k in candidates if isinstance(k, str) and is_covered(k, None, covered or set())]
                 keep = [k for k in op['data'].get('keys', []) if isinstance(k, str)]
                 op = {'state': op['state'], 'data': {'keys': sorted(set(keep) | set(cover))[:200]}}
             write_state(state_dir, op['state'], op['data'])
@@ -937,6 +948,7 @@ class Snap(object):
         self.truncated = []
         self.notes_dropped = 0
         self.repos = []
+        self.cover = {}  # seen key -> [snapshot folder, discussion ID]
         self.bytes = 0
 
     def step(self, what, func, *args, **kwargs):
@@ -1101,6 +1113,7 @@ def write_pr(snap, repo, dirname, pull, light=False, resolved=False):
         return False
     light = light or pr_author(full) in BOT_AUTHORS
     reviews, diff_cut, files = [], False, None
+    discussion = {}
     if not light:
         got = snap.step(what + ' reviews', api_pages, env, '/repos/%s/pulls/%d/reviews' % (repo, number))
         if got is not None:
@@ -1111,6 +1124,7 @@ def write_pr(snap, repo, dirname, pull, light=False, resolved=False):
                 reviews.pop(0)
                 if not any(n['what'] == what + ' reviews' for n in snap.truncated):
                     snap.note(what + ' reviews', 'over the 400 KB file cap: the oldest were left out')
+            discussion['reviews'] = reviews
             snap.put_json(base + 'reviews.json', reviews)
             reviews_raw = got
         else:
@@ -1145,7 +1159,8 @@ def write_pr(snap, repo, dirname, pull, light=False, resolved=False):
                     issue.pop(0)
                 if not any(n['what'] == what + ' threads' for n in snap.truncated):
                     snap.note(what + ' threads', 'over the 400 KB file cap: later threads and older comments were left out')
-            snap.put_json(base + 'threads.json', {'review_threads': threads, 'issue_comments': issue})
+            discussion['threads'] = {'review_threads': threads, 'issue_comments': issue}
+            snap.put_json(base + 'threads.json', discussion['threads'])
     else:
         reviews_raw = []
     # commits_total: only one above what commits.json holds says something there, so one below it is not checked
@@ -1160,6 +1175,8 @@ def write_pr(snap, repo, dirname, pull, light=False, resolved=False):
             'diff_truncated': diff_cut, 'review_state': review_state(reviews_raw)}
     if files is not None:
         meta['files'] = files
+    # Fingerprint only the bounded discussion the reviewer sees. No PR text goes into a cursor.
+    meta['discussion_id'] = hashlib.sha256(json.dumps(discussion, sort_keys=True).encode()).hexdigest()[:16]
     snap.put_json(base + 'meta.json', meta)
     if (pull.get('head') or {}).get('sha') != head_sha:
         pull['head'] = full['head']
@@ -1180,6 +1197,7 @@ def write_pr(snap, repo, dirname, pull, light=False, resolved=False):
                  'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the git name below is free text
                  'git_author_name': cut(((c.get('commit') or {}).get('author') or {}).get('name'), 200),
                  'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in kept if isinstance(c, dict)])
+    snap.cover[pr_key(repo, pull)] = [dirname, meta['discussion_id']]
     return True
 
 
@@ -1342,17 +1360,15 @@ def unseen_first(state_dir, task, pulls, repo_of, snap=None):
     return sorted(pulls, key=lambda c: pr_key(repo_of(c[0]), c[1]) in seen)
 
 
-def seen_commit(state_dir, task, written, listed, folders=None):
+def seen_commit(state_dir, task, written, listed):
     """What to record once the run is ok: the keys of the pull requests this snapshot holds that the run covered, and the earlier ones that are
     still listed. Over-cap pull requests are not recorded, so they still count as changed. The written ones are only candidates
     (`cover`): apply_commit keeps those the run's cursor lists as covered."""
     old = read_state(state_dir, seen_rel(task)).get('keys')
     listed = set(listed)
     keep = [k for k in old if isinstance(k, str) and k in listed] if isinstance(old, list) else []
-    cover = sorted(set(written))[:60]
-    data = {'keys': sorted(set(keep))[:200], 'cover': cover}  # as many as apply_commit keeps: fewer drops unchanged PRs, so they look unseen
-    if folders:  # the prs/ folder of each key when it is not the repository's name (a cursor writes FOLDER#N@head)
-        data['dir'] = [folders.get(k, '') for k in cover]
+    cover = {key: written[key] for key in sorted(written)[:60]}
+    data = {'keys': sorted(set(keep))[:200], 'cover': cover}
     return [{'state': seen_rel(task), 'data': data}]
 
 
@@ -1383,14 +1399,12 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
         snap.note('%s/%s#%d' % (SUBM_ORG, name, pull['number']), 'over the 25-PR cap')
     make_dir(item)
     checkouts = []
-    written = []
     for name, pull in found[:25]:
         if write_pr(snap, '%s/%s' % (SUBM_ORG, name), name, pull):
-            written.append(pr_key('%s/%s' % (SUBM_ORG, name), pull))
             base = (pull.get('base') or {}).get('ref')
             if (name, base) not in checkouts:
                 checkouts.append((name, base))
-    if not written:
+    if not snap.cover:
         raise FetchError('no listed pull request could be read')
     for name, base in checkouts[12:]:
         snap.note('checkout %s@%s' % (name, base), 'over the 12-checkout cap')
@@ -1398,7 +1412,7 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
         if isinstance(base, str):
             fetch_tree(snap, '%s/%s' % (SUBM_ORG, name), base, 'repos/%s/%s' % (name, base.replace('/', '__')))
     snap.finish()
-    return Result([Item('daily', item, seen_commit(state_dir, task, written, listed_keys))])
+    return Result([Item('daily', item, seen_commit(state_dir, task, snap.cover, listed_keys))])
 
 
 def release_branches(env):
@@ -1562,7 +1576,6 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
     if trigger == 'pr-changed' and listed == len(found) and all_seen(state_dir, task, listed_keys):
         return Result(note='no fbc or addon pull request head or update differs from the last reviewed run')
     make_dir(item)
-    written, folders = [], {}
     snap.repos += [FBC_REPO, ADDON_REPO, RELEASES_REPO]
     for alias, (repo, pulls) in sorted(found.items()):
         for _name, pull in pulls[10:]:
@@ -1571,13 +1584,11 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         if branch:
             fetch_tree(snap, repo, branch, alias)
         for _name, pull in pulls[:10]:
-            if write_pr(snap, repo, alias, pull):
-                written.append(pr_key(repo, pull))
-                folders[written[-1]] = alias
+            write_pr(snap, repo, alias, pull)
     _names, active = snap.step('release branches', release_branches, env) or ([], [])
     fetch_releases(snap, active)
     snap.finish({'trigger': trigger})
-    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys, folders))])
+    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, snap.cover, listed_keys))])
 
 
 EVPN_REPO = 'openshift/evpn-gateway-appliance'
@@ -1661,10 +1672,8 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-related-PR cap' % EVPN_RELATED_CAP)
     make_dir(item)
     wanted = []
-    written = []
     for repo, pull in found[:cap]:
         if write_pr(snap, repo, dirs[repo], pull):
-            written.append(pr_key(repo, pull))
             for ref in ((None if repo in [w[0] for w in wanted] else default_branch(snap, repo)),
                         (pull.get('base') or {}).get('ref')):
                 if isinstance(ref, str) and (repo, ref) not in wanted:
@@ -1672,15 +1681,14 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
     for repo, pull in related[:EVPN_RELATED_CAP]:
         if write_pr(snap, repo, repo.replace('/', '__'), pull, resolved=True):
             snap.repos.append(repo)
-            written.append(pr_key(repo, pull))
-    if not written:
+    if not snap.cover:
         raise FetchError('no listed pull request could be read')
     for repo, ref in wanted[EVPN_CHECKOUT_CAP:]:
         snap.note('checkout %s@%s' % (repo, ref), 'over the %d-checkout cap' % EVPN_CHECKOUT_CAP)
     for repo, ref in wanted[:EVPN_CHECKOUT_CAP]:
         fetch_tree(snap, repo, ref, 'repos/%s/%s' % (dirs[repo], ref.replace('/', '__')))
     snap.finish()
-    return Result([Item('daily', item, seen_commit(state_dir, task, written, listed_keys))])
+    return Result([Item('daily', item, seen_commit(state_dir, task, snap.cover, listed_keys))])
 
 
 # ---- Jira (read only, through the Jira command line, on the machine it is signed in on) ---------------------------------------

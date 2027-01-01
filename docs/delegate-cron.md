@@ -595,12 +595,12 @@ How it behaves:
   calls a day, so run `token-set` on a machine whose catalog holds them: `check` warns, naming those tasks, while no token is set.
   A pull-request task (`subm-prs`, `evpn-prs`, `subm-fbc-addon` with `trigger: pr-changed`) makes a snapshot only when a pull
   request's head or update time differs from the last ok run's; an item still being reviewed is logged as `skipped: still running`.
-  Only the pull requests the run's `cursor.txt` lists on its `covered:` line count as reviewed (written `<folder>#<n>@<head_sha>`,
-  the folder under `prs/` and the full head); a cursor matches on the head, so a comment or label on an unchanged head is recorded
-  by the carried-forward line. The prompts write `cursor.txt` at the end of every run, also when every pull request was skipped; a
-  run that wrote none records nothing and is fetched again. A CI result that finishes after the last ok run does not change the
-  head or update time, so it is not seen until the next snapshot; there the prompts still read the checks of every pull request
-  they skip and report a failure no kept `findings.md` has.
+  On the `covered:` line of `cursor.txt`, each key is `<folder>#<n>@<head_sha>@<discussion_id>`. The folder under `prs/`,
+  number and full head identify reviewed code. The discussion ID in `meta.json` fingerprints the snapshot's reviews, issue
+  comments and review threads. A matching head with a different or missing ID needs only a discussion review and CI check.
+  Only an exact match counts toward the scheduler's seen state. The prompts carry exact matches forward even when they skip
+  every review. A run without a cursor records nothing. The scheduler also checks for changed CI results independently of
+  the PR update time, and the prompts check for newly failing checks on covered PRs subject to the age rule.
 - **Time:** a fetch runs inside one tick; a slow GitHub can hold the tick lock for minutes, and the next ticks skip while it does. A
   tick still going after ten minutes is ended (by systemd, and by itself on macOS, where launchd has no such limit; where it hung
   is then in `~/Library/Logs/delegate-cron.log`), and the next one goes on.
