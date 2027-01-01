@@ -1198,6 +1198,7 @@ class AgentHandoffTests(unittest.TestCase):
         (marker,) = self.markers()
         body = json.loads(marker.read_text())
         self.assertEqual(body['current_cwd'], str(elsewhere))
+        self.assertIsInstance(body['at'], float)  # to the fraction: the restart tells a turn in the same second from the hook's
         self.assertNotEqual(body['cwd'], str(elsewhere))  # the folder the session started in: its handoff's key
         self.assertTrue(body['transcript'].endswith('.jsonl'))
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
