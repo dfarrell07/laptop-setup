@@ -313,7 +313,8 @@ rollout_catalog:
   sys_optional:
     secrets: true
     desc: Session timeout, AIDE, setuid scan, GRUB password, module-load lock
-    paths: [roles/system/tasks/session_timeout.yml, roles/system/tasks/aide*.yml, roles/system/tasks/grub_password.yml,
+    paths: [roles/system/tasks/session_timeout.yml, roles/system/files/session-timeout.py,
+            roles/system/tasks/aide*.yml, roles/system/tasks/grub_password.yml,
             roles/system/tasks/kernel_modules_lockdown.yml, roles/system/templates/kernel-modules-lockdown.service.j2,
             roles/system/templates/aide-check.timer.j2, roles/system/files/wait-firewalld.py, roles/system/files/setuid-scan.*,
             roles/system/files/aide-check.service, roles/system/files/aide-notify@.service, roles/system/*/main.yml,

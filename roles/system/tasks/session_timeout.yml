@@ -1,277 +1,105 @@
 ---
-# --- profile.d backdoor detection (runs before any write to /etc/profile.d) ---
-- name: Find all scripts in /etc/profile.d (backdoor pre-plant detection)
-  ansible.builtin.find:
-    paths: /etc/profile.d
-    patterns: "*.sh"
-    file_type: any  # a link counts: login shells source /etc/profile.d/*.sh through links too
-  register: _profiled_files
-  when:
-    - is_apt  # only the Debian fallback below reads this; dnf hosts use the rpm ownership scan
-    - not csb_rhel
-    - not system_is_container
-
-- name: Find /etc/profile.d files not owned by any RPM (backdoor pre-plant detection)
+# Login shells source links too. Keep names NUL-delimited through the allowlist check.
+- name: Scan /etc/profile.d before writing any startup files
   ansible.builtin.shell:
+    executable: /bin/bash
+    strip_empty_ends: false
     cmd: |
       set -o pipefail
-      rpm -q rpm &>/dev/null || { echo 'rpm database query failed' >&2; exit 3; }
-      find -H /etc/profile.d -maxdepth 1 \( -type f -o -type l \) -print0 | while IFS= read -r -d '' f; do
-        # Other failures can also return 1. Check the full answer, including the file name.
-        answer=$(LC_ALL=C rpm -qf "$f" 2>&1) && continue
-        if [[ $? != 1 || $answer != "file $f is not owned by any package" ]]; then
-          printf 'rpm query failed for %s: %s\n' "$f" "$answer" >&2
-          exit 3
+      dir="/etc/profile.d"
+      [[ -d $dir && -r $dir && -x $dir ]] || exit 3
+      [[ $SCAN != rpm ]] || rpm -q rpm >/dev/null || exit 3
+      find -H "$dir" -maxdepth 1 \( -type f -o -type l \) -print0 | while IFS= read -r -d '' f; do
+        if [[ $SCAN == rpm ]]; then
+          answer=$(rpm -qf "$f") && continue
+          [[ $? == 1 && $answer == "file $f is not owned by any package" ]] || exit 3
+        else
+          [[ $f == *.sh ]] || continue
         fi
-        printf '%s\0' "$f"
+        printf '%s\0' "${f##*/}"
       done
-    executable: /bin/bash
-  register: _profiled_unowned
+  environment:
+    LC_ALL: C
+    SCAN: "{{ 'rpm' if is_dnf else 'debian' }}"
+  register: _profiled
   failed_when: false
   changed_when: false
   check_mode: false
-  when:
-    - is_dnf
-    - not system_is_container
+  when: not system_is_container and (is_dnf or is_apt)
 
-- name: "WARNING: /etc/profile.d ownership scan itself failed"
+- name: Reject failed scans and unexpected login scripts (warn only on IT-managed hosts)
   ansible.builtin.debug:
     msg: >-
-      WARNING: the pre-plant ownership scan of /etc/profile.d failed
-      (rc={{ _profiled_unowned.rc | default('n/a') }}), so unowned files were NOT checked.
-      stderr: {{ _profiled_unowned.stderr | default('') | trim }}
-  when:
-    - _profiled_unowned is not skipped
-    - (_profiled_unowned.rc | default(1)) != 0
-    - is_dnf
-    - not system_is_container
-
-- name: Warn on unpackaged /etc/profile.d scripts not in system_profiled_whitelist (CSB — IT may deploy scripts)
-  ansible.builtin.debug:
-    msg: >-
-      WARNING: Unexpected unpackaged file(s) in /etc/profile.d: {{ _unexpected | join(', ') }}
-      — sourced by every bash login shell including root (via /etc/profile)
-      and by 'su -' to root during provisioning. Add the basename to
-      system_profiled_whitelist in config.yml to suppress this warning.
-  vars:
-    # the NUL each name ends with, made by Jinja: a literal one (a YAML "\0") puts a raw NUL in the template, which ansible-lint's
-    # Jinja rule cannot parse, and \x00 in a plain scalar is not unescaped
-    _unexpected: >-
-      {{ _profiled_unowned.stdout | default('') | split('%c' | format(0)) | select | map('basename') | list
-      | difference(system_profiled_whitelist + system_csb_profiled_whitelist) }}
-  when:
-    - is_dnf
-    - not system_is_container
-    - csb_detected
-    - _unexpected | length > 0
-
-- name: Abort on unpackaged /etc/profile.d scripts not in system_profiled_whitelist
-  ansible.builtin.assert:
-    that:
-      - _profiled_unowned.rc == 0
-      - _unexpected | length == 0
-    fail_msg: >-
-      {% if _profiled_unowned.rc != 0 %}
-      SECURITY: Cannot verify /etc/profile.d ownership (rc={{ _profiled_unowned.rc }}). Fix the scan failure before retrying.
+      {{ 'WARNING' if csb_detected else 'SECURITY' }}:
+      {% if _failed %}
+      Cannot verify /etc/profile.d ownership (rc={{ _profiled.rc }}). {{ _profiled.stderr }}
       {% else %}
-      SECURITY: Unexpected unpackaged file(s) in /etc/profile.d: {{ _unexpected | join(', ') }}
-      — sourced by every bash login shell including root (via /etc/profile)
-      and by 'su -' to root during provisioning. Pre-planted backdoors in
-      this directory execute at every interactive login. Remove the file or
-      add its basename to system_profiled_whitelist in config.yml before
-      re-running provisioning.
+      Unexpected files in /etc/profile.d sourced at login, including by root: {{ _unexpected | join(', ') }}.
+      Remove them or add trusted basenames to system_profiled_whitelist.
       {% endif %}
   vars:
-    _unexpected: >-
-      {{ _profiled_unowned.stdout | default('') | split('%c' | format(0)) | select | map('basename') | list
-      | difference(system_profiled_whitelist) }}
-  when:
-    - is_dnf
-    - not system_is_container
-    - not csb_detected
+    _failed: "{{ _profiled.rc != 0 or _profiled.stderr != '' }}"
+    _allowed: "{{ system_profiled_whitelist + (system_csb_profiled_whitelist if csb_detected else []) }}"
+    _unexpected: "{{ _profiled.stdout | split('%c' | format(0)) | select | difference(_allowed) }}"
+  when: _profiled is not skipped and (_failed or _unexpected | length > 0)
+  failed_when: not csb_detected
 
-- name: Abort on unexpected /etc/profile.d scripts not in system_profiled_whitelist (Debian fallback)
-  ansible.builtin.fail:
-    msg: >-
-      SECURITY: Unexpected file in /etc/profile.d: {{ item.path | basename }}
-      — sourced by every bash login shell including root (via /etc/profile)
-      and by 'su -' to root during provisioning. Pre-planted backdoors in
-      this directory execute at every interactive login. Remove the file or
-      add its basename to system_profiled_whitelist in config.yml before
-      re-running provisioning.
-  loop: "{{ _profiled_files.files | default([]) }}"
-  when:
-    - is_apt
-    - not system_is_container
-    - item.isreg or item.islnk  # a directory, socket or pipe is not sourced
-    - item.path | basename not in system_profiled_whitelist
-
-# --- Session timeout (TMOUT via profile.d — Fedora /etc/bashrc sources profile.d, covering non-login interactive shells too) ---
 - name: Warn that system_tmout is not applied on RHEL CSB
   ansible.builtin.debug:
-    msg: >-
-      NOTE: system_tmout={{ system_tmout }} is not applied: TMOUT is left to IT on RHEL CSB
-      hosts, and no TMOUT is set in /etc/profile, /etc/profile.d or /etc/zshrc unless IT adds one.
-  when:
-    - csb_rhel
-    - system_tmout | int > 0
+    msg: "NOTE: system_tmout={{ system_tmout }} is left to IT on RHEL CSB hosts."
+  when: csb_rhel and system_tmout | int > 0
 
-- name: Manage the TMOUT profile script
-  when:
-    - not csb_rhel
-    # Debian uses bash.bashrc. A profile.d write can crash privileged Podman PID 1 via PAM.
-    - system_tmout | int <= 0 or not system_is_container
-  vars:
-    # Early versions also wrote this on Debian, initially with a fixed ten-minute timeout,
-    # then briefly without readonly. Keep scripts with local edits even if the header remains.
-    _tmout_fixed_script: |
-      # {{ ansible_managed }}
-      # Auto-logout after 10 minutes of inactivity (CIS 5.5.5 requires <=900s)
-      readonly TMOUT=600
-      export TMOUT
-    _tmout_script: |-
-      # {{ ansible_managed | regex_escape }}
-      # Auto-logout after inactivity \(CIS 5\.5\.5 requires <=900s\)\. Override system_tmout in config\.yml\.
-      (?:readonly )?TMOUT=[0-9]+
-      export TMOUT\n\Z
-    _tmout_text: "{{ _tmout_content.content | b64decode }}"
-    _tmout_conflict: >-
-      {{ _tmout_stat.stat.exists and
-         (not _tmout_stat.stat.isreg or (_tmout_text != _tmout_fixed_script and _tmout_text is not match(_tmout_script))) }}
-  block:
-    - name: Inspect /etc/profile.d/tmout.sh without following links
-      ansible.builtin.stat:
-        path: /etc/profile.d/tmout.sh
-        get_checksum: false
-        get_mime: false
-      register: _tmout_stat
-
-    - name: Read the existing TMOUT profile script
-      ansible.builtin.slurp:
-        src: /etc/profile.d/tmout.sh
-      register: _tmout_content
-      no_log: true
-      when: _tmout_stat.stat.isreg | default(false)
-
-    - name: Report a locally managed TMOUT profile script
-      ansible.builtin.debug:
-        msg: "WARNING: keeping unmanaged /etc/profile.d/tmout.sh. Its session policy may override system_tmout."
-      when: _tmout_conflict
-
-    - name: Deploy TMOUT to /etc/profile.d/tmout.sh (bash, Fedora/RHEL)
-      ansible.builtin.copy:
-        content: |
-          # {{ ansible_managed }}
-          # Auto-logout after inactivity (CIS 5.5.5 requires <=900s). Override system_tmout in config.yml.
-          readonly TMOUT={{ system_tmout | int }}
-          export TMOUT
-        dest: /etc/profile.d/tmout.sh
-        mode: "0644"
-      when:
-        - system_tmout | int > 0
-        - not is_apt
-        - not _tmout_conflict
-
-    - name: Remove the managed TMOUT profile script when disabled or migrating Debian to bash.bashrc
-      ansible.builtin.file:
-        path: /etc/profile.d/tmout.sh
-        state: absent
-      when:
-        - system_tmout | int <= 0 or is_apt
-        - _tmout_stat.stat.exists
-        - not _tmout_conflict
-
-# /etc/profile.d/*.sh is sourced by bash login shells and by zsh login shells
-# (Fedora zsh /etc/zprofile sources /etc/profile). The /etc/zshrc line is needed
-# for non-login interactive zsh shells (most terminal emulators). Redundant
-# readonly assignment for login zsh shells is silently ignored in zsh 5.9+.
-# On Fedora/RHEL: /etc/zshrc (compiled default GLOBAL_ZSHRC=/etc/zshrc).
-# On Debian: /etc/zsh/zshrc (compiled default GLOBAL_ZSHRC=/etc/zsh/zshrc;
-# /etc/zshrc is silently ignored by Debian's zsh binary).
-# zsh's /etc/zshrc is %config(noreplace): creating it before the package is installed would
-# make rpm keep our 1-line file and write the packaged one as /etc/zshrc.rpmnew.
+# Creating /etc/zshrc first would leave the packaged defaults in a .rpmnew file.
 - name: Install zsh before editing /etc/zshrc
   ansible.builtin.dnf:
     name: zsh
     state: present
-  when:
-    - is_dnf
-    - not csb_rhel
-    - system_tmout | int > 0
+  when: is_dnf and not csb_rhel and system_tmout | int > 0
 
-- name: Manage session timeouts in global shell startup files
+- name: Manage shell session timeouts
   when: not csb_rhel
   vars:
-    _tmout_zshrc: "{{ '/etc/zsh/zshrc' if is_apt else '/etc/zshrc' }}"
-    _tmout_state: "{{ 'present' if system_tmout | int > 0 else 'absent' }}"
-    _tmout_assignment: '^\s*(?:(?:declare|typeset|readonly|export)(?:\s+-\w+)*\s+)?TMOUT='
-    _tmout_zsh_line: '^(?:typeset -xr TMOUT=[0-9]+|TMOUT=[0-9]+; export TMOUT)  # CIS 5\.5\.5$'
-    _tmout_marker: "ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout"
-    _tmout_block: '(?ms)^# BEGIN {{ _tmout_marker | regex_escape }}$.*?^# END {{ _tmout_marker | regex_escape }}$'
-    _tmout_legacy: '(?m)^readonly TMOUT=[0-9]+  # CIS 5\.5\.5$(?:\nexport TMOUT  # CIS 5\.5\.5$)?\n?'
-    _tmout_outside: "{{ _tmout_bash.content | default('') | b64decode | regex_replace(_tmout_block, '') }}"
-    _tmout_bash_local: "{{ _tmout_outside | regex_replace(_tmout_legacy, '') is search(_tmout_assignment, multiline=true) }}"
+    _plan: "{{ _tmout.stdout | from_json }}"
   block:
-    - name: Inspect /etc/bash.bashrc on Debian
-      ansible.builtin.stat:
-        path: /etc/bash.bashrc
-        get_checksum: false
-        get_mime: false
-      register: _tmout_bash_stat
-      when: is_apt
-
-    - name: Read the Debian startup file to distinguish standalone lines from the managed block
-      ansible.builtin.slurp:
-        src: /etc/bash.bashrc
-      register: _tmout_bash
-      no_log: true
-      when: is_apt and _tmout_bash_stat.stat.exists
-
-    - name: Report a local bash TMOUT assignment
-      ansible.builtin.debug:
-        msg: "WARNING: keeping unmanaged /etc/bash.bashrc TMOUT setting. It may override system_tmout."
-      when: is_apt and _tmout_bash_local
-
-    - name: Remove the old standalone Debian assignment and its accompanying export
-      ansible.builtin.replace:
-        path: /etc/bash.bashrc
-        regexp: "{{ _tmout_legacy }}"
-      when: is_apt and _tmout_outside is search(_tmout_legacy)
-
-    - name: Manage TMOUT in /etc/bash.bashrc (Debian)
-      ansible.builtin.blockinfile:
-        path: /etc/bash.bashrc
-        marker: "# {mark} {{ _tmout_marker }}"
-        state: "{{ _tmout_state }}"
-        block: |
-          readonly TMOUT={{ system_tmout | int }}  # CIS 5.5.5
-          export TMOUT  # CIS 5.5.5
-      when:
-        - is_apt
-        - _tmout_bash_stat.stat.exists if _tmout_state == 'absent' else not _tmout_bash_local
-
-    - name: Check for local zsh TMOUT assignments without editing the file
-      ansible.builtin.lineinfile:
-        path: "{{ _tmout_zshrc }}"
-        regexp: '^(?!{{ _tmout_zsh_line }}){{ _tmout_assignment }}'
-        state: absent
-      check_mode: true
-      diff: false
+    - name: Identify exact TMOUT entries and plan edits without sourcing startup files
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "{{ lookup('file', role_path ~ '/files/session-timeout.py') }}"
+          - /etc/
+          - "{{ system_tmout | int }}"
+          - "{{ 'debian' if is_apt else 'rpm' }}"
+          - "{{ 'container' if system_is_container else 'host' }}"
+          - "{{ ansible_managed }}"
+      register: _tmout
+      check_mode: false
       changed_when: false
-      register: _tmout_zsh
+      no_log: true
 
-    - name: Report a local zsh TMOUT assignment
+    - name: Report local or unreadable timeout policies
       ansible.builtin.debug:
-        msg: "WARNING: keeping unmanaged {{ _tmout_zshrc }} TMOUT setting. It may override system_tmout."
-      when: _tmout_zsh.found | default(0) > 0
+        msg: "WARNING: {{ item }}"
+      loop: "{{ _plan.warnings }}"
 
-    - name: Manage the zsh TMOUT assignment
-      ansible.builtin.lineinfile:
-        path: "{{ _tmout_zshrc }}"
-        line: "typeset -xr TMOUT={{ system_tmout | int }}  # CIS 5.5.5"
-        regexp: "{{ _tmout_zsh_line }}"
-        state: "{{ _tmout_state }}"
-        create: true
-        # lineinfile reports a count (including zero) only for an existing file.
-        mode: "{{ omit if _tmout_zsh.found is defined else '0644' }}"
-      when: _tmout_state == 'absent' or _tmout_zsh.found | default(0) == 0
+    - name: Create the Debian zsh directory when the system role runs before package installation
+      ansible.builtin.file:
+        path: /etc/zsh
+        state: directory
+        mode: "0755"
+      when: _plan.create_zsh_dir
+
+    - name: Replace each startup file atomically, including any standalone Debian lines
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ _plan.writes }}"
+      no_log: true
+
+    - name: Retire the old profile only after successful replacement or on disable
+      ansible.builtin.file:
+        path: /etc/profile.d/tmout.sh
+        state: absent
+      when: _plan.remove_profile
