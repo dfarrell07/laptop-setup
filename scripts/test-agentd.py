@@ -2278,6 +2278,34 @@ class AgentManagerListTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('STATE is a one-second CPU sample', out)
         self.assertNotIn('SECRET-PROMPT-TEXT', out)
 
+    def test_list_takes_the_agy_account_only_from_its_options_not_from_a_prompt(self):
+        self.other_home('.claude', [], running=False)
+        repo = self.work / 'health'
+        (repo / '.git').mkdir(parents=True)
+        self.tty_session('agy', 'fix', 'the', '--gemini_dir=' + str(self.home / '.gemini-evil'), folder=repo)
+        self.assertRegex(self.listing().stdout, r'(?m)^agy +\.gemini +')
+        self.assertNotIn('.gemini-evil', self.listing().stdout)
+
+    def test_list_does_not_follow_a_claude_home_link_out_of_the_user_home(self):
+        outside = self.work / 'outside-home'
+        outside.mkdir()
+        (outside / 'agents.json').write_text(json.dumps([{'pid': 9, 'cwd': '/w', 'kind': 'interactive', 'name': 'Elsewhere'}]))
+        (self.home / '.claude-link').symlink_to(outside)
+        self.other_home('.claude', [], running=False)
+        proc = subprocess.Popen(['/bin/bash', '-c', 'exec -a claude sleep 120'],
+                                env=dict(os.environ, CLAUDE_CONFIG_DIR=str(self.home / '.claude-link')), stdout=subprocess.DEVNULL)
+        self.addCleanup(proc.wait)  # runs second: cleanups run last-in first-out
+        self.addCleanup(proc.kill)
+        self.exec_done(proc)
+        self.assertNotIn('Elsewhere', self.listing().stdout)
+
+    def test_list_fails_and_says_so_when_the_process_listing_fails(self):
+        self.other_home('.claude', [], running=False)
+        executable(self.bin / 'ps', '#!/bin/sh\nexit 1\n')
+        result = self.listing()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('the process listing failed', result.stdout)
+
     def test_list_shows_the_codex_that_works_when_a_wrapper_starts_it(self):
         self.other_home('.claude', [], running=False)
         wrapper = self.tty_session('node /a/@openai/codex/bin/codex.js', wrapper=True)
@@ -2461,6 +2489,11 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
             self.manager('upkeep')
         executable(self.bin / 'claude', '#!/bin/sh\necho \'{"sessions": []}\'\n')
         self.assertEqual(self.manager('session-state').stdout, 'unknown\n')
+        # a folder that is not an absolute path is not the manager's, and not proof it is gone
+        for cwd in ('', 'rel/dir', None):
+            self.agents_json({'cwd': cwd, 'status': 'idle', 'kind': 'interactive'})
+            self.assertEqual(self.manager('session-state').stdout, 'unknown\n', cwd)
+            self.assertEqual(self.restarts(), [])
         (self.home / '.local/state/agentd/missed').unlink(missing_ok=True)  # the earlier runs' misses
         self.agents_json(other)  # not running at all
         self.assertIn('manager is missing', self.manager('upkeep').stdout)
