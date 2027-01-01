@@ -2309,7 +2309,7 @@ class AgentManagerListTests(AgentManagerFixture, unittest.TestCase):
         self.tty_session('agy', '-i', evil, 'fix', folder=repo)  # the launcher's own prompt flag
         self.tty_session('agy', '--', evil, 'fix', folder=repo)
         out = self.listing().stdout
-        self.assertEqual(len(re.findall(r'(?m)^agy +\.gemini +', out)), 3, out)
+        self.assertEqual(len(re.findall(rf'(?m)^agy +\.gemini +.* {re.escape(str(repo))}$', out)), 3, out)
         self.assertNotIn('.gemini-evil', out)
 
     def test_list_does_not_follow_a_claude_home_link_out_of_the_user_home(self):
