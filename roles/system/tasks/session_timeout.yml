@@ -62,14 +62,20 @@
 
 - name: Abort on unpackaged /etc/profile.d scripts not in system_profiled_whitelist
   ansible.builtin.assert:
-    that: _unexpected | length == 0
+    that:
+      - _profiled_unowned.rc == 0
+      - _unexpected | length == 0
     fail_msg: >-
+      {% if _profiled_unowned.rc != 0 %}
+      SECURITY: Cannot verify /etc/profile.d ownership (rc={{ _profiled_unowned.rc }}). Fix the scan failure before retrying.
+      {% else %}
       SECURITY: Unexpected unpackaged file(s) in /etc/profile.d: {{ _unexpected | join(', ') }}
       — sourced by every bash login shell including root (via /etc/profile)
       and by 'su -' to root during provisioning. Pre-planted backdoors in
       this directory execute at every interactive login. Remove the file or
       add its basename to system_profiled_whitelist in config.yml before
       re-running provisioning.
+      {% endif %}
   vars:
     _unexpected: >-
       {{ _profiled_unowned.stdout | default('') | split('%c' | format(0)) | select | map('basename') | list
@@ -105,31 +111,63 @@
     - csb_rhel
     - system_tmout | int > 0
 
-- name: Deploy TMOUT to /etc/profile.d/tmout.sh (bash, Fedora/RHEL)
-  ansible.builtin.copy:
-    content: |
-      # {{ ansible_managed }}
-      # Auto-logout after inactivity (CIS 5.5.5 requires <=900s). Override system_tmout in config.yml.
-      readonly TMOUT={{ system_tmout | int }}
-      export TMOUT
-    dest: /etc/profile.d/tmout.sh
-    mode: "0644"
+- name: Manage the TMOUT profile script
   when:
-    - system_tmout | int > 0
     - not csb_rhel
-    - not system_is_container  # /etc/profile.d write triggers PAM/pam_env re-evaluation; crashes privileged Podman container PID 1
-    - not is_apt  # Debian sets TMOUT in /etc/bash.bashrc; profile.d would cause a duplicate readonly assignment
+    # Debian uses bash.bashrc. A profile.d write can crash privileged Podman PID 1 via PAM.
+    - system_tmout | int <= 0 or (not is_apt and not system_is_container)
+  vars:
+    # Early versions also wrote this on Debian, initially with a fixed ten-minute timeout,
+    # then briefly without readonly. Keep scripts with local edits even if the header remains.
+    _tmout_script: |-
+      # {{ ansible_managed | regex_escape }}
+      # Auto-logout after (?:10 minutes of )?inactivity \(CIS 5\.5\.5 requires <=900s\)(?:\. Override system_tmout in config\.yml\.)?
+      (?:readonly )?TMOUT=[0-9]+
+      export TMOUT\n?\Z
+    _tmout_conflict: >-
+      {{ _tmout_stat.stat.exists and
+         (not _tmout_stat.stat.isreg or (_tmout_content.content | b64decode) is not match(_tmout_script)) }}
+  block:
+    - name: Inspect /etc/profile.d/tmout.sh without following links
+      ansible.builtin.stat:
+        path: /etc/profile.d/tmout.sh
+        get_checksum: false
+        get_mime: false
+      register: _tmout_stat
 
-- name: Deploy TMOUT to /etc/bash.bashrc (Debian)
-  ansible.builtin.blockinfile:
-    path: /etc/bash.bashrc
-    marker: "# {mark} ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout"
-    block: |
-      readonly TMOUT={{ system_tmout | int }}  # CIS 5.5.5
-      export TMOUT  # CIS 5.5.5
-  when:
-    - is_apt
-    - system_tmout | int > 0
+    - name: Read the existing TMOUT profile script
+      ansible.builtin.slurp:
+        src: /etc/profile.d/tmout.sh
+      register: _tmout_content
+      no_log: true
+      when: _tmout_stat.stat.isreg | default(false)
+
+    - name: Report a locally managed TMOUT profile script
+      ansible.builtin.debug:
+        msg: "WARNING: keeping unmanaged /etc/profile.d/tmout.sh. Its session policy may override system_tmout."
+      when: _tmout_conflict
+
+    - name: Deploy TMOUT to /etc/profile.d/tmout.sh (bash, Fedora/RHEL)
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}
+          # Auto-logout after inactivity (CIS 5.5.5 requires <=900s). Override system_tmout in config.yml.
+          readonly TMOUT={{ system_tmout | int }}
+          export TMOUT
+        dest: /etc/profile.d/tmout.sh
+        mode: "0644"
+      when:
+        - system_tmout | int > 0
+        - not _tmout_conflict
+
+    - name: Remove the managed TMOUT profile script when disabled
+      ansible.builtin.file:
+        path: /etc/profile.d/tmout.sh
+        state: absent
+      when:
+        - system_tmout | int <= 0
+        - _tmout_stat.stat.exists
+        - not _tmout_conflict
 
 # /etc/profile.d/*.sh is sourced by bash login shells and by zsh login shells
 # (Fedora zsh /etc/zprofile sources /etc/profile). The /etc/zshrc line is needed
@@ -149,42 +187,63 @@
     - not csb_rhel
     - system_tmout | int > 0
 
-- name: Deploy session timeout to the global zshrc
-  ansible.builtin.lineinfile:
-    path: "{{ '/etc/zsh/zshrc' if is_apt else '/etc/zshrc' }}"
-    line: "typeset -xr TMOUT={{ system_tmout | int }}  # CIS 5.5.5"
-    regexp: '^\s*(typeset -xr\s+|readonly\s+)?TMOUT='
-    create: true  # dnf task above installs zsh first; create only matters in check mode
-    mode: "0644"
-  when:
-    - not csb_rhel
-    - system_tmout | int > 0
+- name: Manage session timeouts in global shell startup files
+  when: not csb_rhel
+  vars:
+    _tmout_zshrc: "{{ '/etc/zsh/zshrc' if is_apt else '/etc/zshrc' }}"
+    _tmout_files: "{{ [_tmout_zshrc] + (['/etc/bash.bashrc'] if is_apt else []) }}"
+    # The original zsh line exported TMOUT separately. Debian used individual lines before blockinfile.
+    _tmout_zsh_line: '^(?:typeset -xr TMOUT=[0-9]+|TMOUT=[0-9]+; export TMOUT)  # CIS 5\.5\.5$'
+    _tmout_bash_line: >-
+      ^(?:readonly TMOUT=[0-9]+|export TMOUT)  # CIS 5\.5\.5$|^# (?:BEGIN|END)
+      ANSIBLE MANAGED BLOCK: CIS 5\.5\.5 session timeout$
+    _tmout_managed_line: "{{ _tmout_zsh_line if item == _tmout_zshrc else _tmout_bash_line }}"
+    _tmout_local: >-
+      {{ _tmout_probe.results | selectattr('found', 'defined') | selectattr('found') | map(attribute='item') | list }}
+  block:
+    - name: Check for local TMOUT assignments without editing startup files
+      ansible.builtin.lineinfile:
+        path: "{{ item }}"
+        regexp: '^(?!{{ _tmout_managed_line }})\s*(?:(?:typeset|readonly|export)(?:\s+-\w+)*\s+)?TMOUT='
+        state: absent
+      loop: "{{ _tmout_files }}"
+      check_mode: true
+      diff: false
+      changed_when: false
+      register: _tmout_probe
 
-# Cleanup: remove TMOUT artifacts when system_tmout<=0 (operator disables timeout).
-# Without this, a previously deployed readonly TMOUT persists and cannot be overridden in user dotfiles.
-- name: Remove session timeout from profile.d when disabled
-  ansible.builtin.file:
-    path: /etc/profile.d/tmout.sh
-    state: absent
-  when:
-    - system_tmout | int <= 0
-    - not csb_rhel
-    - not is_apt  # Debian does not use profile.d for TMOUT; avoid spurious no-op on Debian hosts
+    - name: Report local TMOUT assignments
+      ansible.builtin.debug:
+        msg: "WARNING: keeping unmanaged {{ item }} TMOUT setting. It may override system_tmout."
+      loop: "{{ _tmout_local }}"
 
-- name: Remove session timeout from /etc/bash.bashrc when disabled (Debian)
-  ansible.builtin.blockinfile:
-    path: /etc/bash.bashrc
-    marker: "# {mark} ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout"
-    state: absent
-  when:
-    - is_apt
-    - system_tmout | int <= 0
+    - name: Deploy TMOUT to /etc/bash.bashrc (Debian)
+      ansible.builtin.blockinfile:
+        path: /etc/bash.bashrc
+        marker: "# {mark} ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout"
+        block: |
+          readonly TMOUT={{ system_tmout | int }}  # CIS 5.5.5
+          export TMOUT  # CIS 5.5.5
+      when:
+        - is_apt
+        - system_tmout | int > 0
+        - "'/etc/bash.bashrc' not in _tmout_local"
 
-- name: Remove TMOUT from the global zshrc when disabled
-  ansible.builtin.lineinfile:
-    path: "{{ '/etc/zsh/zshrc' if is_apt else '/etc/zshrc' }}"
-    regexp: '^\s*(typeset -xr\s+|readonly\s+)?TMOUT='
-    state: absent
-  when:
-    - not csb_rhel
-    - system_tmout | int <= 0
+    - name: Deploy the managed zsh TMOUT assignment
+      ansible.builtin.lineinfile:
+        path: "{{ _tmout_zshrc }}"
+        line: "typeset -xr TMOUT={{ system_tmout | int }}  # CIS 5.5.5"
+        regexp: "{{ _tmout_zsh_line }}"
+        create: true  # dnf installs zsh first; create only matters in check mode
+        mode: "0644"
+      when:
+        - system_tmout | int > 0
+        - _tmout_zshrc not in _tmout_local
+
+    - name: Remove only managed TMOUT lines and block markers when disabled
+      ansible.builtin.lineinfile:
+        path: "{{ item }}"
+        regexp: "{{ _tmout_managed_line }}"
+        state: absent
+      loop: "{{ _tmout_files }}"
+      when: system_tmout | int <= 0

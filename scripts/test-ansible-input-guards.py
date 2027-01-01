@@ -85,6 +85,7 @@ class InputGuardTests(unittest.TestCase):
             if not accepted:
                 # rc 2 alone also matches fixture errors; the failure must come from the guard itself.
                 self.assertNotRegex(result.stdout + result.stderr, r'(?i)is undefined|templating error|syntax error|error while evaluating')
+            return result.stdout
 
     def test_user_setup_identity_guard(self):
         task = guard('site.yml', 'Assert identity vars are not CHANGE_ME')
@@ -1038,11 +1039,105 @@ class IsolatedPythonTests(unittest.TestCase):
         base = {'is_dnf': True, 'system_is_container': False, 'csb_detected': False}
         # (the command module strips a trailing CR or LF from the end of the output, so the last name must survive that)
         for name in ('a\rowned.sh', 'a\u2028owned.sh', 'local\r', 'a\nowned.sh'):
-            unowned = {'stdout': f'/etc/profile.d/{name}\0'.rstrip('\r\n')}
+            unowned = {'rc': 0, 'stdout': f'/etc/profile.d/{name}\0'.rstrip('\r\n')}
             # a name with a line break is not the allowlisted name without it, nor the one with a literal ? in its place
             whitelist = ['owned.sh', 'local', 'a?owned.sh']
             self.check(gate, dict(base, _profiled_unowned=unowned, system_profiled_whitelist=whitelist), False)
             self.check(gate, dict(base, _profiled_unowned=unowned, system_profiled_whitelist=[name]), True)
+
+    def test_profile_d_rpm_database_failure(self):
+        tasks = yaml.safe_load((ROOT / 'roles/system/tasks/session_timeout.yml').read_text())
+        scan = next(t for t in tasks if t.get('register') == '_profiled_unowned')
+        gate = next(t for t in tasks if t['name'].startswith('Abort on unpackaged /etc/profile.d'))
+        with tempfile.TemporaryDirectory() as directory:
+            rpm = Path(directory) / 'rpm'
+            rpm.write_text('#!/bin/sh\nexit 1\n')
+            rpm.chmod(0o755)
+            scan['environment'] = {'PATH': directory + ':' + os.environ['PATH']}
+            scan['ansible.builtin.shell']['cmd'] = scan['ansible.builtin.shell']['cmd'].replace('/etc/profile.d', shlex.quote(directory))
+            for csb in (True, False):
+                with self.subTest(csb=csb):
+                    output = self.check(tasks[tasks.index(scan):tasks.index(gate) + 1], {
+                        'is_dnf': True, 'system_is_container': False, 'csb_detected': csb,
+                        'system_profiled_whitelist': [], 'system_csb_profiled_whitelist': [],
+                    }, csb)
+                    self.assertIn('rc=3', output)
+                    self.assertIn('unowned files were NOT checked', output)
+
+    def check_tmout(self, root, seconds, debian=False):
+        # Exercise only the file edits, redirected to the fixture. Never install zsh or scan the host.
+        source = (ROOT / 'roles/system/tasks/session_timeout.yml').read_text()
+        tasks = yaml.safe_load(source.replace('/etc/', f'{root}/'))
+        start = next(i for i, t in enumerate(tasks) if t['name'].startswith('Warn that system_tmout'))
+        return self.check([t for t in tasks[start:] if 'ansible.builtin.dnf' not in t], {
+            'is_apt': debian, 'is_dnf': not debian, 'csb_rhel': False, 'system_is_container': False,
+            'system_tmout': seconds, 'ansible_managed': 'Ansible managed — do not edit',
+        }, True)
+
+    def test_tmout_keeps_and_reports_local_policy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'profile.d').mkdir()
+            profile, zsh = root / 'profile.d/tmout.sh', root / 'zshrc'
+            local = 'readonly TMOUT=480 # local policy\n'
+            for seconds in (0, 600):
+                profile.write_text(local)
+                zsh.write_text(local)
+                zsh.chmod(0o640)
+                output = self.check_tmout(root, seconds)
+                for path in (profile, zsh):
+                    with self.subTest(path=path.name, seconds=seconds):
+                        self.assertTrue(path.exists())
+                        self.assertEqual(path.read_text(), local)
+                        self.assertIn(f'WARNING: keeping unmanaged {path}', output)
+                self.assertEqual(zsh.stat().st_mode & 0o777, 0o640)
+
+    def test_tmout_enable_then_disable(self):
+        for debian in (False, True):
+            with self.subTest(debian=debian), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'profile.d').mkdir()
+                bash = root / ('bash.bashrc' if debian else 'profile.d/tmout.sh')
+                zsh = root / ('zsh/zshrc' if debian else 'zshrc')
+                if debian:
+                    zsh.parent.mkdir()
+                    bash.write_text('# packaged defaults\n')
+                zsh.write_text('# packaged defaults\n')
+                self.check_tmout(root, 600, debian)
+                self.assertIn('readonly TMOUT=600', bash.read_text())
+                self.assertIn('typeset -xr TMOUT=600  # CIS 5.5.5', zsh.read_text())
+                local = 'typeset -xr TMOUT=480  # local policy\n'
+                zsh.write_text(zsh.read_text() + local)
+                self.check_tmout(root, 0, debian)
+                if debian:
+                    self.assertEqual(bash.read_text(), '# packaged defaults\n')
+                else:
+                    self.assertFalse(bash.exists())
+                self.assertEqual(zsh.read_text(), '# packaged defaults\n' + local)
+
+    def test_tmout_cleanup_after_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'profile.d').mkdir()
+            profile = root / 'profile.d/tmout.sh'
+            profile.write_text('# Ansible managed — do not edit\n'
+                               '# Auto-logout after 10 minutes of inactivity (CIS 5.5.5 requires <=900s)\n'
+                               'readonly TMOUT=600\nexport TMOUT\n')
+            (root / 'zshrc').write_text('TMOUT=600; export TMOUT  # CIS 5.5.5\n')
+            self.check_tmout(root, 0)
+            self.assertFalse(profile.exists())
+            self.assertEqual((root / 'zshrc').read_text(), '')
+            profile.write_text('# Ansible managed — do not edit\n'
+                               '# Auto-logout after inactivity (CIS 5.5.5 requires <=900s). Override system_tmout in config.yml.\n'
+                               'TMOUT=600\nexport TMOUT\n')
+            # Before blockinfile, Debian had two individually marked lines.
+            local = 'TMOUT=480 # local policy\n'
+            bash = root / 'bash.bashrc'
+            bash.write_text(local + 'readonly TMOUT=600  # CIS 5.5.5\nexport TMOUT  # CIS 5.5.5\n')
+            output = self.check_tmout(root, 0, debian=True)
+            self.assertFalse(profile.exists())
+            self.assertEqual(bash.read_text(), local)
+            self.assertIn(f'WARNING: keeping unmanaged {bash}', output)
 
 
 if __name__ == '__main__':
