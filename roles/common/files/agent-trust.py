@@ -80,7 +80,9 @@ def codex_declined(text, dirs):
         projects = tomllib.loads(text).get('projects', {})
     except ValueError:  # the editor reports a file that does not parse
         return False
-    return any(path in projects and not (isinstance(projects[path], dict) and projects[path].get('trust_level') == 'trusted')
+    # the tools key trust by the resolved path, so a table naming a link is the owner's word for its target too
+    listed = {os.path.realpath(key): value for key, value in projects.items()} | projects
+    return any(path in listed and not (isinstance(listed[path], dict) and listed[path].get('trust_level') == 'trusted')
                for path in dirs)
 
 
