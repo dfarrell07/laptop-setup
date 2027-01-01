@@ -145,7 +145,10 @@ def read_rows(rows, now):
             row['chart'] = read_chart(raw['chart'], now)
             if not row['chart'] and row.get('color') not in ('warn', 'bad'):
                 continue  # drop the chart's caption too, but never lose an alert
-        row['season'] = reading(raw.get('season'), 'text least most', 'now low high',
+        columns = [words(c) for c in sequence(raw.get('columns'))]
+        if len(columns) == 4 and all(columns):
+            row['columns'] = columns
+        row['season'] = reading(raw.get('season'), 'text least most', 'now low high trend',
                                 required='text least most now low high')
         row['days'] = [day for d in sequence(raw.get('days'))
                        if (day := reading(d, 'name', 'low high', required='name low high'))]
@@ -256,10 +259,11 @@ def forecast(data, x, y, width, along):
         out = ['<g class="night" opacity=".22">', *out, '</g>']
     for at, _, text in sun:
         clock(at, text, '#cbbd8e')
+    shore = any(h.get('shore') in ('on', 'off') for h in hours)
     if hours:
-        out.append(label(x, y + 26, 'N↑', 20, 10, DIM))
-    if any(h.get('shore') in ('on', 'off') for h in hours):
-        out += [label(x, y + 36, 'on', 20, 10, water), label(x, y + 46, 'off', 20, 10, sand)]
+        out.append(label(x, y + (12 if shore else 26), 'N↑', 20, 10, DIM))
+    if shore:
+        out += [label(x, y + 24, 'on', 20, 10, water), label(x, y + 36, 'off', 20, 10, sand)]
     for hour in hours:
         at, when = hour['at'], hour['when']
         px = along(at)
@@ -271,7 +275,7 @@ def forecast(data, x, y, width, along):
             out.append('<g class="rain" opacity=".3">' + bar + '</g>')
         if not x + 18 <= px <= x + width - 12:
             continue
-        if 'icon' in hour:
+        if 'icon' in hour and (not shore or px >= x + 34):
             out.append(sky_icon(hour['icon'], px - 18, y))
         out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
         if 'mph' in hour and px >= x + 34:
@@ -380,8 +384,13 @@ def draw_row(row, x, width, now, leads):
     lead = row.get('lead', '')
     start = x + (56 if leads else 0)  # one column for every name of a list that has kinds
     right = min(len(detail) * 11 * 0.6, width * 0.55)
+    season, columns = row.get('season'), row.get('columns')
+    # Leave room for a name beside the range on a full card, stack them on a narrow one.
+    inline = width >= 340 and not leads
+    left = x + (min(width * .56, 256) if inline else 44)
+    edge = left - 44 if season and inline else x + width - right
     base = 14
-    out = [label(x, base, lead, 52, 10, DIM), label(start, base, name, x + width - start - right - 8, 13, color),
+    out = [label(x, base, lead, 52, 10, DIM), label(start, base, name, edge - start - 8, 13, color),
            label(x + width, base, detail, right, 11, DIM, end=True)]
     y = LINE if name or detail or lead else 0
     if row.get('left') is not None:
@@ -390,15 +399,27 @@ def draw_row(row, x, width, now, leads):
         if row.get('target') is not None:
             out.append(box(x + width * clamp(row['target']) - 1, y - 2, 2, 8, PLAIN))
         y += 8
-    season = row.get('season')
-    if season:  # a chance now between the year's lowest and highest, in percent
-        low, high = season['low'], season['high']
-        left, span = x + 44, width - 130
-        at = clamp((season['now'] - low) / ((high - low) or 1))
-        out += [label(left - 6, y + 11, season['least'], 40, 11, DIM, end=True), box(left, y + 6, span, 2, TRACK),
-                dot(left + span * at, y + 7, 4, COLORS['good']), label(left + span + 6, y + 11, season['most'], 36, 11, DIM),
-                label(x + width, y + 11, season['text'], 40, 11, PLAIN, end=True, bold=True)]
-        y += 16
+    if columns or season:
+        end = x + width - 14
+        span = end - 86 - left
+        baseline = base if season and inline else y + 11
+        if columns:
+            least, scale, most, current = columns
+            wide = min(len(scale) * 6.6, span)
+            out.append(label(left + (span - wide) / 2, baseline, scale, span, 11, DIM))
+        else:
+            least, most, current = season['least'], season['most'], season['text']
+            low, high = season['low'], season['high']
+            at = clamp((season['now'] - low) / (high - low)) if high > low else .5
+            out += [box(left, baseline - 5, span, 2, TRACK),
+                    dot(left + span * at, baseline - 4, 4, COLORS['good'] if at >= .8 else TINT)]
+            if 'trend' in season:
+                trend = season['trend']
+                out.append(label(end + 4, baseline, '↑' if trend > 0 else '↓' if trend < 0 else '−', 10, 11, DIM))
+        out += [label(left - 6, baseline, least, 40, 11, DIM, end=True),
+                label(left + span + 6, baseline, most, 36, 11, DIM),
+                label(end, baseline, current, 40, 11, PLAIN, end=True, bold=True)]
+        y = baseline + 6
     if row.get('note'):
         out.append(label(start, y + 11, row['note'], x + width - start, 11, DIM))
         y += 15
@@ -479,6 +500,13 @@ class Beach:
         self.up = self.sun.get('up', 20)
         self.light, self.dark = ease((self.up + 10) / 18), ease((-self.up - 4) / 8)
         self.waves = scene.get('waves', {})
+        try:
+            self.assumed_depth = float(self.waves.get('depth', '').partition(' ')[0])
+        except ValueError:
+            self.assumed_depth = 0
+        self.depth = min(self.assumed_depth, 40) if self.assumed_depth > 0 else 10
+        # The collector's breaking limit applies to both views. Keep the model reading intact.
+        self.swell = clamp(self.waves.get('height', 0), 0, .78 * self.depth)
         self.tide = tide = scene.get('tide', {})
         self.span = max(tide.get('high', 7) - tide.get('low', 0), 1)
         self.more = max(height - 424, 0)
@@ -652,13 +680,19 @@ class Beach:
             for a, b, _, _ in marks:
                 if hypot(a - x, b - y) < (14 if below else 26) and (below or behind):
                     x = a - side * 16 if below else x - side * 28
+            lit = clamp(body.get('lit', 1)) if moon else 1
+            caption = (body.get('text') or '') + (', behind you' if behind else '')
+            if lit < .02:  # too thin to resolve at this size
+                if caption:
+                    marks.append((x, y, 0, caption))
+                continue
             alpha = 1 if not behind else 0.45 if not below else 0.8 if moon else 0.5
             if not below:
                 add(f'<svg width="{w}" height="{h}" overflow="hidden">')
             add(f'<g transform="translate({x} {y})" opacity="{alpha}">')
             if moon:
                 r = (8 if below else 9) * k
-                shadow = r * (1 - 2 * body.get('lit', 1))
+                shadow = r * (1 - 2 * lit)
                 add(f'<g transform="rotate({body.get("limb", 90)-90:g})">')
                 add(oval('#6c7086', 0, 0, 2 * r, 2 * r, 0.45))
                 add(path(f'M0 {-r}A{r} {r} 0 0 1 0 {r}A{abs(shadow)} {r} 0 0 {int(shadow<0)} 0 {-r}', '#f5e9cf'))
@@ -674,9 +708,9 @@ class Beach:
                 add(line([(side * 13, -5), (side * 17, 0), (side * 13, 5)], color, 1.6))
             add('</g>' if below else '</g></svg>')
             r = (11 * k if moon else 6) if below else 12 * k
-            marks.append((x, y, r, (body.get('text') or '') + (', behind you' if behind else '')))
+            marks.append((x, y, r, caption))
             if not below and not behind and self.cloud < 0.75 and body['up'] < 55:
-                reflections.append(f'<g class="reflection" opacity="{(.3 if moon else .5)*(1-self.cloud)}">')
+                reflections.append(f'<g class="reflection" opacity="{(.3 * lit if moon else .5)*(1-self.cloud)}">')
                 for i in range(14):
                     at = x + (scatter(i, 14) - 0.5) * (4 + i)
                     long = (3 + i * 0.9) * (0.6 + scatter(i, 13))
@@ -698,7 +732,7 @@ class Beach:
         add(box(0, h, w, self.water + 6 - h, self.gradient('sea', far, self.near)))
         add(path(f'M0 {h}H{w}', stroke=PAPER, alpha=0.35))
         foam = 0.35 + 0.45 * self.light
-        swell = clamp(self.waves.get('height', 1), 0.3, 8)
+        swell = clamp(self.swell, 0.3, 8) if 'height' in self.waves else 1
         for i in range(1, 16):
             part = (i / 16) ** 1.7
             y = h + (self.water - h) * part
@@ -713,7 +747,7 @@ class Beach:
                          alpha=foam if white else .12+.16*part))
                 x += wide + length*(.3+.8*scatter(i*17+j, 10))
                 j += 1
-        height = clamp(self.waves.get('height', 0), 0, 9)
+        height = min(self.swell, 9)
         if not height:
             return
         face = self.gradient('breaker', '#8fdccf', '#10304f', 0.25 + 0.35 * self.light, 0.35)
@@ -848,14 +882,8 @@ class Beach:
         w, h, cut, k, add = self.w, self.h, self.cut, self.k, self.out.append
         tide, waves = self.tide, self.waves
         add(box(0, cut, w, h - cut, self.gradient('section', '#223052', '#11162a')))
-        span = self.span
-        try:
-            asked = float(waves.get('depth', '').partition(' ')[0])
-        except ValueError:
-            asked = 0
-        depth = min(asked, 40) if asked > 0 else 10
+        span, depth, swell = self.span, self.depth, self.swell
         offshore = waves.get('length') and waves.get('far') and waves.get('offshore', 0) > 1.1
-        swell = max(waves.get('height', 0), 0)
         # Fit the bed and the lowest trough below the crest labels. Below low water the
         # station needs up to 60 px plus 27 for the panel, the dial 42 plus 41 for the thermometer.
         ceiling = cut + 50
@@ -886,8 +914,11 @@ class Beach:
         period = waves.get('period', 0)
         length = clamp((period if period > 0 else 7) * 12, 80, 112) * k
 
+        def wave_height(x):
+            return min(tall, max(bed(x) - sea, 0) * .78)
+
         def surface(x, behind=False):
-            size = min(tall, max(bed(x) - sea, 0) * 0.55 + tall * ease((x / w - 0.55) / 0.12))
+            size = wave_height(x)
             if behind:
                 x += length * 0.45
             turn = (x - middle - length / 2) / length * 2 * pi
@@ -911,7 +942,7 @@ class Beach:
         if tall > 1:
             for x in (0.69 * w, 0.88 * w):
                 for i in range(4):
-                    y, r = sea + 9 + (floor - sea - 16) * i / 4, max(tall * 0.5, 5) * 0.62**i
+                    y, r = sea + 9 + (floor - sea - 16) * i / 4, max(wave_height(x) * 0.5, 5) * 0.62**i
                     high = r * (1 - i * 0.2)
                     if y + high > bed(x):
                         break
@@ -967,6 +998,14 @@ class Beach:
             for i, key in enumerate(('level', 'until', 'togo', 'station')):
                 self.note(8, top + 16 * i, tide.get(key), room=w * 0.45)
         if waves:
+            # Keep the model inputs apart from the depth-limited crest and trough.
+            x = 8
+            for title, key in (('model seas', 'text'), ('assumed depth', 'depth')):
+                if waves.get(key):
+                    self.note(x, cut + 4, title, size=10, color=TINT)
+                    x += (len(title) + 1) * 6.2
+                    self.note(x, cut + 4, waves[key], size=10)
+                    x += len(waves[key]) * 6.2 + 14
             first, second = middle - length / 2, middle + length / 2
             crest, trough = surface(second), surface(middle)
             over = crest - 7
@@ -985,7 +1024,6 @@ class Beach:
             self.held.append((middle - 30, over - 18, 60, trough - over + 36))
             add(path(f'M{first} {crest}H{middle}', stroke=PAPER, alpha=0.5, dash='2 3'))
             dimension(middle, crest, middle, trough)
-            self.note(middle, trough + 3, waves.get('text'), align=0.5)
             if waves.get('every') and period > 0:
                 self.held.append((middle - 22, trough + 18, 26, 30))
                 add(f'<g transform="translate({middle-9} {trough+33})">')
@@ -998,17 +1036,10 @@ class Beach:
                 x = edge
                 while x < w - 4 and bed(x) < sea + fall:
                     x += 1
-                # Both the ticks and the reading must clear the tide and period labels.
                 ticks = (x - 5, sea, 10, fall)
-                wide = len(waves['depth']) * 6.82
-                left, y = (x - 7 - wide, sea + fall - 15) if x < middle else (x + 7, sea + 4)
-                if asked == depth and free(ticks, self.held) and free((left, y, wide, 15), self.held):
+                if self.assumed_depth == depth and free(ticks, self.held):
                     dimension(x, sea, x, sea + fall)
                     self.held.append(ticks)
-                    self.note(left, y, waves['depth'])
-                else:
-                    self.note(w - 8, sea + 4, 'depth', align=1)
-                    self.note(w - 8, sea + 19, waves['depth'], align=1)
         self.temperature()
         return (edge + 8, sea + 14, w - edge - 14, floor - sea - 14), bed
 
@@ -1047,7 +1078,7 @@ class Beach:
                 continue
             name = one['icon']
             home = HABITATS.get(name)
-            if not home:
+            if not home or (name == 'osprey' and self.dark == 1):
                 continue
             left, top, across, deep = rooms[home]
             base = 17 if home == 'finds' else 24 if home in ('edge', 'sand') else 33
@@ -1057,13 +1088,17 @@ class Beach:
                 continue
             span, rise = across - w, max(deep - h, 0)
             spots = [(left + (n * 0.618 + i * 0.3819) % 1 * span, top + (n * 0.417 + i * 0.7549) % 1 * rise) for i in range(240)]
-            if name in LIES:
-                along, down = LIES[name]
+            along, down = LIES.get(name, (None, None))
+            if along is not None:
                 a = clamp(self.w * along - w / 2, left, left + span)
                 b = top + down * max(bed(a + w / 2) - h - 3 - top, 0)
                 spots += [(a, b)] + [(left + i / 59 * span, b) for i in range(60)]
                 spots.sort(key=lambda p: hypot(p[0] - a, 2 * (p[1] - b)))
             for x, y in spots:
+                if down == 1:  # bottom fish have no open-water fallback
+                    y = bed(x + w / 2) - h - 3
+                    if y < top:
+                        continue
                 rect = (x, y, w, h)
                 if not free(rect, self.held, w * 0.06, h * 0.08):
                     continue
@@ -1610,17 +1645,10 @@ def animal(name):
         fish('#a3bac4', 9, gold, 30, '#ffde79')
         paint(white, 'M1 14C8 15 17 11 27 14C13 15 4 20 1 14')
         paint(gold, 'M10 15 16 17 11 18')
-    elif name == 'bird':
-        # The standing gull, with the feet as origin and the height as unit.
-        group('translate(20.88 28.4) scale(31.68 -31.68)')
-        paint('#cfeaf5', 'M-.02 .3V0H.07M.09 .3V0H.18', .045, .8)
-        paint('#cfeaf5', 'M.5 .895Q.62 .86 .63 .82T.51 .79T.38 .865T.5 .895', alpha=.8)
-        paint('#cfeaf5', 'M.28 1Q.4 1.02 .44 .93T.42 .77T.37 .56T.24 .32T-.125 .26T-.535 .33'
-              'T-.51 .46T-.09 .63T.14 .84T.28 1', alpha=.8)
-        end()
     else:
         # Single-colour silhouettes for the broad kinds drawn with system glyphs on the Mac.
         silhouettes = {
+            'bird': 'M1 8Q11 7 18 15Q25 7 35 8Q24 12 20 19L18 21 16 19Q12 12 1 8Z',
             'fish': 'M3 14Q13-2 25 11L33 6Q30 14 33 22L25 17Q13 30 3 14',
             'jellyfish': 'M5 14C5-4 31-4 31 14H5M9 14q-4 5 1 12l2-1q-4-5 0-11M16 14q-3 7 2 13l2-1q-4-5 0-12M24 14q-3 7 3 11l2-1q-4-5-1-10',
             'shell': 'M14 26L4 12Q0 5 9 6Q12 0 18 4Q24 0 27 6Q36 5 32 12L22 26Z',
@@ -1649,7 +1677,8 @@ def compact(scene, width):
     if scene.get('water_c') is not None:
         sea.append(f'Water {scene["water_c"]:.0f}°C')
     if any(sea):
-        yield dict(text='Sea ' + ' · '.join(filter(None, sea)))
+        prefix = 'model seas ' if waves.get('text') else 'Sea '
+        yield dict(text=prefix + ' · '.join(filter(None, sea)))
 
 
 def card(data, x, y, width, bottom, now=None, screen=0):

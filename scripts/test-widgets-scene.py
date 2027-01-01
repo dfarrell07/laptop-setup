@@ -166,6 +166,14 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(root.find(f".//*[@class='rain']/{SVG}rect[@height='12.0']"))  # 75% of 16 px
         self.assertIsNotNone(root.find(f".//{SVG}polyline"))
 
+    def test_wind_key_clears_a_high_tide_at_the_left_edge(self):
+        data = dict(ROWS[2]["chart"], runs=[[[0, 4], [10, 1]]], hours=[dict(at=5, temp="12°", shore="on")])
+        root = ET.fromstring("<svg>" + scene.chart(scene.read_chart(data, 0), 0, 0, 392, 110, 0) + "</svg>")
+        top = float(root.find("polyline").get("points").split()[0].split(",")[1])
+        labels = {node.text: float(node.get("y")) for node in root.iter("text")}
+        for key in ("on", "off"):
+            self.assertLessEqual(labels[key], top - 8)
+
     def test_wind_without_a_shore_has_no_key_and_calm_has_no_arrow(self):
         hours = [{"at": 3, "temp": "13°", "mph": "0", "from": 90}, {"at": 7, "temp": "13°", "mph": "7", "from": 180}]
         beach = dict(title="Beach", scene=dict(faces=180), rows=[dict(chart=dict(ROWS[2]["chart"], hours=hours))])
@@ -340,20 +348,35 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("see the log", " ".join(words))
 
     def test_spare_sightings_give_way_to_fish(self):
-        rows = [{"chart": ROWS[2]["chart"]}]
-        for group, count, keep in (("Wildlife", 12, 3), ("Fish to catch", 7, 2)):
-            rows.append(dict(text=group))
+        rows = [dict(text="Warning", color="warn"), {"chart": ROWS[2]["chart"]}]
+        for title, group, count, keep in (("Wildlife", "Wildlife", 12, 3), ("Seasonal catch chances", "Fish", 7, 2)):
+            rows.append(dict(text=title, columns=["low", "range", "high", "now"]))
             rows.extend(dict(text=f"{group} {i}", season=ROWS[1]["season"], note="peak", spare=i > keep)
                         for i in range(1, count + 1))
         board = {"cards": [dict(title="Beach", scene={}, rows=rows)]}
         words = list(ET.fromstring(scene.render(board, 1536, 830)).itertext())
-        for text in ("Wildlife 3", "Fish to catch", "Fish to catch 2"):
+        for text in ("Wildlife 3", "Seasonal catch chances", "Fish 2"):
             self.assertIn(text, words)
         self.assertNotIn("Wildlife 4", words)
         taller = list(ET.fromstring(scene.render(board, 1536, 900)).itertext())
         self.assertIn("Wildlife 4", taller)
-        self.assertNotIn("Fish to catch 3", taller)
-        self.assertIn("Fish to catch 7", list(ET.fromstring(scene.render(board, 1536, 1800)).itertext()))
+        self.assertNotIn("Fish 3", taller)
+        self.assertIn("Fish 7", list(ET.fromstring(scene.render(board, 1536, 1800)).itertext()))
+
+    def test_season_headings_trends_and_flat_ranges(self):
+        animals = [dict(name=icon, icon=icon, chance=chances) for icon, chances in (
+            ("coquina", [22] * 12), ("whiting", [30] + [60] * 11), ("flounder", [60] + [30] * 11))]
+        rows, _ = collect.animals(animals, datetime(2026, 1, 16))
+        card = dict(title="Beach", scene={}, rows=rows)
+        root = ET.fromstring(scene.render(dict(cards=[card]), 1280, 900))
+        words = list(root.itertext())
+        for title in ("low", "range", "high", "now"):
+            self.assertEqual(words.count(title), 2)
+        for text in ("Seasonal catch chances", "↑", "↓", "−", *(r["detail"] for r in rows if "columns" in r)):
+            self.assertIn(text, words)
+        row = next(g for g in root.iter(SVG + "g") if g.find(f"{SVG}text[.='coquina']") is not None)
+        bar, mark = row.find(SVG + "rect"), row.find(SVG + "circle")
+        self.assertAlmostEqual(float(mark.get("cx")), float(bar.get("x")) + float(bar.get("width")) / 2, delta=.1)
 
     def test_moon_countdown_clears_wind(self):
         wind = dict(speed=10, toward=30, text="10 mph, gusts 15 mph")
@@ -366,11 +389,31 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(scene.free(labels[moon["text"]], [labels[wind["text"]]]))
 
     def test_habitats_and_exclusions(self):
-        homes = dict(osprey="sky", dolphin="sea", sanderling="edge", seal="sand", whelk="finds", flounder="water")
+        homes = dict(osprey="sky", bird="sky", gannet="sea", dolphin="sea", sanderling="edge", seal="sand",
+                     whelk="finds", flounder="water")
         life = [{"icon": icon, "chance": 30} for icon in (*homes, "fiddler", "egret", "sparkles")]
         root = self.picture(life=life)
         self.assertEqual({g.get("data-icon"): g.get("data-habitat") for g in root.findall(".//*[@data-icon]")}, homes)
         self.assertEqual(ET.tostring(root), ET.tostring(self.picture(life=life)))
+        self.assertIsNotNone(root.find(f".//*[@data-icon='bird']/{SVG}path"))  # flying silhouette
+
+    def test_osprey_hunts_only_before_full_dark(self):
+        for altitude, visible in ((45, True), (-5, True), (-30, False)):
+            root = self.picture(sun=dict(BODY, up=altitude, below=altitude < 0), life=[dict(icon="osprey", chance=50)])
+            self.assertEqual(root.find(".//*[@data-icon='osprey']") is not None, visible)
+
+    def test_bottom_fish_follow_the_bed_or_stay_in_the_list(self):
+        for icon in ("flounder", "whiting"):
+            with self.subTest(icon=icon):
+                life = [dict(icon=icon, chance=30)] * 20
+                beach = scene.Beach(dict(life=life), 420, 600, "b")
+                def bed(x):
+                    return 180 if x < 310 else 240
+                beach.inhabit({"water": (200, 50, 210, 190)}, bed)
+                self.assertTrue(1 < len(beach.held) < len(life))
+                for x, y, w, h in beach.held:
+                    self.assertAlmostEqual(bed(x + w / 2) - (y + h), 3)
+                self.assertEqual(len(life), 20)
 
     def test_every_drawable_collector_icon_has_art(self):
         self.assertEqual(set(scene.HABITATS), set(collect.LIFE) - {"egret", "fiddler"})
@@ -404,6 +447,18 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(night.find(".//*[@class='stars']"))
         self.assertIsNone(self.picture(air=dict(kind="fog")).find(".//*[@class='stars']"))
 
+    def test_moonlight_follows_illumination_but_the_countdown_remains(self):
+        for lit in (0, .001, .25, 1):
+            moon = dict(BODY, text="moonset 2h", lit=lit, limb=35)
+            root = self.picture(moon=moon, air=dict(cloud=.2))
+            self.assertIn(moon["text"], list(root.itertext()))
+            self.assertEqual(root.find(".//*[@transform='rotate(-55)']") is not None, lit >= .25)
+            reflection = root.find(".//*[@class='reflection']")
+            if lit < .25:
+                self.assertIsNone(reflection)
+            else:
+                self.assertAlmostEqual(float(reflection.get("opacity")), .3 * lit * .8)
+
     @patch("time.time", return_value=5)
     def test_compact_beach_keeps_readings_and_alerts(self, _):
         beach = dict(BOARD["cards"][0], rows=[dict(text="Alert", color="warn"), *ROWS])
@@ -413,7 +468,7 @@ class RenderTests(unittest.TestCase):
         self.assertLess(words.index("Alert"), words.index("low in 4h"))
         labels = {node.text: node.get("x") for node in root.iter(SVG + "text")}
         self.assertEqual(labels["low in 4h"], labels["Alert"])
-        for text in ("low in 4h", "Water 12°C", "High 02:08"):
+        for text in ("low in 4h", "model seas 1.6 ft", "Water 12°C", "High 02:08"):
             self.assertIn(text, " ".join(words))
 
     def test_wind_and_weather(self):
@@ -462,6 +517,22 @@ class RenderTests(unittest.TestCase):
             root = self.section(dict(TIDE, height=6), dict(WAVES, offshore=2.5, height=feet))
             (_, tide), (_, wave), _ = self.dimensions(root)
             self.assertAlmostEqual(wave / tide, feet / 6)
+
+    def test_offshore_height_stays_visible_when_the_drawing_is_depth_limited(self):
+        root = self.section(TIDE, dict(WAVES, height=13, text="13.0 ft"))
+        (_, tide), (_, wave), *_ = self.dimensions(root)
+        self.assertGreater(wave, 0)
+        self.assertLess(wave / tide, .78 * 10 / 6)  # the trough is over shallower water
+        for reading in ("model seas 13.0 ft", "assumed depth 10 ft"):
+            self.assertIn(reading, " ".join(root.itertext()))
+
+    def test_breakers_stop_growing_at_the_assumed_depth_limit(self):
+        def breakers(height):
+            beach = scene.Beach(dict(waves=dict(WAVES, height=height, depth="2 ft")), 420, 414, "b")
+            beach.sea()
+            return beach.out
+        self.assertEqual(breakers(13), breakers(.78 * 2))
+        self.assertNotEqual(breakers(1), breakers(13))
 
     def test_low_tide_depth_reaches_the_labelled_depth(self):
         (_, tide), _, (x, depth) = self.dimensions(self.section(TIDE, WAVES))
