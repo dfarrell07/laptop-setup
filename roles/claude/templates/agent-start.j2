@@ -1056,6 +1056,12 @@ $ADD_TRUSTED
 EOF5
 	ADD_TRUSTED=$keep
 }
+# Drop the trust lines of the folders in $2 (one per line), taken back, from the record in session folder $1, and seal it again
+unrecord_trust() {
+	[ -n "$2" ] || return 0
+	DROP=$2 awk 'BEGIN { n = split(ENVIRON["DROP"], f, "\n"); for (i = 1; i <= n; i++) if (f[i] != "") drop["trusted=" f[i]] = drop["trusted_add=" f[i]] = 1 }
+		!($0 in drop)' "$1/meta" > "$1/meta.new" && seal "$1" meta "$1/meta.new" || rm -f "$1/meta.new"
+}
 # End a refused start whose rollback could not tell what it may take back: the record stays, and so does the worktree, for reap
 kept_unsure() {
 	write_meta || : # what was taken back is off the record, what was not stays on it
@@ -2569,14 +2575,15 @@ cleanup() {
 	meta_load "$sdir"
 	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted added=$(own_adds)
 	if valid_sdir "$sdir"; then
-		local unsure=''
-		[ -z "$trusted" ] || forget_trust "$pair" "$trusted" --revoke "$s" || unsure=1
+		local unsure='' back=''
+		[ -z "$trusted" ] || if forget_trust "$pair" "$trusted" --revoke "$s"; then back=$trusted$'\n'; else unsure=1; fi
 		while IFS= read -r e; do
-			[ -z "$e" ] || forget_trust "$pair" "$e" --revoke "$s" || unsure=1
+			[ -z "$e" ] || if forget_trust "$pair" "$e" --revoke "$s"; then back=$back$e$'\n'; else unsure=1; fi
 		done <<EOF4
 $added
 EOF4
-		if [ -n "$unsure" ]; then # its record is what a later reap takes the grant back by
+		if [ -n "$unsure" ]; then # its record is what a later reap takes the grant back by, so it lists only what is not taken back
+			unrecord_trust "$sdir" "$back"
 			log "kept $s: tmux did not say whether another session holds its trusted folders"
 			echo "kept $s: tmux did not say whether another session holds its trusted folders" >&2
 			return 1

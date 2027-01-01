@@ -88,6 +88,12 @@ class HelperTests(unittest.TestCase):
         linked.write_text(f'[projects."{link}"]\ntrust_level = "untrusted"\n')
         self.assertEqual(helper('codex', linked, '--check', str(real)).stdout.strip(), 'declined')
         self.assertEqual(helper('codex', linked, str(real)).stdout.strip(), 'unchanged')
+        # a trusted target beside an untrusted link to it: the refusal stands, whichever table comes first
+        for first, second in ((real, link), (link, real)):
+            both = self.dir / 'both.toml'
+            levels = {real: 'trusted', link: 'untrusted'}
+            both.write_text(''.join(f'[projects."{p}"]\ntrust_level = "{levels[p]}"\n' for p in (first, second)))
+            self.assertEqual(helper('codex', both, '--check', str(real)).stdout.strip(), 'declined')
         # taking trust back is not asked about the owner's tables
         self.assertEqual(helper('codex', state, '--remove', '/n').stdout.strip(), 'unchanged')
 
