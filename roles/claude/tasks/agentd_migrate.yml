@@ -94,9 +94,10 @@
       changed_when: _am_units_off.rc == 0 and 'Removed' in _am_units_off.stderr
       failed_when: false  # no user manager, or this unit was never there; each unit is tried on its own
 
-    - name: Check that the legacy manager session is stopped
+    - name: Check that the legacy manager session and its upkeep are stopped
       ansible.builtin.command:
-        argv: [systemctl, --user, is-active, agent-getty@claude-manager.service]
+        argv: [systemctl, --user, is-active, "{{ item }}"]
+      loop: [agent-getty@claude-manager.service, agent-manager-upkeep.timer, agent-manager-upkeep.service]
       register: _am_still_on
       changed_when: false
       # only a known stopped state lets the move go on (the others, refreshing and maintenance too, count as running); an empty
@@ -105,10 +106,11 @@
 
     - name: Refuse to move legacy state when the user manager cannot be asked
       ansible.builtin.assert:
-        that: not (_am_legacy_present | bool and _am_still_on.stdout | trim == '')
+        that: not (_am_legacy_present | bool and '' in (_am_still_on.results | map(attribute='stdout') | map('trim') | list))
         fail_msg: >-
-          systemctl --user could not report whether the legacy agent-manager session is stopped (rc={{ _am_still_on.rc }}: no user bus in
-          this shell?). Nothing has been moved: run the apply from a login session of this user (a shell with a working user bus).
+          systemctl --user could not report whether the legacy agent-manager session and its upkeep are stopped (rc={{
+          _am_still_on.results | map(attribute='rc') | join(',') }}: no user bus in this shell?). Nothing has been moved: run the apply
+          from a login session of this user (a shell with a working user bus).
       when: _am_still_on is not skipped  # a check-mode run asks nothing
 
     - name: Remove the legacy agent-manager unit files
@@ -138,7 +140,7 @@
         - "com.{{ dotfiles_github_user }}.claude-manager-upkeep"
       register: _am_loaded
       changed_when: false
-      failed_when: false  # rc 0: loaded; anything else: not loaded
+      failed_when: _am_loaded.rc not in [0, 113]  # 0: loaded; 113: launchd does not know the job; any other answer says nothing
 
     - name: Unload the legacy agent-manager LaunchAgents
       ansible.builtin.command:
@@ -156,8 +158,8 @@
       loop: *am_jobs
       register: _am_boot_check
       changed_when: false
-      # loaded now (after bootout, or first seen only now): stop before the plist and the folder go
-      failed_when: _am_boot_check.rc == 0
+      # loaded now (after bootout, or first seen only now), or not answered: stop before the plist and the folder go
+      failed_when: _am_boot_check.rc != 113
 
     - name: Remove the legacy agent-manager plists
       ansible.builtin.file:

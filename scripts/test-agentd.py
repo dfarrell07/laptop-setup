@@ -4109,7 +4109,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             stubs = self.stub_service_managers(name, 'exit 1', 'exit 1')  # no bus: no answer, nothing on stdout
             result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('could not report whether the legacy agent-manager session is stopped', result.stdout)
+            self.assertIn('could not report whether the legacy agent-manager session and its upkeep are stopped', result.stdout)
             self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
             self.assertFalse((home / '.local/share/agent-manager').is_symlink())
             self.assertFalse((home / '.local/share/agentd').exists())
@@ -4149,6 +4149,19 @@ class RoleAndSmokeTests(unittest.TestCase):
             result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
 
+    def test_linux_moves_nothing_while_the_old_upkeep_still_runs(self):
+        """The upkeep timer and service work in the old folders too: a session stopped is not enough."""
+        for running in ('agent-manager-upkeep.timer', 'agent-manager-upkeep.service'):
+            with self.subTest(running), tempfile.TemporaryDirectory() as name:
+                home = Path(name) / 'home'
+                self.old_machine(home)
+                stubs = self.stub_service_managers(
+                    name, f'[ "$2" = is-active ] && {{ [ "$3" = {running} ] && echo active || echo inactive; }}; exit 0', 'exit 1')
+                result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+                self.assertNotEqual(result.returncode, 0, result.stdout[-2000:])
+                self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+                self.assertFalse((home / '.local/share/agentd').exists())
+
     def test_linux_leaves_everything_in_place_while_the_old_session_still_runs(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
@@ -4176,6 +4189,30 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertTrue(plist.exists())
             self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
 
+    def test_macos_moves_nothing_when_launchd_cannot_say_whether_a_job_is_loaded(self):
+        """Only `could not find service` (113) is an absent job: a failed query (no such domain, a busy launchd) says nothing."""
+        for look in ('first', 'after the unload'):
+            with self.subTest(look), tempfile.TemporaryDirectory() as name:
+                home = Path(name) / 'home'
+                self.old_machine(home)
+                agents = home / 'Library/LaunchAgents'
+                agents.mkdir(parents=True)
+                plist = agents / 'com.someone.claude-getty-claude-manager.plist'
+                plist.write_text('x')
+                state = Path(name) / 'loaded'
+                state.write_text('1')
+                if look == 'first':
+                    script = 'case "$1" in print) echo "Bad request." >&2; exit 1;; esac; exit 0'
+                else:  # loaded at first, the unload works, and then the look fails
+                    script = (f'case "$1" in bootout) rm -f "{state}"; exit 0;; print) [ -e "{state}" ] && exit 0; '
+                              'echo "Bad request." >&2; exit 1;; esac; exit 0')
+                stubs = self.stub_service_managers(name, 'exit 0', script)
+                result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout[-3000:])
+                self.assertTrue(plist.exists())
+                self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+                self.assertFalse((home / '.local/share/agentd').exists())
+
     def test_macos_stops_when_a_job_first_shows_as_loaded_after_the_first_look(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
@@ -4186,7 +4223,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             plist.write_text('x')
             # the two first looks find nothing, the check afterwards finds the job loaded: no bootout ran for it
             count = Path(name) / 'prints'
-            script = (f'case "$1" in print) echo x >> "{count}"; [ "$(wc -l < "{count}")" -gt 2 ] && exit 0; exit 1;; esac; exit 0')
+            script = (f'case "$1" in print) echo x >> "{count}"; [ "$(wc -l < "{count}")" -gt 2 ] && exit 0; exit 113;; esac; exit 0')
             stubs = self.stub_service_managers(name, 'exit 0', script)
             result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
             self.assertNotEqual(result.returncode, 0, result.stdout[-3000:])
@@ -4204,7 +4241,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             # loaded until bootout runs, then gone
             state = Path(name) / 'loaded'
             state.write_text('1')
-            script = (f'case "$1" in bootout) rm -f "{state}"; exit 0;; print) [ -e "{state}" ] && exit 0; exit 1;; esac; exit 0')
+            script = (f'case "$1" in bootout) rm -f "{state}"; exit 0;; print) [ -e "{state}" ] && exit 0; exit 113;; esac; exit 0')
             stubs = self.stub_service_managers(name, 'exit 0', script)
             result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
