@@ -1049,9 +1049,12 @@ pids_under() {
 # pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
 # its children not. Status 124: tmux gave no answer in time
 harness_of() {
-	local p k panes rc=0
+	local p k panes rc=0 up=0
 	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null) || rc=$?
-	[ "$rc" != 124 ] || return 124 # no answer says nothing of what runs in it: the caller leaves the session as it is
+	if [ "$rc" != 0 ]; then # a listing that failed names nothing: only a session tmux says is gone has nothing running in it
+		session_up "$1" || up=$?
+		[ "$up" = 1 ] || return 124
+	fi
 	for p in $panes; do
 		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
 		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
@@ -1162,9 +1165,12 @@ lock_for_cleanup() {
 # The cleanup after a failed start, for the attempt this run made: under the lock, and only while the session's folder still holds
 # this run's mark (the session may have been stopped and the name started again while the run waited). $@ are cleanup's arguments
 cleanup_own_attempt() {
-	lock_for_cleanup || return 0
+	if ! lock_for_cleanup; then
+		[ "$(cat "$sdir/attempt" 2>/dev/null)" != "$ATTEMPT" ] || CLEANUP_OPEN=1 # the lock stayed taken: this run's session stands
+		return 0
+	fi
 	if [ "$(cat "$sdir/attempt" 2>/dev/null)" = "$ATTEMPT" ]; then
-		cleanup "$@" || { CLEANUP_LEFT=$SESSION; return 1; } # tmux did not confirm it ended: the session is still there
+		cleanup "$@" || { CLEANUP_LEFT=$SESSION CLEANUP_OPEN=1; return 1; } # tmux did not confirm it ended: the session is still there
 	else
 		log "left $SESSION: it is not the session this run started"
 	fi
@@ -1780,7 +1786,8 @@ EOF4
 	local why
 	why=$(launch_wait "$sdir" "$SESSION") || {
 		# a session that cannot be confirmed ended may be running: 124, as for a tmux that gave no answer, keeps a caller's claim
-		if ! cleanup_own_attempt "$SESSION" >/dev/null 2>&1; then
+		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
+		if [ -n "${CLEANUP_OPEN:-}" ]; then
 			log "failed $SESSION: $why (left in place)"
 			die "$SESSION failed: $why; left in place: $SESSION (agent-start status $SESSION)" 124
 		fi
@@ -1930,17 +1937,23 @@ result_done() { [ "$2" != resume ] && [ "$M_via" != swarm ] && [ -z "$M_keep" ] 
 # relaunch_check, and for a kept session whose new conversation never started, the earlier one put back ($4 the conversation
 # recorded before this launch). Ends the call with the check's status when it fails
 relaunch_or_roll_back() {
-	local erc=0
+	local erc=0 was=$LOCK_WAIT
 	(relaunch_check "$1" "$2" "$3") || erc=$?
 	[ "$erc" != 0 ] || return 0
 	[ "$erc" != 124 ] || exit 124 # tmux gave no answer: whether the new harness is gone is not known, so nothing is rolled back
 	# only if the new harness is gone: a slow launch may still start under the new id
 	asked_limit
 	live_within "$ASKED_SECS" || exit $? # no answer in time (124): the same
-	# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale
-	if [ -n "$4" ] && [ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$4" ] && { ! alive "$2" || [ -e "$1/exited" ]; }; then
-		mv "$1/conversation.prev" "$1/conversation"
+	# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale. Under the
+	# lock, and only while this launch's attempt ($5) is the session's: a later start or restart has a conversation of its own
+	if [ -n "$4" ] && short_lock_wait && lock soft; then
+		if live_within "$ASKED_SECS" && [ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] &&
+			[ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$4" ] && { ! alive "$2" || [ -e "$1/exited" ]; }; then
+			mv "$1/conversation.prev" "$1/conversation"
+		fi
+		unlock
 	fi
+	LOCK_WAIT=$was
 	exit "$erc"
 }
 
@@ -1979,7 +1992,7 @@ revive_tries() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen mark
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
@@ -2086,7 +2099,8 @@ resume_session() {
 	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
 	before=$(cat "$sdir/conversation" 2>/dev/null) # the conversation a failed launch goes back to, if it got as far as saving it
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
-	printf '%s\n' "$$-$SECONDS-$RANDOM" > "$sdir/attempt" || { rm -f "$sdir/$kind"; unlock; die "cannot write $sdir/attempt"; } # a failed first start no longer owns it
+	mark=$$-$SECONDS-$RANDOM
+	printf '%s\n' "$mark" > "$sdir/attempt" || { rm -f "$sdir/$kind"; unlock; die "cannot write $sdir/attempt"; } # a failed first start no longer owns it
 	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
 	# this launch's own pane, read while the lock still keeps another from taking the name
 	pane=$(tmux_asked display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
@@ -2095,7 +2109,7 @@ resume_session() {
 		log "restart $s handoff=$id"
 		pair_setup "$M_pair"
 		# nothing to leave out of the stuck-screen search: the first message is fixed text, not the handoff
-		relaunch_or_roll_back "$sdir" "$s" /dev/null "$before"
+		relaunch_or_roll_back "$sdir" "$s" /dev/null "$before" "$mark"
 		# the new harness's pid, by which the caller knows its replacement
 		case $pane in '' | *[!0-9]*) kids='' ;; *) kids=$(pgrep -P "$pane" 2>/dev/null) ;; esac
 		case $kids in '' | *[!0-9]*) kids=unknown ;; esac
@@ -2103,7 +2117,7 @@ resume_session() {
 	else
 		log "resume $s session=$id"
 		pair_setup "$M_pair"
-		relaunch_or_roll_back "$sdir" "$s" '' "$before"
+		relaunch_or_roll_back "$sdir" "$s" '' "$before" "$mark"
 		echo "resumed: $s (conversation $id)"
 	fi
 	echo "attach: agent-start attach $s"
@@ -2360,7 +2374,7 @@ drop_worktree() {
 		echo "kept worktree $wt: it has $hidden (git -C $top worktree remove $wt when done)"
 		echo "kept-worktree: $wt"
 	# not any ref: a stash is dropped one day, and a bisect's refs go with the worktree
-	elif [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 refs/heads refs/remotes refs/tags 2>/dev/null)" ] &&
+	elif ref=$(git -C "$wt" for-each-ref --contains HEAD --count=1 refs/heads refs/remotes refs/tags 2>/dev/null) && [ -n "$ref" ] &&
 		git -C "$top" worktree remove "$wt" 2>/dev/null; then
 		echo "removed worktree $wt"
 		[ "$nogrant" = nograntleft ] || forget_trust "$pair" "$wt" --remove "$s"

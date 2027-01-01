@@ -2024,6 +2024,18 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertIn('left in place', result.stderr)
         self.assertEqual(self.sessions(), [S])
 
+    def test_a_start_that_did_not_begin_in_time_and_finds_the_lock_taken_says_the_session_stays(self):
+        """The cleanup that cannot get the lock leaves the session too: the same 124, not a failed claim."""
+        hung = self.home / 'hung'
+        lock = self.state() / 'lock.flock'
+        self.data_group.write_text(f'#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || {{ touch {hung}; exec flock -x {lock} sleep 30; }}\n'
+                                   'echo personal\n')
+        result = self.start(*self.run_args(content='personal', extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='3',
+                            AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn('left in place', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
     def test_a_start_does_not_wait_past_its_limit_for_a_tmux_that_stops_answering_after_the_launch(self):
         tmux = (self.bin / 'tmux').read_text()  # the server hangs once the session has noted its launch
         asked = self.home / 'asked'
@@ -3385,6 +3397,11 @@ exec {real} "$@"
                 out = self.start('stop', session, GIT_FAIL=sub).stdout
                 self.assertIn(f'kept-worktree: {wt}\n', out)
                 self.assertTrue(wt.is_dir())
+        with self.subTest(failing='for-each-ref after part of its output'):
+            wt = self.standing(src)
+            out = self.start('stop', session, GIT_FAIL='for-each-ref', GIT_PARTIAL='1').stdout
+            self.assertIn(f'kept-worktree: {wt}\n', out)
+            self.assertTrue(wt.is_dir())
         with self.subTest(failing='ls-files after part of a name'):  # the mark must not join the name the list broke off in
             wt = self.standing(src)
             out = self.start('stop', session, GIT_FAIL='ls-files', GIT_PARTIAL='1').stdout
@@ -3787,6 +3804,20 @@ exec {real} "$@"
         self.assertIn('kept', result.stderr)
         self.assertEqual(self.sessions(), [S])
         self.assertTrue((self.state() / S / 'meta').exists())
+
+    def test_stop_keeps_the_session_when_the_pane_listing_fails_while_it_runs(self):
+        """A listing that fails at once is no proof that nothing runs in the session: the session's own presence decides."""
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP TERM\necho $$ > "$HOME/harness.pid"\nwhile :; do sleep 1; done\n')
+        self.started(extra=['--no-worktree'])
+        pidfile = self.home / 'harness.pid'
+        self.assertTrue(wait_for(lambda: pidfile.exists() and pidfile.read_text().strip()))
+        self.addCleanup(subprocess.run, ['kill', '-KILL', pidfile.read_text().strip()], capture_output=True)
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase "$*" in *list-panes*) exit 1 ;; esac\n', 1))
+        result = self.start('stop', S)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('kept', result.stderr)
+        self.assertEqual(self.sessions(), [S])
 
     def test_stop_ends_what_stays_after_the_hang_up_whichever_pane_is_selected(self):
         # the harness leaves on the hang-up, what it started does not; the owner has split the window meanwhile
@@ -5847,6 +5878,25 @@ class AgentStartResume(AgentStartBase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('exited at once', result.stderr)
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
+
+    def test_a_failed_resume_leaves_the_conversation_of_a_launch_made_after_it(self):
+        """The rollback puts the earlier conversation back only while this launch's own attempt is the session's: a restart that
+        succeeded between the look at the session and the rollback recorded a conversation of its own."""
+        _, sid = self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        newer = '44444444-4444-4444-8444-444444444444'
+        sdir = self.state() / S
+        (self.bin / 'claude').write_text('#!/bin/bash\nexit 3\n')
+        tmux = (self.bin / 'tmux').read_text()
+        done = self.home / 'replaced'
+        replace = (f'[ "$(cat {sdir}/exited 2>/dev/null)" != 3 ] || [ -e {done} ] || case "$*" in *list-sessions*) touch {done}; '
+                   f'echo newer-attempt > {sdir}/attempt; echo {sid} > {sdir}/conversation.prev; '
+                   f'echo {newer} > {sdir}/conversation ;; esac\n')
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\n' + replace, 1))
+        result = self.start('resume', S, '--session-id', other, AGENT_START_SETTLE='20')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(done.exists(), 'the replacement never happened')
+        self.assertEqual((sdir / 'conversation').read_text().strip(), newer)
 
     def test_a_restart_waiting_for_the_lock_refuses_a_session_that_wrote_its_result_meanwhile(self):
         """A session that wrote its result is done, and reap stops its successor: the look at the result before the lock must be
