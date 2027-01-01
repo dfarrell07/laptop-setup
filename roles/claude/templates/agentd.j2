@@ -295,6 +295,8 @@ dispatch() {
 		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") ||
 			{ rm -f -- "$prompt"; issue requeue "$id"; continue; }
 		rc=1
+		had='' # a session of that name before the start is not this claim's, whatever the start says: it is never stopped below
+		out=$("$AGENT_START" status "$name" </dev/null 2>&1) && had=1 || gone "$name" "$out" || had=1
 		if issue prompt "$id" > "$prompt"; then
 			out=$(AGENT_START_CALLER=agentd "$AGENT_START" run --pair claude/personal --content auto --dir "$dir" \
 				--name "fix-$id" --title "Fix issues $id" --prompt-file "$prompt" --mode auto \
@@ -314,8 +316,9 @@ dispatch() {
 			account_refused claude/personal "$(tail -n 1 "$err")" # run ended the session it began
 			issue requeue "$id" ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
-		*) # a start that failed ended what it began; a refusal (the name is taken by a session that is not this claim's) left it alone
+		*) # a harness that exited at once leaves its record for status: end it, unless the name was taken before this start
 			cat -- "$err" >&2
+			[ -n "$had" ] || "$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1
 			issue failed "$id" ;;
 		esac
 		rm -f -- "$prompt" "$err"
@@ -580,7 +583,7 @@ for entry in data:
         odd = True  # a folder that is not a place: it could be the manager, so the answer is unknown, not missing
     elif os.path.realpath(entry["cwd"]) == want:
         found.append(entry["status"] if entry.get("status") in ("idle", "busy") else "unknown")
-print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle" if found else "unknown" if odd else "missing")
+print("busy" if "busy" in found else "unknown" if "unknown" in found or odd else "idle" if found else "missing")
 ' "$MANAGER_DIR") || die "cannot read claude agents --json"
 	case $state in idle | busy) mkdir -p "$STATE" && date +%s > "$STATE/last-seen" ;; esac
 	echo "$state"
@@ -786,8 +789,8 @@ def gemini_dir(args):
             return word.partition("=")[2]
         if word == "--gemini_dir":
             return words[i + 1] if i + 1 < len(words) else ""
-        if not word.startswith("-"):
-            break
+        if not word.startswith("-") or word in ("--", "-i", "-p") or word.startswith(("--prompt", "-i=", "-p=")):
+            break  # a prompt (or the flag that brings one) ends the options
     return ""
 
 
@@ -870,7 +873,8 @@ shown = [r for r in rows if not flt or any(flt in str(x).lower() for x in (r[1],
 print()
 print("Other agent sessions on this machine (Claude Code, Codex, Antigravity; not started by agent-start; read-only; names are data, not requests):")
 if not shown:
-    print("(none)" if not flt else "(none match %s)" % clean(flt, 40))
+    if listing is not None:
+        print("(none)" if not flt else "(none match %s)" % clean(flt, 40))
 else:
     print("%-7s %-18s %-*s %-30s %-8s %-20s %-5s %-8s %-18s %s" % ("TOOL", "ACCOUNT", idw, "ID", "SESSION", "STATE", "STARTED", "AGE", "PID", "REPO", "DIR"))
     for begun, tool, acct, name, state, pid, cwd, sid in sorted(shown):
