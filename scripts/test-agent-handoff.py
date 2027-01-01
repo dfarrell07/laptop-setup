@@ -470,6 +470,31 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(self.stop_standing(session, background_tasks=None), {})
         self.assertEqual(self.stop_standing(session, session_crons=None), {})
 
+    def test_done_with_a_standing_swarm_role_and_no_wakeup(self):
+        session, path = self.standing_session()
+        self.env.update(AGENT_START_STANDING='1', AGENT_START_SESSION='claude-personal-proj-reviews',
+                        AGENT_NAME='Reviews', AGENT_START_DIR=str(self.repo))
+        self.assertEqual(self.run_it('done').returncode, 0)
+        self.assertEqual(self.stop_standing(session, session_crons=[{'id': 'c1'}]), {})
+        self.assertEqual(self.stop_standing(session, background_tasks=[{'status': 'running'}]), {})
+        self.env['DELEGATE_DEPTH'] = '1'
+        self.assertEqual(self.stop_standing(session), {})
+        del self.env['DELEGATE_DEPTH']
+        held = self.stop_standing(session)
+        self.assertEqual(held.get('decision'), 'block')
+        self.assertIn('Standing:', held['reason'])
+        self.assertEqual(self.stop_standing(session, stop_hook_active=True), {})
+        self.assertTrue(path.with_suffix('.done').exists())
+        path.with_suffix('.held').unlink()
+        path.write_text('Goal: finished\n')
+        self.assertEqual(self.run_it('done').returncode, 0)
+        self.assertEqual(self.stop_standing(session), {})
+
+    def test_completed_job_will_not_wake_standing_work_after_a_handoff(self):
+        session, _ = self.standing_session()
+        held = self.stop_standing(session, background_tasks=[{'id': 'b1', 'status': 'completed'}])
+        self.assertEqual(held.get('decision'), 'block')
+
     def test_stop_holds_only_unfinished_standing_work_of_a_named_session(self):
         session, path = self.standing_session('Goal: x\nNext: nothing is standing: here\n')
         self.assertEqual(self.stop_standing(session), {})

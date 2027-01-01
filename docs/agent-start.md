@@ -199,7 +199,10 @@ rule, and says nothing about one it keeps: a worktree kept for a reason that lat
 branch, the files are gone) is removed by a later sweep. The sweep also takes the earlier worktrees of a standing agent,
 moved aside when it started again, while the agent runs. `reap` takes the run lock for each session and each swept
 worktree (not at all under `--dry-run`) and looks at the sessions again once it has it, so it never stops a session that is
-still starting. `reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
+still starting. Before reaping or parking a session it checks for a pending recovery in `~/.local/state/agentd/restarts.json`
+and checks again under the lock. This keeps the session available for a fallback `resume` until `agentd-restart` clears
+the entry or its six hours run out. An explicit `stop` still ends it.
+`reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
 a finished session waiting for the owner's confirmation stays. Idle means no output on its screen for that long.
 Neither a result file nor an `exited` file ends a live session. With the machine manager on, a daily timer runs `reap --ended-only` ([agentd](agentd.md));
@@ -448,7 +451,8 @@ via. It changes four things only:
   changes nothing, when it cannot move it (locked, submodules), when something else or a symlink is at the path, or when
   git still lists a worktree there that is gone (`git worktree prune` once you know it was not only moved by hand).
   It also refuses when that record cannot be dropped; an earlier worktree is then already at its new path.
-- Everything else, including the umask and the environment, is as for any session.
+- A swarm session with a title gets `AGENT_START_STANDING=1` on every launch, including a resume.
+  The [Stop hook](agent-swarm.md#standing-agents-and-ensure) uses it to distinguish a standing role from a one-shot task.
 
 ## No session count, no load check
 

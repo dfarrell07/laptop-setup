@@ -338,6 +338,16 @@ for each standing agent on this machine, looks for a session of the agent's name
   since the last boot, the cap of 12 all of the last day, and older ones in the file count toward neither. A start dated after
   now (the clock was stepped back) counts as made at the run that sees it, and the file is rewritten so: none is forgotten.
 
+An idle session still counts as running. A quiet screen alone cannot tell `ensure` whether a timer will wake it.
+For a named Claude session with a `Standing:` line, the Stop hook asks it to continue or arrange a wake-up when it
+reports no cron and no background work left. A completed job cannot wake it. For a standing swarm session this
+check also runs after `agent-handoff done` if the line remains. The finished task stays closed. Remove the line when
+no authorized work remains.
+
+The hook asks at most once in ten minutes and only when a turn ends. A restart-ready handoff defers the check
+to let `agentd-restart` take over. If the restart never happens, the grace period expiring cannot itself wake the
+session. Neither `ensure` nor `reap` replaces a live session for idleness alone.
+
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
 uncommitted work the handoff speaks of is in the earlier one, moved aside (`git worktree list`). When agent-start keeps the dead
