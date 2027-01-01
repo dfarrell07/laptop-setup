@@ -74,7 +74,8 @@ def run_check(name, status='COMPLETED', conclusion='SUCCESS', run='100', app=153
 
 
 def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None, base='main'):
-    return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'baseRefName': base, 'statusCheckRollup': list(rollup),
+    return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'headRefName': 'topic', 'isCrossRepository': False,
+            'baseRefName': base, 'statusCheckRollup': list(rollup),
             'mergeCommit': {'oid': sha} if sha else None}
 
 
@@ -82,9 +83,9 @@ def queued(name):
     return run_check(name, status='QUEUED', conclusion='')
 
 
-def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1, event='pull_request', conclusion='success'):
+def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1, event='pull_request', conclusion='success', base='main'):
     return {'id': run, 'head_sha': sha, 'status': status, 'conclusion': conclusion, 'workflow_id': workflow, 'event': event, 'repository': {'id': 1},
-            'pull_requests': [{'number': pr_number, 'base': {'repo': {'id': base_repo}}}]}
+            'pull_requests': [{'number': pr_number, 'base': {'ref': base, 'repo': {'id': base_repo}}}]}
 
 
 class PrLandTests(unittest.TestCase):
@@ -107,7 +108,8 @@ class PrLandTests(unittest.TestCase):
         if 'runs' not in state:
             ids = {int(item['detailsUrl'].split('/')[-3]) for view in views for item in view['statusCheckRollup']
                    if '/actions/runs/' in item.get('detailsUrl', '')}
-            state['runs'] = [workflow_run(run, views[0]['headRefOid'], status='completed', workflow=run) for run in ids]
+            state['runs'] = [workflow_run(run, views[0]['headRefOid'], status='completed', workflow=run, base=views[0]['baseRefName'])
+                             for run in ids]
         self.state.write_text(json.dumps(dict(views=views, calls=[], **state)))
         done = subprocess.run([sys.executable, '-I', '-B', str(LAND), '7', '--poll', '0', '--repo', 'o/r', *extra],
                               env=self.env, capture_output=True, text=True, timeout=60)
@@ -342,18 +344,60 @@ class PrLandTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
             self.assertFalse(self.merged(calls))
 
-    def test_replacement_requires_an_unambiguous_match_on_this_pr(self):
-        rollup = [run_check('Lint', conclusion='FAILURE', run='100'), run_check('Lint', run='200')]
+    def test_newer_pr_run_waits_even_with_no_link_or_multiple_links(self):
+        old = workflow_run(100, 'h1', status='completed')
+        new = workflow_run(200, 'h1', status='in_progress', conclusion=None)
+        for prs in ([], workflow_run(200, 'h1', pr_number=8)['pull_requests'] + new['pull_requests']):
+            with self.subTest(prs=prs):
+                done, calls = self.land([pr(rollup=[run_check('Lint')])], '--timeout', '0', required=['Lint'],
+                                        runs=[old, dict(new, pull_requests=prs)], merge_rc=1)
+                self.assertFalse(self.merged(calls))
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+                self.assertIn('Lint', done.stdout)
+
+    def test_completed_replacement_needs_a_link_for_success(self):
         old = workflow_run(100, 'h1', status='completed')
         new = workflow_run(200, 'h1', status='completed')
-        for prs in ([], workflow_run(200, 'h1', pr_number=8)['pull_requests'],
-                    workflow_run(200, 'h1', base_repo=2)['pull_requests'], [{'number': 7}],
-                    new['pull_requests'] + workflow_run(200, 'h1', pr_number=8)['pull_requests']):
-            for runs in ([old, dict(new, pull_requests=prs)], [dict(old, pull_requests=prs), new]):
-                with self.subTest(runs=runs):
-                    done, _ = self.land([pr(rollup=rollup)], '--no-merge', runs=runs)
-                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                    self.assertIn('failed: Lint', done.stdout)
+        links = new['pull_requests'] + workflow_run(200, 'h1', pr_number=8)['pull_requests']
+        for prs, job, rc in [([], 'Other', 1), ([], 'Lint', 3), (links, 'Lint', 0)]:
+            with self.subTest(prs=prs, job=job):
+                jobs = [run_check('Lint'), run_check(job, run='200')]
+                done, _ = self.land([pr(rollup=jobs)], '--no-merge', '--timeout', '0', required=['Lint'],
+                                    runs=[old, dict(new, pull_requests=prs)])
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+
+    def test_success_on_another_base_cannot_replace_skipped_lint(self):
+        runs = [workflow_run(100, 'h1', status='completed'), workflow_run(200, 'h1', status='completed', base='release')]
+        jobs = [run_check('Lint', conclusion='SKIPPED'), run_check('Lint', run='200')]
+        done, calls = self.land([pr(rollup=jobs)], '--timeout', '0', required=['Lint'], runs=runs, merge_rc=1)
+        self.assertFalse(self.merged(calls))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('failed: Lint', done.stdout)
+
+    def test_required_push_on_pr_branch(self):
+        push = dict(workflow_run(100, 'h1', status='completed', event='push'), pull_requests=[],
+                    head_branch='topic', head_repository={'id': 1})
+        green = pr(rollup=[run_check('Lint')])
+        done, calls = self.land([green, pr(state='MERGED', sha='abc')], '--timeout', '0', required=['Lint'], runs=[push])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
+        for view, run in ((green, dict(push, head_branch='other')), (green, dict(push, head_repository={'id': 2})),
+                          (dict(green, isCrossRepository=True), push)):
+            with self.subTest(view=view, run=run):
+                done, calls = self.land([view], '--timeout', '0', required=['Lint'], runs=[run], merge_rc=1)
+                self.assertFalse(self.merged(calls))
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
+    def test_unrelated_runs_neither_replace_nor_block(self):
+        old = workflow_run(100, 'h1', status='completed')
+        new = workflow_run(200, 'h1', status='completed')
+        for other in (workflow_run(200, 'h1', pr_number=8), workflow_run(200, 'h1', base_repo=2),
+                      dict(new, pull_requests=[{'number': 7}]), dict(new, event='schedule'),
+                      dict(new, event='push', head_branch='other', head_repository={'id': 1})):
+            with self.subTest(other=other):
+                jobs = [run_check('Lint'), run_check('Lint', conclusion='FAILURE', run='200')]
+                done, _ = self.land([pr(rollup=jobs)], '--no-merge', '--timeout', '0', required=['Lint'], runs=[old, other])
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_unexplained_aggregate_failure_stops_the_merge(self):
         rollup = [run_check('script-tests', conclusion='SKIPPED'), run_check('All Checks Pass', conclusion='FAILURE')]
