@@ -992,12 +992,18 @@ while not got and time.monotonic() < deadline:
         sys.exit(p.wait(timeout=0.2))
     except subprocess.TimeoutExpired:
         pass
+def alive():  # the leader is reaped first: a zombie leader keeps its group listed
+    p.poll()
+    try:
+        os.killpg(p.pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 send(signal.SIGTERM)
-try:
-    p.wait(timeout=10)
-except subprocess.TimeoutExpired:
-    pass
-send(signal.SIGKILL)  # the leader may have ended and left others
+grace = time.monotonic() + 10  # the whole group has these seconds, not the leader alone: it may end first and leave others saving
+while alive() and time.monotonic() < grace:
+    time.sleep(0.1)
+send(signal.SIGKILL)
 p.wait()
 if got:
     sys.exit(128 + got[0])
