@@ -90,18 +90,24 @@ def turns_since(transcript, at):
         size = handle.seek(0, os.SEEK_END)
         handle.seek(max(0, size - TAIL))
         lines = handle.read().splitlines()
-    for line in reversed(lines):
+    found = False
+    for line in lines:  # every turn is looked at: the times need not rise down the file
         try:
-            entry = json.loads(line)
-            if entry.get("type") not in ("user", "assistant"):
-                continue
-            when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
-        except (ValueError, KeyError, TypeError, AttributeError):
+            entry = json.loads(line)  # (the first line of the tail may be cut, and the last half written: neither is a record)
+        except ValueError:
             continue
         except RecursionError:  # nested past what the decoder reads: whether it is a turn is unknown
             raise Refused("a transcript record cannot be read")
-        return when > at  # the hook runs after the last turn it saw, and AT is its time to the fraction
-    return True  # no turn found at all: not the transcript the marker was written from
+        if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
+            continue
+        try:
+            when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            raise Refused("a turn in the transcript has no readable time")  # it may be the newest: not taken for an old one
+        found = True
+        if when > at:  # the hook runs after the last turn it saw, and AT is its time to the fraction
+            return True
+    return not found  # no turn found at all: not the transcript the marker was written from
 
 
 def own_files(marker, record):
@@ -191,6 +197,8 @@ def check(marker, records, now):
         raise Gone("its handoff or transcript is unreadable: %s" % recover.clean(why, 120))
     if digest != marker["rev"]:
         raise Gone("the handoff changed since the marker")
+    if handoffs.finished(Path(marker["handoff"])):  # the hook asked before the task was marked done: nothing is left to continue
+        raise Gone("the task was marked done since the marker")
     if moved:
         raise Gone("the session worked again since the marker")
     if record["status"] != "idle":
