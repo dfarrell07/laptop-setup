@@ -274,11 +274,13 @@ def hour_marks(hours, start, end, faces):
         except (TypeError, IndexError, KeyError, ValueError):
             pass
         try:
-            mph, source = number(hours['wind_speed_10m'][i]), number(hours['wind_direction_10m'][i])
-            mark |= {'mph': f'{mph:.0f}', 'from': source}
-            if faces is not None:
-                onto = math.cos(math.radians(source - faces))
-                mark['shore'] = 'on' if onto > 0.5 else 'off' if onto < -0.5 else 'side'
+            mph = number(hours['wind_speed_10m'][i])
+            mark['mph'] = f'{mph:.0f}'
+            if mph > 0:
+                mark['from'] = source = number(hours['wind_direction_10m'][i])
+                if faces is not None:
+                    onto = math.cos(math.radians(source - faces))
+                    mark['shore'] = 'on' if onto > 0.5 else 'off' if onto < -0.5 else 'side'
         except (TypeError, IndexError, KeyError, ValueError):
             pass  # no wind known: the rest still shows
         found.append(mark)
@@ -291,7 +293,7 @@ def unite(beach, ahead, hours, place):
     tide = next((r['chart'] for r in beach['rows'] if (r.get('chart') or {}).get('kind') == 'sea'), None)
     if not tide:
         return
-    marks = hour_marks(hours, tide['start'], tide['end'], (beach.get('scene') or {}).get('faces'))
+    marks = hour_marks(hours, tide['start'], tide['end'], (beach.get('scene') or {}).get('shore_faces'))
     if not marks:
         return
     sun = load('sky').crossings(tide['start'], tide['end'], place['lat'], place['lon'])
@@ -332,22 +334,34 @@ def weather_card(data, age, now=None):
 def air_now(data):
     """The sky and the wind of the picture, from Open-Meteo's current conditions."""
     current, scene = data['current'], {}
+
+    def temperature(key):
+        try:
+            return number(current[key])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    temp, feels = temperature('temperature_2m'), temperature('apparent_temperature')
     try:
         code = current['weather_code']
         kind = ('storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86) else 'fog' if code in (45, 48)
                 else 'rain' if code >= 51 else '')
-        scene['air'] = {'text': f"{number(current['temperature_2m']):.0f}°C",
-                        'detail': f"{WEATHER.get(code, '')}, feels {number(current['apparent_temperature']):.0f}°".lstrip(', '),
+        detail = [WEATHER.get(code), f'feels {feels:.0f}°' if feels is not None else None]
+        scene['air'] = {'text': f'{temp:.0f}°C' if temp is not None else '—',
+                        'detail': ', '.join(filter(None, detail)),
                         'cloud': min(max(number(current['cloud_cover']) / 100, 0), 1), 'kind': kind,
                         'heavy': code in (65, 75, 82, 95, 96, 97, 99)}
     except (KeyError, TypeError, ValueError):
         pass
     try:
-        speed, source = number(current['wind_speed_10m']), number(current['wind_direction_10m'])
-        scene['wind'] = {'speed': speed, 'from': source,
-                         'text': f"{speed:.0f} mph {COMPASS[int((source + 22.5) % 360 // 45)]}", 'gusts': ''}
-        # biting insects stay down in the cold and in a stiff wind
-        scene['wind']['buggy'] = speed < 15 and current.get('temperature_2m') is not None and number(current['temperature_2m']) >= 10
+        speed = number(current['wind_speed_10m'])
+        scene['wind'] = {'speed': speed, 'text': f'{speed:.0f} mph', 'gusts': ''}
+        if speed > 0:
+            source = number(current['wind_direction_10m'])
+            scene['wind']['from'] = source
+            scene['wind']['text'] += ' ' + COMPASS[int((source + 22.5) % 360 // 45)]
+            # biting insects stay down in the cold and in a stiff wind
+            scene['wind']['buggy'] = speed < 15 and temp is not None and temp >= 10
         gust = number(current['wind_gusts_10m'])
         if gust > speed:
             scene['wind']['gusts'] = f'gusts {gust:.0f}'
@@ -406,7 +420,7 @@ def sea_now(data, depth=3):
         scene['waves'] = {'height': height, 'period': 0, 'text': f'{height:.1f} ft'}
         period = finite(current['wave_period'])
         scene['waves']['period'] = period
-        if period > 0 and depth > 0:  # the length holds at `depth`: they are much longer out where it is deep
+        if height > 0 and period > 0 and depth > 0:  # the length holds at `depth`, longer in deep water
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
                                'depth': f'{depth / 0.3048:.0f} ft',
                                # as long as they get, where the water is deep; and they break in about H / 0.78 of water
@@ -459,6 +473,14 @@ def station_name(cache, station, get=fetch):
     return str(data['stations'][0]['name'])[:40] if data and data['stations'] else None
 
 
+def tide_pair(turns, now):
+    """The turns bracketing now. Allow six hours beyond a diurnal half tide for unequal halves."""
+    for last, coming in zip(turns, turns[1:]):
+        if last[0] <= now < coming[0] and last[2] != coming[2] and coming[0] - last[0] <= 18 * 3600:
+            return last, coming
+    return None
+
+
 def level(turns, curve, now):
     """How high the sea is: on NOAA's curve, or without one on the half cosine between two turns, their usual shape."""
     for run in runs(curve, 1800):
@@ -467,10 +489,9 @@ def level(turns, curve, now):
                 return feet + (then - feet) * (now - at) / (later - at)
     if curve and curve[0][0] <= now <= curve[-1][0]:
         return dict(curve).get(now)  # a hole in the curve: nothing made up to fill it
-    for (at, feet, kind), (later, then, other) in zip(turns, turns[1:]):
-        # Even a diurnal tide has about 12 hours per rise or fall. Allow six more for unequal halves.
-        if at <= now < later and kind != other and later - at <= 18 * 3600:
-            return feet + (then - feet) * (1 - math.cos(math.pi * (now - at) / (later - at))) / 2
+    if pair := tide_pair(turns, now):
+        (at, feet, _), (later, then, _) = pair
+        return feet + (then - feet) * (1 - math.cos(math.pi * (now - at) / (later - at))) / 2
     return None
 
 
@@ -487,17 +508,21 @@ def countdown(seconds):
 def tide_now(turns, curve, now):
     """The waterline of the picture, and where it is heading: up or down is what the next turn is, not a slope."""
     feet = level(turns, curve, now)
-    coming = next((t for t in turns if t[0] > now), None)
-    last = next((t for t in reversed(turns) if t[0] <= now), None)
-    if feet is None or not coming or not last:
+    if feet is None:
         return {}
+    pair = tide_pair(turns, now)
     heights = [t[1] for t in turns]
+    if not pair:
+        # Swift requires a direction in "tide". Keep the curve's waterline separate.
+        heights.extend(p[1] for p in curve)
+        return {'waterline': {'height': number(feet, 2), 'low': min(heights), 'high': max(heights)}}
+    last, coming = pair
     low, high = sorted((last[1], coming[1]))  # this tide's ends
     at = min(max(feet, low), high)
     return {'tide': {'height': number(feet, 2), 'low': min(heights), 'high': max(heights), 'last': last[1],
                      'rising': coming[2] == 'H', 'from': number(low, 2), 'to': number(high, 2),
                      'top': f'{number(high, 1):.1f} ft', 'bottom': f'{number(low, 1):.1f} ft',
-                     'level': f'{number(at, 1):.1f} ft',
+                     'level': f'{number(feet, 1):.1f} ft',
                      'togo': f"{number(high - at if coming[2] == 'H' else at - low, 1):.1f} of {number(high - low, 1):.1f} ft to go",
                      'until': f"{'high' if coming[2] == 'H' else 'low'} water in {countdown(coming[0] - now)}"}}
 
@@ -670,6 +695,7 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
     scene, events, missing, old = {}, [], [], []
     turns, curve = [], []
     facing = None if faces in (None, '') else tried('beach faces', number, faces, 1)
+    scene['shore_faces'] = facing  # the view can face the noon sun even when the shore is unknown
 
     def take(name, answer, use, limit=3600):
         """use(data) of an answer that is no older than limit; an older one says nothing about now."""
@@ -726,7 +752,7 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
     if wind := scene.get('wind'):
         buggy = wind.pop('buggy', False)
         wind['text'] = ', '.join(filter(None, [wind['text'], wind.pop('gusts')]))
-        if facing is not None:
+        if facing is not None and 'from' in wind:
             toward = (wind['from'] - facing) % 360 - 180  # where it blows, as a bearing: 0 straight out to sea
             out = math.cos(math.radians(toward))  # out to sea: it comes from behind the beach
             wind['toward'] = toward
@@ -738,7 +764,9 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         if late > 3600 or late < 0:
             old.append('tides')
         scene.update(tried('tides', tide_now, turns, curve, now) or {})
-        if 'tide' not in scene:
+        if 'waterline' in scene:
+            events.append(row(f"Tide {scene['waterline']['height']:.1f} ft · turns unavailable", 'warn'))
+        elif 'tide' not in scene:
             missing.append('tides')
         elif name := tried('tide station', station_name, cache, station, get):
             scene['tide']['station'] = name
@@ -754,7 +782,7 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         rows.append(row(f"out of date: {', '.join(old)}", 'warn'))
     if missing:
         rows.append(row(f"no answer: {', '.join(missing)}", 'warn'))
-    if station and 'tide' not in scene:
+    if station and 'tide' not in scene and 'waterline' not in scene:
         rows.append(row('the waterline is not known, only drawn', 'dim'))
     if facing is None and faces not in (None, ''):
         rows.append(row('the way the beach faces cannot be read', 'warn'))

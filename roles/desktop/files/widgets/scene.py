@@ -76,7 +76,8 @@ def read_scene(data):
             for key in ('past', 'ahead'):
                 body[key] = list(tracks(raw.get(key)))
             scene[name] = body
-    tide = reading(data.get('tide'), 'level until togo station top bottom', 'height low high from to', 'rising')
+    tide = reading(data.get('tide') or data.get('waterline'), 'level until togo station top bottom',
+                   'height low high from to', 'rising')
     if not {'low', 'high'} <= tide.keys() or tide['high'] < tide['low']:
         for key in ('low', 'high', 'height'):
             tide.pop(key, None)  # keep text readings without a usable scale
@@ -273,11 +274,12 @@ def forecast(data, x, y, width, along):
         if 'icon' in hour:
             out.append(sky_icon(hour['icon'], px - 18, y))
         out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
-        if 'mph' in hour and 'from' in hour and px >= x + 34:
+        if 'mph' in hour and px >= x + 34:
             color = {'on': water, 'off': sand}.get(hour.get('shore'), DIM)
-            turn = (hour['from'] + 180) % 360
-            out.append(f'<g class="wind" transform="translate({px-11:.1f} {y+22.5:.1f}) rotate({turn:g})">' +
-                       path('M0-5L3 4L0 2L-3 4Z', color) + '</g>')
+            if 'from' in hour:
+                turn = (hour['from'] + 180) % 360
+                out.append(f'<g class="wind" transform="translate({px-11:.1f} {y+22.5:.1f}) rotate({turn:g})">' +
+                           path('M0-5L3 4L0 2L-3 4Z', color) + '</g>')
             out.append(label(px - 3, y + 26, hour['mph'], 36, 10, color))
     return out
 
@@ -396,7 +398,9 @@ def draw_row(row, x, width, now, leads):
     for inner in draw_rows(row.get('body', ()), x + 10, width - 10, now):
         out.append(inner.at(y))
         y += inner.height
-    return Row(''.join(out), y, alert=row.get('color') in ('warn', 'bad'),
+    # The missing waterline notice is dim. Dim section headings have a detail beside them.
+    alert = row.get('color') in ('warn', 'bad') or (row.get('color') == 'dim' and not detail)
+    return Row(''.join(out), y, alert=alert,
                tide=plot is not None and plot.get('kind') == 'sea', spare=bool(row.get('spare')), lead=bool(lead))
 
 
@@ -693,10 +697,10 @@ class Beach:
                          alpha=foam if white else .12+.16*part))
                 x += wide + length*(.3+.8*scatter(i*17+j, 10))
                 j += 1
-        if not self.waves:
+        height = clamp(self.waves.get('height', 0), 0, 9)
+        if not height:
             return
         face = self.gradient('breaker', '#8fdccf', '#10304f', 0.25 + 0.35 * self.light, 0.35)
-        height = clamp(self.waves.get('height', 0), 0, 9)
         for i in range(min(1 + int(height), 4)):
             y = self.water - (9 + i * 10) * k
             thick = min(1.2 + height * 0.45, 4.5) * (1 - i * 0.18) * k
@@ -1642,7 +1646,8 @@ def card(data, x, y, width, bottom, now=None, screen=0):
         head = clamp(screen * 0.35, 424, 600)
         alerts = next((i for i, row in enumerate(rows) if not row.alert), len(rows))
         needed = max([alerts] + [i + 1 for i, row in enumerate(rows) if row.tide])
-        room = bottom - y - PAD
+        top = at if alerts else y
+        room = bottom - top - PAD
         if screen < 800 or width < 400 or head + sum(row.height for row in rows[:needed]) + LINE > room:
             leads = any(row.lead for row in rows)
             rows[alerts:alerts] = draw_rows(list(compact(scene, inner)), x + PAD, inner, now, leads)
@@ -1650,9 +1655,14 @@ def card(data, x, y, width, bottom, now=None, screen=0):
         else:
             if bottom == screen and y == 0:
                 head = max(head, room - sum(row.height for row in rows))
+            at = top
+            for row in rows[:alerts]:
+                out.append(row.at(at))
+                at += row.height
+            rows = rows[alerts:]
             art = Beach(scene, width, head - 10, f'b{int(x)}-{int(y)}-')
-            out.append(f'<g transform="translate({x} {y})">' + art.draw(title) + '</g>')
-            at = y + head
+            out.append(f'<g transform="translate({x} {at})">' + art.draw(title) + '</g>')
+            at += head
     if scene is None:
         if not rows and not title and not data.get('detail'):
             title = 'No data'
