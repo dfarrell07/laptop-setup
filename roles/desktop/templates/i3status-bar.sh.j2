@@ -406,8 +406,8 @@ chip_temp_milli() { # chip name
 }
 
 # The text follows the workspaces open now and the display: swaybar right-aligns it and lets it run over the workspace
-# buttons at the left edge, so each update gets the longest text that fits next to the buttons (a button is its name's
-# length plus 2 characters wide; just the number with strip_workspace_name), in the room bar_room() works out from the active outputs. Little in the way: the clear
+# buttons at the left edge. Each update uses the longest text that fits beside the buttons on every active output.
+# bar_room() counts the visible label plus 2 characters per button. Little in the way: the clear
 # text; more workspaces or a smaller display: the text is shorter a level at a time, and only when the shortest is still too
 # long do the network totals go; no other field is dropped. Each level adds to the ones before:
 #   1 shorter names (CLD 5 CDX 1 AGY 1 for Claude, Codex, Gemini), "off" for "muted"
@@ -544,8 +544,8 @@ bar_room() {
   out=$(jq -r '.[] | "\(.output) \(.name)"' <<<"$bounded_out" 2>/dev/null) || return 0
   while read -r output name; do
     [[ -n $name ]] || continue
-    # the bar has strip_workspace_name: a button shows the number only ("1:mail" is "1")
-    [[ $name =~ ^[0-9]+ ]] && name=${BASH_REMATCH[0]}
+    # strip_workspace_numbers leaves bare numbers alone and shows the suffix of 11:a or 3:demo.
+    [[ $name =~ ^[0-9]+: ]] && name=${name#*:}
     per[$output]=$((${per[$output]:-0} + ${#name} + 2))
   done <<<"$out"
   r=0

@@ -9,13 +9,13 @@ this page).
 
 ## In short
 
-Each project gets its own workspace, numbered and named after the project. Every Claude, Codex or Antigravity window
+Each project gets its own workspace. Every Claude, Codex or Antigravity window
 for that project goes there by itself, and nothing else of yours moves. The first agent sits in the left column, with
 the project's plain terminal behind it as a tab. Each new agent opens a new column to the right while there is room
 (about 700 pixels per column). When the row is full, a new agent stacks on top of the others in the column that holds
 the fewest agents, never in the column with the terminal tab, and under the first agent only when no other column can
 take it. A column holds windows and nothing deeper: no
-split inside a split inside a tab. A terminal you open yourself stays wherever Sway puts it. Pressing `$mod+Shift+t`
+split inside a split inside a tab. A terminal you open yourself stays wherever Sway puts it. Pressing `$mod+Ctrl+t`
 (`agent-layout tidy`) is the one way to tidy up, and it also straightens any older, deeper nesting on project
 workspaces.
 
@@ -27,8 +27,19 @@ window at all until someone attaches.
 
 ## The arrangement
 
-One workspace per project, named `N:<project>`: `$mod+N` still reaches it. The bar shows only the number
-(`strip_workspace_name`); title bars and `agent-layout status` say which project is where.
+Press `$mod` (Super) with a digit or letter to switch workspaces. Add Shift to move the focused window there.
+The keys follow AeroSpace in order, **1 2 3 4 5 6 7 8 9 0 A C G I M N O P T U X Y Z**. The bar strips the numeric
+prefix, showing the project for `3:demo` and just the letter for `11:a`. Title bars and `agent-layout status` identify
+the project on either kind of workspace.
+
+| Action | Sway and i3 |
+| --- | --- |
+| Reload config | `$mod+Shift+r` |
+| Restart i3 | `$mod+Ctrl+r` |
+| Pause or resume agent-layout | `$mod+Ctrl+a` |
+| Tidy | `$mod+Ctrl+t` |
+| Dismiss one notification (Sway) | `$mod+Ctrl+n` |
+| Dismiss all notifications (Sway) | `$mod+Ctrl+Shift+n` |
 
 ```text
  workspace 3:laptop-setup (wide monitor)        workspace 2:evpn (laptop, three agents)
@@ -75,7 +86,7 @@ that process's working directory (a viewer's: its tmux pane's):
    worktrees join their repository), named by its folder;
 3. else a folder directly under `~/src` (`~/src/submariner-io`);
 4. else none: the window is not managed (a session in `~` stays where it is). The exception is the viewer of an
-   agent-start session outside every project, which goes to a project named `agents` (workspace `N:agents`)
+   agent-start session outside every project, which goes to a project named `agents`
    rather than stay on whichever workspace had focus.
 
 Two repositories with the same folder name share a project; a `projects` entry tells them apart. A folder name that is
@@ -92,32 +103,33 @@ machine, so the agent is not in this machine's process table), and agent-getty's
 
 ## Workspace numbers
 
-Workspace 1 is home: generally useful things, never a project (`reserved_workspaces`). Projects take 2 to 10
-(`$mod+0` is 10). To keep them in an order that is pleasant to step through, pin each to a number; a `projects` entry
-with several `paths` puts one effort spread over repositories on one workspace.
+Workspace 1 is home by default (`reserved_workspaces: [1]`). On all three window managers, use numbers 1 through
+23 in the config. Key 0 is workspace 10, A is 11, C is 12 and Z is 23.
 
-The workspace names are the state: a live `N:project` is that project's number. A project without one gets, in order:
+Give a project either a fixed `workspace` or a `side`. In list order, `side: work` fills forward from 2 and
+`side: personal` fills backward from 0, skipping reservations and pins. As on macOS, the row extends into letters
+only as far as needed. With eight work and three personal projects and no other pins, work takes 2 through 9
+and personal takes C, A, 0. Several `paths` can share one project.
 
-1. its pinned number from the config, unless another project's `N:name` workspace holds it (a bare workspace with that
-   number is renamed, and other projects' agents on it move to their own when placed);
-2. the lowest bare-numbered workspace that holds its agents and no other project's, renamed in place
-   (`rename workspace "3" to "3:laptop-setup"`), so adopting a running desktop moves as little as possible, and agents
-   spread over several workspaces gather on the lowest;
-3. the lowest number from 1 to 10 with no window at all, skipping numbers pinned to other projects.
+On Sway and i3 a live project keeps its workspace. On the digit keys the name is `N:project`. Letter workspaces
+keep their key names (`11:a` through `23:z`) and agent-layout marks the windows it places there with the project
+and workspace number. A reload can still find the project. Moving a window by hand leaves its destination unclaimed
+by that mark. A bare workspace named `A` is separate from `11:a`.
 
-A reserved number is skipped by all three, and a pin to one is ignored. `agent-layout tidy` moves a project that is
-on a reserved workspace (from before it was reserved) to its own number.
+A project without a workspace tries these in order.
 
-All free numbers taken: the windows stay where they are and the log says so. Renaming keeps the number, so `workspace number N`
-bindings work.
+1. Its pin or side assignment, unless another project already owns it.
+2. The lowest unclaimed workspace with its agents and no other project's agents, adopted in place.
+3. The lowest empty workspace through 23, skipping other projects' assignments.
 
-A `workspace N output X` rule (`desktop_sway_workspace_outputs`) names the bare number and does not follow the rename,
-so a new `N:project` workspace would open on the focused output. The apply therefore also writes the numbered rules into
-the layout config (`outputs`), and on sway agent-layout gives each `N:project` workspace it creates or renames the same
-rule (`workspace "N:project" output X`) before the first window moves in. The workspace then appears on its output,
-hidden if that output shows another workspace, and the view does not change. Skipped when the monitor is not plugged
-in. i3 takes that rule from its config file only, so there a new `N:project` workspace stays on the focused output
-(`move workspace to output` moves it later).
+A reserved number is skipped throughout, and a pin to one is ignored. `agent-layout tidy` moves a project off
+a newly reserved workspace. When all slots are taken, the windows stay put and the log says so.
+
+Use numeric entries in `desktop_sway_workspace_outputs`, for example `{workspace: 12, output: DP-1}` for C.
+Sway gets a rule for the full letter name (`workspace 12:c output DP-1`). The apply also copies numbered rules
+into `outputs` so agent-layout can assign the full workspace name before the first move, including names like
+`3:demo`. It skips unplugged outputs and leaves existing workspaces on their current monitors. i3 accepts output
+rules only in its config file.
 
 ## When it acts
 
@@ -155,11 +167,11 @@ desktop. Then it listens to window events:
   not count); the check is a poll, so a session just started may briefly get a second window. A viewer whose terminal
   did not start is not recorded as seen and is retried on the next polls: the first failure is logged, and after three
   the daemon gives up on it (`agent-layout show` tries again).
-- Moves, resizes, layout and focus changes are ignored, so manual adjustments stick.
+- Moving a window cancels its pending placement. Resizing, changing layout or switching focus leaves it in place.
 
 Commands:
 
-- `agent-layout tidy [WORKSPACE]` (`$mod+Shift+t`): lift windows nested deeper than a column up to column level,
+- `agent-layout tidy [WORKSPACE]` (`$mod+Ctrl+t`): lift windows nested deeper than a column up to column level,
   place every agent and named browser now, tab every plain terminal of a project workspace behind its first agent,
   and open what is missing (a shell per project workspace, a viewer per agent-start session that is not hidden).
 - `agent-layout show <session>`: open a viewer for one agent-start session, placed like an automatic one. A running,
@@ -170,7 +182,7 @@ Commands:
   neither the daemon nor `tidy` opens a viewer for it until `show`. It warns when more local terminals are attached
   to the session than viewers it closed: detach those yourself (`C-b d`).
 - `agent-layout status`: agents by workspace and project, with busy or idle from `claude agents --json`.
-- `agent-layout pause | resume | toggle` (`$mod+Shift+a` toggles): while paused nothing moves.
+- `agent-layout pause | resume | toggle` (`$mod+Ctrl+a` toggles): while paused nothing moves.
 
 Without a reachable sway or i3 (no compositor, a stale `SWAYSOCK` in a long-lived shell), the commands print one line
 and exit 1.
@@ -275,7 +287,7 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   empty a window goes to the one with the fewest windows. The focused workspace does not change.
 - **Workspaces**: 1 to 9 and 0, then the letters A C G I M N O P T U X Y Z, 23 in all. `alt` with the digit or letter
   goes there (add `shift` to move the focused window there; reload is therefore `alt-shift-r`). A bound letter's Option
-  character is lost to every app. sway and i3 have 1 to 10.
+  character is lost to every app.
 - **Work and personal** (`side: work` or `side: personal` on a project, instead of `workspace`): work projects take 2
   onward in the order listed, personal ones the far end backwards (0, then 9), and with more than nine projects the row
   runs on into the letters.

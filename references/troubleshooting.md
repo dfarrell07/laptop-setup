@@ -251,9 +251,10 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   (`desktop_i3status_separator_width`; 9 leaves it alone). The text also follows the workspaces open now
   and the display (`desktop_i3status_fit`): each update takes the width of the least wide active, powered output
   (`swaymsg -t get_outputs` with `jq`, over `desktop_i3status_cell_px` per character; swaybar shows one text on every output)
-  less its workspace buttons (number length plus 2 each, the bar strips workspace names, `swaymsg -t get_workspaces`), so it lags a workspace or monitor change by
-  up to 2 s; without sway or `jq` it assumes `desktop_i3status_fallback_chars` and ten buttons. The binding-mode box (resize mode) and tray icons are not
-  counted: the text can run over them while they show. The laptop panel alone gets
+  less the workspace buttons from `swaymsg -t get_workspaces` (visible label length plus 2 per button after stripping
+  number prefixes). It can lag a workspace or monitor change by up to 2 s. Without sway or `jq` it assumes
+  `desktop_i3status_fallback_chars` and ten buttons. The text can run over the resize mode box and tray icons
+  because the calculation excludes them. The laptop panel alone gets
   short text, a monitor alone long text, both the shorter of the two. With few workspaces open the clear text shows (`Claude 5 Codex 1 Gemini 1`, `LOAD` with three averages); with more it
   is shorter a level at a time (the network totals go only if the last is still too long; no other field goes): shorter names (`CLD 5 CDX 1 AGY 1`, `VOL off`); no units (`%`, `°C`, the disk's
   `G`, NET's `K`); no labels on RAM, BAT, WIFI and NET, then CPU and LOAD; then none on the temperatures, VOL, MIC, CTR and VM, with the

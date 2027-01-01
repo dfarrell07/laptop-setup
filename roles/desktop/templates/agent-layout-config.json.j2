@@ -2,7 +2,7 @@
 {%- set outputs = {} -%}
 {%- for wo in desktop_sway_workspace_outputs -%}
 {#- a name the pattern would mangle (a space, a dot) is left out: agent-layout would otherwise name another output -#}
-{%- if (wo.workspace | string) in (range(1, 11) | map('string') | list) and wo.output | string | length > 0
+{%- if (wo.workspace | string) in (range(1, 24) | map('string') | list) and wo.output | string | length > 0
     and (wo.output | string) == (wo.output | string | regex_replace('[^a-zA-Z0-9_/-]', '')) -%}
 {%- set _ = outputs.update({wo.workspace | string: wo.output | string}) -%}
 {%- endif -%}
