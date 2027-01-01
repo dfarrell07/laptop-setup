@@ -5,6 +5,7 @@ render(board, width, height, scale) -> str. Sizes are logical pixels; the caller
 nothing here. What does not fit a column is left out, and the column says how much.
 """
 import time
+from dataclasses import dataclass
 from datetime import date, datetime
 from math import atan2, cos, degrees, hypot, isfinite, pi, radians, sin, sqrt
 from xml.sax.saxutils import escape
@@ -13,6 +14,7 @@ PLAIN, DIM, TRACK, CARD, SEA = '#cdd6f4', '#a6adc8', '#45475a', '#181825', '#74c
 COLORS = {'dim': '#9399b2', 'good': '#a6e3a1', 'warn': '#f9e2af', 'bad': '#f38ba8', 'low': '#cba6f7'}
 PAD, GAP, LINE = 14, 14, 20
 FONT = 'DejaVu Sans'
+BAD_DATA = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
 
 
 def fit(text, size, width):
@@ -56,7 +58,7 @@ def chart(data, x, y, width, height, now=None):
     """The runs of a chart over its span, with what is marked on it."""
     start, end, low, high = data['start'], data['end'], data['low'], data['high']
     if end <= start or not isfinite(high - low):
-        return ''
+        raise ValueError('Invalid chart range')
     top, bottom = y + 16, y + height - 30  # under it the lower labels and the hours
 
     def place(at, value):
@@ -64,9 +66,11 @@ def chart(data, x, y, width, height, now=None):
                 bottom - (bottom - top) * min(max((value - low) / ((high - low) or 1), 0), 1))
 
     out = [line([place(*p[:2]) for p in run], SEA, 2) for run in data['runs']]
-    if now is not None and start <= now <= end:
+    if data.get('kind') == 'sea' and now is not None and start <= now <= end:
         px = place(now, low)[0]
-        out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'), label(px + 3, top + 8, 'now', 30, 10)]
+        left = px + 3 + 24 > x + width
+        out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),
+                label(px - 3 if left else px + 3, top + 8, 'now', 24, 10, end=left)]
     for mark in data['marks']:
         px, py = place(mark['at'], mark['value'])
         if mark['text'].endswith('°') and mark.get('detail'):  # a forecast point: its hour goes on the axis
@@ -81,27 +85,38 @@ def chart(data, x, y, width, height, now=None):
     return ''.join(out)
 
 
-def headed(row):
-    """Whether a row has a line of words; a chart or the list of days alone has none."""
-    return any(row.get(key) for key in ('name', 'text', 'detail', 'lead'))
+@dataclass
+class Row:
+    svg: str
+    height: int
+    alert: bool
+    tide: bool
+    spare: bool
+    lead: bool
+
+    def at(self, y):
+        return f'<g transform="translate(0 {y})">{self.svg}</g>'
 
 
-def height_of(row):
-    """How much of a column a row takes."""
-    total = LINE if headed(row) else 0
-    if row.get('chart'):
-        total += 90
-    if row.get('left') is not None:
-        total += 8
-    if row.get('season'):
-        total += 16
-    if row.get('note'):
-        total += 15
-    total += 18 * len(row.get('days') or [])
-    return total + sum(height_of(inner) for inner in row.get('body') or [])
+def draw_rows(rows, x, width, now, leads=False):
+    """Only a row that drew successfully can take space on the card or in a nested list."""
+    if not isinstance(rows, (list, tuple)):
+        return []
+    # Draw the leads first. Reserve their column only if at least one survived.
+    drawn = [None] * len(rows)
+    for lead in (True, False):
+        indent = leads or lead or any(drawn)
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict) or bool(row.get('lead')) != lead:
+                continue
+            try:
+                drawn[i] = draw_row(row, x, width, now, indent)
+            except BAD_DATA:
+                continue
+    return [row for row in drawn if row]
 
 
-def draw_row(row, x, y, width, now=None, leads=False):
+def draw_row(row, x, width, now, leads):
     color = COLORS.get(row.get('color'), PLAIN)
     name = row.get('name') or row.get('text') or ''
     detail = row.get('detail') or ''
@@ -112,10 +127,10 @@ def draw_row(row, x, y, width, now=None, leads=False):
         lead = 'in person' if lead.startswith('in person') else lead.split()[0].rstrip(',')
     start = x + (56 if leads else 0)  # one column for every name of a list that has kinds
     right = min(len(str(detail)) * 11 * 0.6, width * 0.55)
-    base = y + 14
+    base = 14
     out = [label(x, base, lead, 52, 10, DIM), label(start, base, name, x + width - start - right - 8, 13, color),
            label(x + width, base, detail, right, 11, DIM, end=True)]
-    y += LINE if headed(row) else 0
+    y = LINE if name or detail or lead else 0
     if row.get('left') is not None:
         share = min(max(row['left'], 0), 1)
         out += [box(x, y, width, 4, TRACK, 2), box(x, y, width * share, 4, COLORS.get(row.get('color'), SEA), 2)]
@@ -138,13 +153,15 @@ def draw_row(row, x, y, width, now=None, leads=False):
         out += [label(x, y + 13, day['name'], 80, 13),
                 label(x + width, y + 13, f'{day["low"]:.0f}° to {day["high"]:.0f}°', 120, 11, DIM, end=True)]
         y += 18
-    if row.get('chart'):
-        out.append(chart(row['chart'], x, y, width, 90, now))
+    plot = row.get('chart')
+    if plot is not None:
+        out.append(chart(plot, x, y, width, 90, now))
         y += 90
-    for inner in row.get('body') or []:
-        out.append(draw_row(inner, x + 10, y, width - 10, now))
-        y += height_of(inner)
-    return ''.join(out)
+    for inner in draw_rows(row.get('body'), x + 10, width - 10, now):
+        out.append(inner.at(y))
+        y += inner.height
+    return Row(''.join(out), y, alert=row.get('color') in ('warn', 'bad'),
+               tide=plot is not None and plot.get('kind') == 'sea', spare=bool(row.get('spare')), lead=bool(lead))
 
 
 def clamp(value, low=0, high=1):
@@ -1395,56 +1412,46 @@ def compact(scene, width):
 
 def card(data, x, y, width, bottom, now=None, screen=0):
     """(svg, height) of one card from y down, no further than bottom."""
-    try:
-        return draw_card(data, x, y, width, bottom, now, screen)
-    except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
-        if data.get('scene') is not None:
-            # The picture and its compact summary are optional. Keep the alert rows first.
-            return card(dict(data, scene=None), x, y, width, bottom, now, screen)
-        # Both measuring a later card and drawing it must leave the rest of the board usable.
-        fallback = dict(title=data.get('title', ''), rows=[dict(text='Unavailable', color='bad')])
-        return draw_card(fallback, x, y, width, bottom, now, screen)
-
-
-def draw_card(data, x, y, width, bottom, now, screen):
     inner = width - 2 * PAD
     out, at = [], y + PAD
-    rows = list(data.get('rows') or [])
+    rows = draw_rows(data.get('rows'), x + PAD, inner, now)
     scene, title = data.get('scene'), data.get('title', '')
     if scene is not None:
         head = clamp(screen * 0.35, 424, 600)
-        alerts = next((i for i, row in enumerate(rows) if row.get('color') not in ('warn', 'bad')), len(rows))
-        needed = max([alerts] + [i + 1 for i, r in enumerate(rows) if (r.get('chart') or {}).get('kind') == 'sea'])
+        alerts = next((i for i, row in enumerate(rows) if not row.alert), len(rows))
+        needed = max([alerts] + [i + 1 for i, row in enumerate(rows) if row.tide])
         room = bottom - y - PAD
-        if screen < 800 or width < 400 or head + sum(map(height_of, rows[:needed])) + LINE > room:
-            rows = rows[:alerts] + list(compact(scene, inner)) + rows[alerts:]
+        try:
+            if screen < 800 or width < 400 or head + sum(row.height for row in rows[:needed]) + LINE > room:
+                leads = any(row.lead for row in rows)
+                rows[alerts:alerts] = draw_rows(list(compact(scene, inner)), x + PAD, inner, now, leads)
+                scene = None
+            else:
+                if bottom == screen and y == 0:
+                    head = max(head, room - sum(row.height for row in rows))
+                art = Beach(scene, width, head - 10, f'b{int(x)}-{int(y)}-')
+                out.append(f'<g transform="translate({x} {y})">' + art.draw(title) + '</g>')
+                at = y + head
+        except BAD_DATA:  # The picture and compact summary are optional.
             scene = None
-        else:
-            if bottom == screen and y == 0:
-                head = max(head, room - sum(map(height_of, rows)))
-            art = Beach(scene, width, head - 10, f'b{int(x)}-{int(y)}-')
-            out.append(f'<g transform="translate({x} {y})">' + art.draw(title) + '</g>')
-            at = y + head
     if scene is None:
         out.append(label(x + PAD, at + 13, title, inner * 0.7, 14, bold=True))
         at += 24
     out.append(label(x + width - PAD, y + PAD + 13, data.get('detail') or '', inner * 0.3, 11,
-                     COLORS.get(data.get('color'), DIM), end=True))
-    excess = at + sum(map(height_of, rows)) + PAD - bottom
+                     COLORS.get(str(data.get('color')), DIM), end=True))
+    excess = at + sum(row.height for row in rows) + PAD - bottom
     for i in reversed(range(len(rows))):
         if excess <= 0:
             break
-        if rows[i].get('spare'):
-            excess -= height_of(rows.pop(i))
-    leads = any(row.get('lead') for row in rows)
+        if rows[i].spare:
+            excess -= rows.pop(i).height
     for number, row in enumerate(rows):
-        need = height_of(row)
-        if at + need > bottom - PAD - (LINE if number + 1 < len(rows) else 0):
+        if at + row.height > bottom - PAD - (LINE if number + 1 < len(rows) else 0):
             out.append(label(x + PAD, at + 14, f'{len(rows) - number} more', inner, 11, DIM))
             at += LINE
             break
-        out.append(draw_row(row, x + PAD, at, inner, now, leads))
-        at += need
+        out.append(row.at(at))
+        at += row.height
     height = at + PAD - y
     return box(x, y, width, height, CARD, 10) + ''.join(out), height
 
