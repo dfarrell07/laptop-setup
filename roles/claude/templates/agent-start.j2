@@ -314,7 +314,8 @@ refuse_nested() {
 	[ -z "${DELEGATE_DEPTH:-}" ] || die "refused: DELEGATE_DEPTH is set (a delegated run does not start agents)"
 	[ -z "${AGENT_START_DEPTH:-}" ] || die "refused: AGENT_START_DEPTH is set (a session agent-start started does not start or stop others)"
 	local runs
-	runs=$(abspath "$RUNS") || return 0
+	# an absent runs folder cannot hold the working directory; one that exists but cannot be resolved must not switch the check off
+	runs=$(abspath "$RUNS") || { [ ! -d "$RUNS" ] || die "refused: cannot resolve $RUNS to check the working directory"; return 0; }
 	! under "$(pwd -P)" "$runs" || die "refused: the working directory is inside delegate's runs ($RUNS)"
 	[ -z "${1:-}" ] || ! under "$1" "$runs" || die "refused: --dir is inside delegate's runs ($RUNS)"
 }
@@ -2008,7 +2009,8 @@ screen_of() { tmux_asked capture-pane -p -t "=$1:" 2>/dev/null | cut -c 1-300; }
 # Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
 spawn_tmux() {
 	local self wname=()
-	self=$(abspath "$(dirname "$0")")/$(basename "$0")
+	self=$(abspath "$(dirname "$0")") || die "refused: cannot resolve the folder agent-start runs from"
+	self=$self/${0##*/}
 	[ -z "$title" ] || wname=(-n "$title") # the tmux window carries the title, whichever harness runs in it
 	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
 	if [ -z "$LIVE" ] && [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null &&
