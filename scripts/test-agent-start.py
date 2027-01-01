@@ -6202,6 +6202,26 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('moved since it was checked', result.stderr)
         self.assertEqual(len(self.calls()), 1)  # nothing started
 
+    def test_a_refused_resume_or_restart_keeps_the_boot_retry_mark(self):
+        """A manager's request that is refused starts nothing, so it must not cancel the retry a failed boot try left."""
+        _, sid = self.kept()
+        self.reboot()
+        mark = self.state() / S / 'revive-try'
+        mark.write_text('60 1\n')
+        result = self.start('resume', S, '--session-id', sid, '--pid', str(os.getpid()))  # a live process that is not its harness
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('is still running and is not', result.stderr)
+        self.assertTrue(mark.exists(), result.stderr)
+        self.assertEqual(mark.read_text(), '60 1\n')
+        transcript = self.home / 'transcript.jsonl'
+        transcript.write_text('{}\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()), '--pid', '4194000', '--transcript', str(transcript),
+                            '--size', '2')
+        self.assertIn('moved since it was checked', result.stderr)
+        self.assertTrue(mark.exists(), result.stderr)
+        self.assertEqual(mark.read_text(), '60 1\n')
+        self.assertEqual(len(self.calls()), 1)  # nothing started
+
     def test_restart_refuses_a_conversation_that_grows_while_the_session_is_looked_at(self):
         """The size is checked again just before the harness is signalled: the looks at the pane and the terminal come between."""
         self.started()

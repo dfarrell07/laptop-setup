@@ -2106,8 +2106,6 @@ resume_session() {
 		# a session that cannot start (its harness dies at once on every try) must not be tried, and leave a failure note, forever
 		[ "$tries" -lt "$REVIVE_TRIES" ] || { unlock; die "refused: $s failed $tries revive tries in a row, so the login revive leaves it (agent-start revive $s tries it again)" "${REVIVE:+4}"; }
 		printf '%s %s\n' "$RAN_OK" $((tries + 1)) > "$sdir/revive-try"
-	else
-		rm -f "$sdir/revive-try" # a start the owner or a manager asked for: its end is its own
 	fi
 	# a turn begun since the caller looked (input typed while this waited for the lock) would be lost; a session that ended
 	# meanwhile may have written one last
@@ -2152,6 +2150,8 @@ resume_session() {
 	if [ -n "$want" ] && ! alive "$s" && kill -0 "$want" 2>/dev/null; then
 		unlock; die "refused: process $want is still running and is not $s's harness"
 	fi
+	# a start the owner or a manager asked for, now past every refusal: its end is its own, and the retry a failed boot try left is over
+	[ -n "${REVIVE_LOGIN:-}" ] || rm -f "$sdir/revive-try"
 	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error"
 	# the ended harness's failure note and screen would read as the resumed session's, as run moves them aside
 	for k in failed screen; do
