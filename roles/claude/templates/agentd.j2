@@ -1493,10 +1493,13 @@ print(digest if isinstance(digest, str) and len(digest) == 64 and all(ch in "012
 
 # JSON goes in on file descriptors, not arguments: a long document would pass the argument limit
 fleet_status() {
-	local st pl src=0 prc=0
+	local st pl src=0 prc=0 digest
 	st=$("$AGENT_SWARM" status --json 2>/dev/null) || src=$?
 	[ -n "$st" ] || die "agent-swarm status --json printed nothing (exit $src): is agent_swarm_enabled on here? (docs/agent-swarm.md)"
-	pl=$("$AGENT_SWARM" ensure --plan --json 2>/dev/null) || prc=$?
+	# the plan is of the spec status showed: a spec applied in between is refused, not joined to it
+	digest=$(printf '%s' "$st" | fleet_json) || digest=
+	if [ -n "$digest" ]; then pl=$("$AGENT_SWARM" ensure --plan --json --expect-applied "$digest" 2>/dev/null) || prc=$?
+	else pl=$("$AGENT_SWARM" ensure --plan --json 2>/dev/null) || prc=$?; fi
 	"$(pybin)" -I -c '
 import json, os, re, sys
 
@@ -1530,6 +1533,8 @@ print("applied: %s (serial %s, signature %s, verified %s)" % (clean(st.get("appl
       clean(st.get("signature", "-")), "yes" if st.get("verified") is True else "no"))
 print("spec folder: %s (signature %s)" % (clean(st.get("spec") or "-"), clean(st.get("spec_signature") or "-")))
 print("ensure: %s" % ("unknown" if enabled is None else "on" if enabled else "off (agent_swarm_ensure_enabled: false: every run is a plan)"))
+if plan is not None and plan.get("result") == "unverified":
+    sys.exit("the applied spec changed while this was read (the lines above are of the one before): nothing more is shown, run it again")
 if plan is not None:
     print("ensure plan: %s (exit %d)" % (clean(plan.get("result", "-")), prc))
 else:
@@ -1549,7 +1554,7 @@ if not agents:
     print("(no agents for this machine in the applied spec)")
 reasons = plan.get("reasons") if plan is not None and isinstance(plan.get("reasons"), dict) else {}
 if "damaged-ledger" in reasons:
-    print("ensure-starts.json is damaged: no agent is started until it is removed (~/.local/state/agent-swarm)")
+    print("ensure-starts.json is damaged: inspect the affected agents and repair their start records (~/.local/state/agent-swarm)")
 if "stalled: no-answer" in reasons:
     print("agent-start stalled gives no answer, so a stuck agent is not seen: run it to see why")
 dropped = plan.get("dropped") if plan is not None and isinstance(plan.get("dropped"), list) else []
