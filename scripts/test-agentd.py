@@ -992,7 +992,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('is not inside', result.stderr)
         self.assertFalse((self.home / 'delegate.calls').exists())
         # mutation: without the check on the repository's top folder, delegate runs there
-        self.mutated('agentd', ' && inside_roots "$top"', '')
+        self.mutated('agentd', ' && inside_roots "$top" || die', ' || die')
         self.assertEqual(self.manager(*base, '--dir', str(nested)).returncode, 0)
 
     def test_run_in_a_folder_takes_the_folders_class_and_refuses_a_looser_mark(self):
