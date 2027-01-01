@@ -2650,6 +2650,7 @@ class AgentStartTrust(AgentStartBase):
         self.assertIn(str(a), self.trusted(state))
         kept = [m.parent.name for m in self.state().glob('*/meta') if m.parent.name not in other]
         self.assertEqual(len(kept), 1, result.stderr)
+        self.assertIn(f'agent-start stop {kept[0]}', result.stderr)  # a kept start is not reaped: the message names the way out
         (self.bin / 'tmux').write_text(tmux)
         self.start('stop', *other)
         self.start(*recover(kept[0]))
@@ -4509,7 +4510,8 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         stub.chmod(0o755)
         self.macos_ls_is(stub)
         for extra in (['--settings', str(f)], ['--add-dir', str(a)]):
-            self.refusal(extra, text='cannot list the ACL', check=True)
+            result = self.refusal(extra, text='cannot list the ACL', check=True)
+            self.assertNotIn('remove it', result.stderr)  # no entry is known to remove
 
     def test_on_macos_an_at_sign_after_the_mode_is_an_acl_only_when_ls_led_lists_entries(self):
         # macOS shows @ for extended attributes (every new file there has one) and the ACL lines only to ls -led

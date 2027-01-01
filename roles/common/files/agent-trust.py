@@ -138,6 +138,14 @@ def main(argv):
     before = os.stat(path)
     with open(path, encoding='utf-8') as handle:
         old = handle.read()
+    # A folder the owner lists as not trusted, under either spelling, is left alone whole: the other spelling is not added either
+    declined = set()
+    if kind == 'codex' and edit is EDITORS:
+        for d in normal:
+            spellings = [d, os.path.realpath(d)]
+            if codex_declined(old, spellings):
+                declined.update(spellings)
+    dirs = [d for d in dirs if d not in declined]
     try:
         new = edit[kind](old, dirs) if dirs else old
     except ValueError as error:  # tomllib.TOMLDecodeError is a ValueError
@@ -145,7 +153,7 @@ def main(argv):
     if kind != 'codex' and json.loads(new) == json.loads(old):
         new = old  # already trusted: keep the tool's own formatting
     changed = new != old
-    if check and not changed and kind == 'codex' and edit is EDITORS and codex_declined(old, dirs):
+    if check and not changed and declined:
         print('declined')
         return
     if changed and not check:
