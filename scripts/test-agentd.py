@@ -461,7 +461,8 @@ applied() { sed -n 's/.*"applied": *"\\([0-9a-f]*\\)".*/\\1/p' "$HOME/status.jso
 expect() { [ "$1" = "$(applied)" ] || { echo "error: the applied spec changed since it was read" >&2; exit 1; }; }
 expectj() { [ "$1" = "$(applied)" ] || { echo '{"result": "unverified", "agents": [], "reasons": {}}'; exit 1; }; }
 case "$*" in
-"status --json") cat "$HOME/status.json"; [ ! -f "$HOME/switch.json" ] || mv "$HOME/switch.json" "$HOME/status.json" ;;
+"status --json") cat "$HOME/status.json"; [ ! -f "$HOME/switch.json" ] || mv "$HOME/switch.json" "$HOME/status.json"
+  exit "$(cat "$HOME/status.rc" 2>/dev/null || echo 0)" ;;
 "ensure --plan --json") cat "$HOME/plan.json"; exit "$(cat "$HOME/json.rc")" ;;
 "ensure --plan --json --expect-applied "*) expectj "$5"; cat "$HOME/plan.json"; exit "$(cat "$HOME/json.rc")" ;;
 "ensure --plan --expect-applied "*) expect "$4"; cat "$HOME/plan.txt"; exit "$(cat "$HOME/plan.rc")" ;;
@@ -2052,6 +2053,18 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('the applied spec changed while this was read', result.stderr)
         self.assertNotIn('ensure plan:', result.stdout)
 
+    def test_fleet_status_sees_a_moved_spec_in_a_reread_that_exits_1(self):
+        # agent-swarm status exits 1 for an error it lists (an unreadable spec folder) and still prints the digest it applied
+        digest2 = 'cd' * 32
+        for first in (None, self.DIGEST):
+            self.swarm_stub(status={'machine': 'm', 'applied': first, 'errors': [], 'agents': []})
+            (self.home / 'status.rc').write_text('1\n')
+            (self.home / 'switch.json').write_text(json.dumps({'machine': 'm', 'applied': digest2, 'errors': ['spec folder'], 'agents': []}))
+            result = self.manager('fleet', 'status')
+            self.assertEqual(result.returncode, 1, (first, result.stdout))
+            self.assertIn('the applied spec changed while this was read', result.stderr, first)
+            self.assertNotIn('ensure plan:', result.stdout)
+
     def test_fleet_status_shows_the_state_of_dropped_sessions(self):
         self.swarm_stub(plan={'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
                                           {'name': 'live', 'session': 's-live', 'state': 'running'}]})
@@ -3433,6 +3446,24 @@ esac
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         result = self.manager('upkeep')
         self.assertEqual((result.returncode, 'manager is busy' in result.stdout), (0, True), result.stderr)
+
+    def test_a_stop_that_arrives_as_the_leader_exits_still_ends_what_it_left(self):
+        code = re.search(r"^LIMIT_PY='(.*?)'$", (TEMPLATES / 'agentd.j2').read_text(), re.M | re.S).group(1)
+        leader = self.work / 'leader.sh'
+        leader.write_text('#!/bin/sh\nsleep 40 >/dev/null 2>&1 &\necho $! > "$1"\nkill -TERM $PPID\nexit 0\n')
+        pidfile = self.work / 'left-pid'
+        result = subprocess.run([sys.executable, '-I', '-c', code, '30', str(self.work), '/bin/sh', str(leader), str(pidfile)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)  # not the leader's 0
+        pid = int(pidfile.read_text())
+        state = lambda: subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout  # noqa: E731
+        try:
+            self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'what the leader left was not ended')
+        finally:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def test_a_run_ended_while_it_waits_on_a_probe_ends_the_probe_too(self):
         # the probe has a session of its own, so the run's group kill misses it: the supervisor ends it when it is told to stop
