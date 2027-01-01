@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -856,6 +857,24 @@ class AgentGettyTests(unittest.TestCase):
         self.assertIn('claude-personal: Remote Control is not available: the daemon says it is not logged in', result.stderr)
         self.assertIn('not logged in', mark.read_text())
         self.assertIn('claude-personal unavailable: the daemon says it is not logged in', self.listing(env))
+
+    def test_a_slow_network_does_not_count_as_the_uptime_of_a_daemon_that_ended_at_once(self):
+        # the quick-exit window starts when the daemon does, not before the waits for DNS and the keyring
+        env, log = self.script_env('slowdns', 'echo "Not logged in \u00b7 Please run /login"; exit 1\n')
+        env['AGENT_GETTY_RECHECK'] = '0'
+        env['AGENT_GETTY_QUICK'] = '2'
+        env['AGENT_GETTY_NET_WAIT'] = '20'
+        ready = self.out / 'slowdns-ready'
+        ready.unlink(missing_ok=True)
+        self.fake_getent(env, 'slowdns', ready)
+        timer = threading.Timer(3, ready.write_text, [''])
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.addCleanup(self.stop_server, env, 'claude-personal')
+        result = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'run', 'claude-personal'], env=env,
+                                capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Remote Control is not available: the daemon says it is not logged in', result.stderr)
 
     # what Claude 2.1.340 shows on a home that was never set up (the first-run theme picker)
     FIRST_RUN = 'echo "Let\'s get started."; echo "Choose the text style that looks best with your terminal"\n'
