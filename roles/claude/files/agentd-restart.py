@@ -78,7 +78,7 @@ def read_marker(path):
     if (not isinstance(data, dict) or data.get("v") != 1
             or any(type(data.get(key)) is not kind for key, kind in FIELDS.items())
             # a value that cannot be an argument or a time would stop every other restart
-            or not all(text(data[key]) for key, kind in FIELDS.items() if kind is str) or data["pid"] < 1 or not number(data["at"])):
+            or not all(text(data[key]) for key, kind in FIELDS.items() if kind is str) or data["pid"] < 1 or not number(data.get("at"))):
         raise Refused("not a version 1 marker")
     return data
 
@@ -213,12 +213,12 @@ def number(value):
 
 
 def text(value):
-    """A string that can be an argument: no control character (a NUL) and encodable by the file system's rules (a lone surrogate
-    that cannot be would stop every other restart)."""
+    """A string that can be an argument: no control character (a NUL) and valid UTF-8 (any lone surrogate, even one the file system
+    would pass on, breaks the decoding of what git or ps say about it and would stop every other restart)."""
     if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
         return False
     try:
-        os.fsencode(value)
+        value.encode()
     except UnicodeEncodeError:
         return False
     return True
