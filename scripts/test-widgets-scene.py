@@ -378,20 +378,28 @@ class RenderTests(unittest.TestCase):
         bar, mark = row.find(SVG + "rect"), row.find(SVG + "circle")
         self.assertAlmostEqual(float(mark.get("cx")), float(bar.get("x")) + float(bar.get("width")) / 2, delta=.1)
 
-    def test_countdowns_expire_at_draw_time(self):
+    def test_tide_turn_drops_direction_but_keeps_the_reading(self):
+        tide = dict(TIDE, station="Station")
+        drawn = scene.read_scene(dict(tide=tide), tide["at"])["tide"]
+        self.assertTrue({"to", "until", "togo"}.isdisjoint(drawn))
+        self.assertEqual((drawn["level"], drawn["station"]), (tide["level"], tide["station"]))
+
+    def test_countdowns_update_and_expire_at_draw_time(self):
         sky = load("sky")
         with patch.object(sky, "crossings", return_value=[(1060, False)]):
             data = collect.sky_now(sky, dict(lat=40, lon=-75), 1000)
         data.update(collect.tide_now([(910, 2, "H"), (1090, 0, "L")], [], 1000))
         board = dict(cards=[dict(title="Beach", scene=data)])
-        for now in (1000, 1060, 1091):
+        for now in (1000, 1030, 1060, 1091):
             with patch("time.time", return_value=now):
                 for height in (600, 830):
                     text = scene.render(board, 1536, height)
-                    self.assertEqual("low water in 1m" in text, now < 1090)
+                    self.assertEqual("low water in 1m" in text, now <= 1030)
+                    self.assertEqual("low water in 0m" in text, now == 1060)
                     self.assertIn(data["tide"]["level"], text)
                     for name in ("moonset", "sunset"):
-                        self.assertEqual(name + " 1m" in text, height == 830 and now < 1060)
+                        self.assertEqual(name + " 1m" in text, height == 830 and now == 1000)
+                        self.assertEqual(name + " 0m" in text, height == 830 and now == 1030)
 
     def test_moon_countdown_clears_wind(self):
         wind = dict(speed=10, toward=30, text="10 mph, gusts 15 mph")
