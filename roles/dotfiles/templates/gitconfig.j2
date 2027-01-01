@@ -1,7 +1,7 @@
 # {{ ansible_managed }}
 {% set _system = ansible_facts['system'] | default('Linux') %}
 [user]
-	name = {{ dotfiles_user_name | trim | regex_replace('[\r\n].*', '') }}
+	name = {{ dotfiles_user_name | trim | to_json(ensure_ascii=false) }}
 	email = {{ (dotfiles_user_email_work if profile == 'work' else dotfiles_user_email_personal) | regex_replace('[\r\n].*', '') }}
 {% if _dotfiles_signing_ready | default(false) | bool %}
 	signingkey = ~/.ssh/{{ ssh_signing_key_basename }}.pub

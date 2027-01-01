@@ -11,7 +11,7 @@
       - dotfiles_user_name | string is match(_user_name_pattern)
     fail_msg: >-
       SECURITY: dotfiles_user_name (from environment, -e flag, or config.yml) contains
-      newlines or control characters. This value is rendered verbatim into the [user] name field
+      newlines or control characters. This value is rendered into the [user] name field
       in .gitconfig (INI format); embedded newlines break INI section parsing and allow injection
       of arbitrary git configuration directives. An attacker-controlled dotfiles_user_name like
       'Attacker\n[core]\nbare=true' causes git to parse additional INI sections and set core.bare=true,
@@ -166,7 +166,7 @@
   delay: 5
   timeout: 120
   # ignore_errors (not failed_when: false): .failed must remain True on clone failure —
-  # it guards the warning below, the forgit install and the legacy ~/.oh-my-zsh removal.
+  # it guards the warning below and the forgit install.
   # failed_when: false would always set .failed=False, silently breaking that guard.
   ignore_errors: true
 
@@ -175,7 +175,7 @@
     msg: "WARNING: oh-my-zsh clone failed (network issue?). Zsh config will deploy but OMZ features won't work until cloned."
   when: dotfiles_ohmyzsh_result.failed
 
-- name: Forgit and legacy oh-my-zsh cleanup
+- name: Forgit and legacy oh-my-zsh migration notice
   when: not dotfiles_ohmyzsh_result.failed
   block:
     - name: Install forgit oh-my-zsh plugin (not bundled — requires separate clone)
@@ -200,57 +200,17 @@
         msg: "WARNING: forgit plugin clone failed. Git fuzzy UI (glo, gcb, gd aliases) won't be available."
       when: dotfiles_forgit_result.failed | default(false)
 
-    # Custom plugins/themes under ~/.oh-my-zsh/custom are user content: keep the legacy
-    # directory (and say so) instead of deleting it with them. Check hidden files and symlinks too.
-    - name: Check for a legacy ~/.oh-my-zsh/custom directory
+    - name: Check for a legacy ~/.oh-my-zsh installation
       ansible.builtin.stat:
-        path: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh/custom"
-        follow: false
-      register: _dotfiles_legacy_omz_custom_dir
-
-    - name: Find user files in legacy ~/.oh-my-zsh/custom
-      when:
-        - _dotfiles_legacy_omz_custom_dir.stat.isdir | default(false)
-        - not (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
-      ansible.builtin.find:
-        paths: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh/custom"
-        recurse: true
-        file_type: file  # stock custom/ holds only example files under plugins/ and themes/
-        hidden: true
-        excludes: ['example*']
-      register: _dotfiles_legacy_omz_custom
-
-    - name: Find user symlinks in legacy ~/.oh-my-zsh/custom
-      when:
-        - _dotfiles_legacy_omz_custom_dir.stat.isdir | default(false)
-        - not (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
-      ansible.builtin.find:
-        paths: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh/custom"
-        recurse: true
-        file_type: link
-        hidden: true
-        excludes: ['example*']
-      register: _dotfiles_legacy_omz_custom_links
-
-    - name: Remove legacy ~/.oh-my-zsh (migrated to XDG path)
-      ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/.oh-my-zsh"
-        state: absent
-      when:
-        - not (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
-        - _dotfiles_legacy_omz_custom.matched | default(0) == 0
-        - _dotfiles_legacy_omz_custom_links.matched | default(0) == 0
+      register: _dotfiles_legacy_omz
 
-    - name: Warn that legacy ~/.oh-my-zsh was kept for its custom content
+    - name: Explain how to retire ~/.oh-my-zsh
       ansible.builtin.debug:
         msg: >-
-          NOTE: ~/.oh-my-zsh/custom holds user content ({{ (_dotfiles_legacy_omz_custom.matched | default(0))
-          + (_dotfiles_legacy_omz_custom_links.matched | default(0)) }} entries{{ ', symlinked custom/'
-          if (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false)) else '' }}); the legacy
-          directory was not removed. Move them to ~/.local/share/oh-my-zsh/custom, then delete ~/.oh-my-zsh.
-      when: >-
-        (_dotfiles_legacy_omz_custom_dir.stat.islnk | default(false))
-        or ((_dotfiles_legacy_omz_custom.matched | default(0)) + (_dotfiles_legacy_omz_custom_links.matched | default(0))) > 0
+          Move any changes you want to keep from ~/.oh-my-zsh to ~/.local/share/oh-my-zsh/custom
+          before removing the old installation yourself.
+      when: _dotfiles_legacy_omz.stat.exists
 
 - name: Ensure macOS SSH sockets directory exists
   ansible.builtin.file:

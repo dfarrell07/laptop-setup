@@ -55,6 +55,7 @@ export NODE_COMPILE_CACHE="$HOME/.cache/node-compile-cache"  # npm otherwise kee
 export GOTOOLCHAIN='{{ packages_gotoolchain }}'  # 'local' prevents runtime toolchain downloads; 'auto' allows self-replacement on demand
 export KUBECONFIG="$HOME/.kube/config"
 HISTFILE="${XDG_STATE_HOME:-$HOME/.local/state}/zsh/history"
+[[ -d ${HISTFILE:h} ]] || mkdir -p -- "${HISTFILE:h}"  # zsh saves nothing into a missing directory
 HISTSIZE=50000
 SAVEHIST=50000
 unsetopt SHARE_HISTORY  # oh-my-zsh sets this; unset so APPEND_HISTORY controls write behavior

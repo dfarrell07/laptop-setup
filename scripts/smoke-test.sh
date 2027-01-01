@@ -2182,7 +2182,7 @@ fi
 if grep -qE '^[^#]*\.cargo/bin' "$HOME/.zshrc" "$HOME/.bashrc" 2>/dev/null; then record "cargo-path" "PASS"
 else record "cargo-path" "FAIL" "$HOME/.cargo/bin not exported in .zshrc or .bashrc — Rust toolchain binaries unavailable"; fi
 
-# oh-my-zsh XDG path (dotfiles role clones to ~/.local/share/oh-my-zsh; legacy ~/.oh-my-zsh removed)
+# oh-my-zsh XDG path (dotfiles role clones to ~/.local/share/oh-my-zsh)
 if [[ -f "$HOME/.local/share/oh-my-zsh/oh-my-zsh.sh" ]]; then record "omz-xdg-dir" "PASS"
 else record "omz-xdg-dir" "FAIL" "$HOME/.local/share/oh-my-zsh/oh-my-zsh.sh missing — zsh plugins unavailable; run: make dotfiles"; fi
 

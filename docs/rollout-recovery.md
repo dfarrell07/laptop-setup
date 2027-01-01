@@ -153,8 +153,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `~/laptop-setup-backup-<timestamp>` directory. Replaced `.zshrc`, `.bashrc`, `.ssh/config`, `.config/git/config` and
   `.config/tmux/tmux.conf` also keep a copy beside them named `<file>.<pid>.<date>@<time>~`. Unmanaged git template hooks and
   `environment.d` files the role moved aside are in `~/.local/state/laptop-setup/quarantine/` (move them back, dropping the
-  timestamp suffix). One-way steps: `~/.gitconfig` and `~/.tmux.conf` are moved to `<file>.pre-xdg-migration` (move back if
-  wanted) and a stock `~/.oh-my-zsh` is deleted (re-clone it). The chunk also adds the `cwork`/`cper` launchers (and, on `profile: personal` only, `cper2`/`oper2`/`gper2`) to
+  timestamp suffix). Move `~/.gitconfig.pre-xdg-migration` or `~/.tmux.conf.pre-xdg-migration` back to restore the old
+  file (repeat migrations add a unique suffix). The role leaves `~/.oh-my-zsh` intact. The chunk also adds the `cwork`/`cper` launchers (and, on `profile: personal` only, `cper2`/`oper2`/`gper2`) to
   `~/.zshrc` (the managed `~/.bashrc` does not source `~/.config/zsh/local.zsh`, so until `login_shell` makes zsh the shell,
   run `source ~/.config/zsh/local.zsh` in bash for functions defined there) and switches the SSH agent:
   `systemctl --user unmask gcr-ssh-agent.socket gcr-ssh-agent.service`, `systemctl --user disable --now ssh-agent`,
