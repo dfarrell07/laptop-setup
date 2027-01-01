@@ -61,10 +61,12 @@ class HelperTests(unittest.TestCase):
         text = ('[projects."/u"]\ntrust_level = "untrusted"\n[projects."/n"]\nother = 1\n'
                 '[projects."/t"]\ntrust_level = "trusted"\n')
         state.write_text(text)
-        for args in (['/u'], ['/n'], ['/u', '/new'], ['/t', '/u']):
+        for args in (['/u'], ['/n'], ['/t', '/u']):
             self.assertEqual(helper('codex', state, '--check', *args).stdout.strip(), 'declined', args)
         self.assertEqual(helper('codex', state, '--check', '/t').stdout.strip(), 'unchanged')
         self.assertEqual(helper('codex', state, '--check', '/new').stdout.strip(), 'changed')
+        # a list with a folder to add is a change, as the edit then is (provisioning counts only `changed`)
+        self.assertEqual(helper('codex', state, '--check', '/u', '/new').stdout.strip(), 'changed')
         self.assertEqual(state.read_text(), text)
         # adding leaves the owner's tables alone and still adds the folders that have none (provisioning passes them together)
         self.assertEqual(helper('codex', state, '/u', '/n').stdout.strip(), 'unchanged')

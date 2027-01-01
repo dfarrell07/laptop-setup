@@ -12,7 +12,7 @@ worktrees it removes): Claude's project entry, agy's workspace, and a Codex tabl
 Claude's project entry stays with only its trust flag withdrawn. A missing state file is left missing (the tool creates it
 on first run; the next provisioning run adds the entries). The tools rewrite these files while running, so the write
 is skipped, not forced, when the file changes between reading and replacing it. Prints "changed", "unchanged",
-"missing" or "busy"; with --check for Codex also "declined" when some DIR already has a [projects."DIR"] table whose trust_level is
+"missing" or "busy"; with --check for Codex, when nothing would be added, also "declined" when some DIR already has a [projects."DIR"] table whose trust_level is
 not "trusted" (the owner's choice, so no trust). Adding never touches such a table and still adds the DIRs that have none.
 """
 import json
@@ -138,9 +138,6 @@ def main(argv):
     before = os.stat(path)
     with open(path, encoding='utf-8') as handle:
         old = handle.read()
-    if check and kind == 'codex' and edit is EDITORS and codex_declined(old, dirs):
-        print('declined')
-        return
     try:
         new = edit[kind](old, dirs) if dirs else old
     except ValueError as error:  # tomllib.TOMLDecodeError is a ValueError
@@ -148,6 +145,9 @@ def main(argv):
     if kind != 'codex' and json.loads(new) == json.loads(old):
         new = old  # already trusted: keep the tool's own formatting
     changed = new != old
+    if check and not changed and kind == 'codex' and edit is EDITORS and codex_declined(old, dirs):
+        print('declined')
+        return
     if changed and not check:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.agent-trust-')
         try:
