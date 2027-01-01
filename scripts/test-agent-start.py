@@ -5644,6 +5644,24 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(sweep.returncode, 0, out + err)
         self.assertEqual(mark.read_text().split(), ['3600', '1'])
 
+    def test_a_sweep_does_not_take_away_the_mark_of_a_session_another_sweep_started_while_it_waited(self):
+        self.kept()
+        self.reboot()
+        state = self.state() / S
+        release = self.hold_the_run_lock()
+        sweep = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'], env=self.env(AGENT_START_RAN='2'),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        log = self.state() / 'agent-start.log'
+        self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
+        # the other sweep made its try while this one waited for the lock: its harness runs, its mark and attempt stand
+        subprocess.run(['tmux', '-S', str(self.sock()), 'new-session', '-d', '-s', S, 'sleep 60'], check=True)
+        (state / 'revive-try').write_text('3600 1\n')
+        (state / 'attempt').write_text('other-sweep-attempt\n')
+        release()
+        out, err = sweep.communicate(timeout=60)
+        self.assertIn(f'running: {S}', out + err)
+        self.assertEqual((state / 'revive-try').read_text().split(), ['3600', '1'])
+
     def test_a_session_that_fails_every_revive_try_is_left_after_a_few_and_by_name_still_works(self):
         # one that can never start would be tried every 5 minutes for ever, each time with a failure note
         self.kept()

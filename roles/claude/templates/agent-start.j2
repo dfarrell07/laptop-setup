@@ -2160,7 +2160,7 @@ resume_session() {
 	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
 	before=$(cat "$sdir/conversation" 2>/dev/null) # the conversation a failed launch goes back to, if it got as far as saving it
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
-	mark=$$-$SECONDS-$RANDOM
+	mark=${REVIVE_ATTEMPT:-$$-$SECONDS-$RANDOM} # a sweep's own, so that it knows a launch as its own and not one it found running
 	printf '%s\n' "$mark" > "$sdir/attempt" || { rm -f "$sdir/$kind"; unlock; die "cannot write $sdir/attempt"; } # a failed first start no longer owns it
 	spawn_tmux || {
 		# tmux may have made the session before it failed, and one that has not read its mark yet would run its original prompt
@@ -2304,8 +2304,11 @@ EOF3
 		[ -n "$sid" ] || sid=$(new_uuid) || die "cannot make a conversation id"
 		# the backup is of the conversation before this one: a launch of the same one (the boot retry of a restart a reboot cut off
 		# before its first turn) must not make the last conversation that holds work unreachable
-		[ ! -f "$sdir/conversation" ] || [ "$(head -n 1 "$sdir/conversation")" = "$sid" ] || cp "$sdir/conversation" "$sdir/conversation.prev"
-		printf '%s\n' "$sid" > "$sdir/conversation" || die "cannot write $sdir/conversation"
+		if [ -f "$sdir/conversation" ] && [ "$(head -n 1 "$sdir/conversation")" = "$sid" ]; then :
+		else
+			[ ! -f "$sdir/conversation" ] || cp "$sdir/conversation" "$sdir/conversation.prev"
+			printf '%s\n' "$sid" > "$sdir/conversation" || die "cannot write $sdir/conversation"
+		fi
 		export AGENT_START_CONVERSATION=$sdir/conversation
 	fi
 	# restart left the handoff: a new conversation, told to continue from it instead of from the prompt
@@ -2812,7 +2815,7 @@ cut_off() {
 }
 
 revive() {
-	local e s id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred=''
+	local e s tok id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2868,9 +2871,11 @@ revive() {
 		[ -z "$one" ] || login=''
 		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
 		st=0
-		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title resume_session "$s" "$id"); then
-			# with the launch's attempt mark: a later sweep's try of the same session is not this sweep's to take away
-			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s:$(cat "$STATE/$s/attempt" 2>/dev/null)"
+		tok=$$-$SECONDS-$RANDOM
+		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title REVIVE_ATTEMPT=$tok resume_session "$s" "$id"); then
+			# with this try's attempt mark, which is the session's only while this sweep's launch is the latest: a later sweep's try, or one
+			# that was running already, is not this sweep's to take away
+			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s:$tok"
 		else
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
