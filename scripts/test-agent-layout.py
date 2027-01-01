@@ -297,7 +297,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(al.target_workspace(m, "c", config), ("2:c", None))
         m = model(Tree().workspace("11:other").workspace("A"), {})
         self.assertEqual(al.target_workspace(m, "demo", config), ("2:demo", None))
-        self.assertEqual(al.target_workspace(m, "other", config), ("11:other", None))
+        self.assertEqual(al.target_workspace(m, "other", config), ("11:a", "11:other"))
 
     def test_upgrade_keeps_a_project_together_on_eleven(self):
         # The old allocator renamed bare 11 to 11:a for a project literally named a.
@@ -307,6 +307,24 @@ class WorkspaceTests(unittest.TestCase):
                     m = model(Tree().workspace(ws, (5, 1)).workspace("2", (6, 2)),
                               {5: (kind, project), 6: ("agent", project)})
                     self.assertEqual(al.target_workspace(m, project, CONFIG), ("11:a", rename))
+                    config = dict(CONFIG, projects=[{"name": project, "workspace": 3}, {"name": "new", "workspace": 11}])
+                    self.assertEqual(al.target_workspace(m, "new", config), ("1:new", None))
+                    self.assertEqual(al.target_workspace(m, project, config), ("11:a", rename))
+
+    def test_legacy_project_workspace_is_renamed_in_place(self):
+        layout = al.Layout(unittest.mock.Mock(), CONFIG)
+        m = model(Tree().workspace("11:demo", (5, 1)), {5: ("agent", "demo")})
+        self.assertEqual(layout.ensure_workspace(m, "demo"), ("11:a", True))
+        layout.ipc.run.assert_called_once_with('rename workspace "11:demo" to "11:a"')
+
+    def test_browser_joining_a_legacy_workspace_uses_its_letter(self):
+        layout = al.Layout(unittest.mock.Mock(), CONFIG)
+        m = model(Tree().workspace("11:demo", (5, 1)).workspace("2", (6, 2)),
+                  {5: ("agent", "demo"), 6: ("browser", "demo")})
+        layout.model = unittest.mock.Mock(return_value=m)
+        self.assertTrue(layout.place_aux(6))
+        layout.ipc.run.assert_any_call('rename workspace "11:demo" to "11:a"')
+        layout.ipc.run.assert_any_call('[con_id=6] move container to workspace "11:a"')
 
     def test_compositor_number_blocks_a_pin_and_a_free_slot(self):
         tree = Tree().workspace("11mail", (5, 1)).build()
@@ -338,6 +356,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("unmark mine", commands)
         self.assertIn("[con_id=6] mark --add _al_11_6_new", commands)
 
+    def test_a_moved_window_matching_the_key_is_not_a_legacy_owner(self):
+        tree = Tree().workspace("12:c", (8, 1)).build()
+        tree["nodes"][0]["nodes"][0]["nodes"][0]["marks"] = ["_al_11_5_c"]
+        m = al.Model(tree, lambda w: {"kind": "agent", "project": "c"})
+        self.assertIsNone(m.ws_project("12:c"))
+
     def test_preexisting_mark_conflicts_are_independent_of_tree_order(self):
         tree = Tree().workspace("11:a", (5, 1), (6, 2)).build()
         windows = tree["nodes"][0]["nodes"][0]["nodes"]
@@ -355,7 +379,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(layout.place_agent(5))
         layout.ipc.run.assert_not_called()
 
-    def test_letter_output_rule_and_project_survive_a_new_model(self):
+    def test_letter_output_rule_and_project_survive_new_container_ids(self):
         config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}], outputs={"11": "DP-1"},
                       open_shells=False)
         ipc = unittest.mock.Mock(bin="swaymsg")
@@ -369,7 +393,7 @@ class WorkspaceTests(unittest.TestCase):
         marks = [cmd.split()[-1] for call in ipc.run.call_args_list for cmd in call.args if 'mark --add' in cmd]
         self.assertTrue(marks)
         for name, expected in (("11:a", "demo"), ("12:c", None)):
-            tree = Tree().workspace(name, (5, 1)).build()
+            tree = Tree().workspace(name, (8, 1)).build()  # i3 restart keeps the mark but changes the id
             tree["nodes"][0]["nodes"][0]["nodes"][0]["marks"] = marks
             m = al.Model(tree, lambda w: {})
             self.assertEqual(m.ws_project(name), expected)
@@ -494,6 +518,18 @@ class PlacementTests(unittest.TestCase):
             self.assertEqual(daemon.done, {5})
             self.assertIn(6, daemon.due)
             self.assertNotIn(5, daemon.due)
+
+    def test_move_before_first_placement_is_final_even_after_a_title_change(self):
+        for kind, app in (("agent", "foot"), ("browser", "firefox")):
+            with self.subTest(kind=kind):
+                c = self.ClockedDaemon(self)
+                c.stub.model = unittest.mock.Mock(return_value=model(Tree().workspace("3", (1, 1)), {1: (kind, "demo")}))
+                c.stub.place_aux = unittest.mock.Mock()
+                for change in ("new", "move", "title"):
+                    c.daemon.event({"change": change, "container": {"id": 1, "app_id": app}})
+                c.step(3)
+                self.assertEqual(c.placed, [])
+                c.stub.place_aux.assert_not_called()
 
     def test_move_cancels_only_pending_placement_and_keeps_watching_shells(self):
         c = self.ClockedDaemon(self, agents_at=105)
