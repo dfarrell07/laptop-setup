@@ -5992,6 +5992,29 @@ class AgentStartContent(AgentStartBase):
         self.assertEqual(kept.read_text(), 'wip\n')
         self.assertEqual(self.sessions(), [])
 
+    def test_an_earlier_result_is_set_aside_before_the_new_sessions_first_record(self):
+        src = self.repo()
+        results = self.state() / 'results'
+        results.mkdir(parents=True)
+        (results / 'claude-personal-src-t1.md').write_text('OLD\n')
+        seen = self.home / 'seen'
+        # the worktree's own look runs after the first record: the old result may not be there any more
+        self.data_group.write_text(f'#!/bin/sh\ncase $2 in */worktrees/*) [ ! -e {results}/claude-personal-src-t1.md ] || touch {seen} ;; esac\n'
+                                   'echo open\n')
+        self.data_group.chmod(0o755)
+        self.started(content='open', dir=src)
+        self.assertFalse(seen.exists())
+        self.assertEqual(len(list(results.glob('claude-personal-src-t1-*.md'))), 1)
+
+    def test_a_start_is_refused_when_an_earlier_result_cannot_be_set_aside(self):
+        results = self.state() / 'results'
+        results.mkdir(parents=True)
+        (results / f'{S}.md').write_text('OLD\n')
+        results.chmod(0o500)
+        self.addCleanup(results.chmod, 0o700)
+        self.refused(self.start(*self.run_args(extra=['--no-worktree'])), 'set an earlier result under this name aside')
+        self.assertEqual((results / f'{S}.md').read_text(), 'OLD\n')
+
     def test_a_legacy_personal2_start_judges_the_new_worktree_too(self):
         src = self.repo()
         self.machine('personal')
