@@ -5524,6 +5524,13 @@ class AgentStartResume(AgentStartBase):
             meta.write_text('')  # a crash that cut the file before its keep line
         else:
             meta.chmod(0)
+            try:
+                meta.read_text()
+            except PermissionError:
+                pass
+            else:
+                meta.chmod(0o600)
+                self.skipTest('this runner reads a file with no permissions (root): the case cannot be made')
         try:
             result = self.start('reap', '--ended-only')
         finally:
@@ -5629,10 +5636,13 @@ class AgentStartResume(AgentStartBase):
         time.sleep(0.5)
         mark = self.state() / S / 'revive-try'
         self.assertEqual(mark.read_text().split()[1:], ['1'])
-        mark.write_text('3600 7\n')  # the later sweep's try: the harness ending would not clear it
+        # the later sweep's try: the same try number (a harness that ran long and ended on a signal is tried as the first again), and
+        # its own launch's attempt mark; the harness ending would not clear the mark
+        mark.write_text('3600 1\n')
+        (self.state() / S / 'attempt').write_text('later-sweep-attempt\n')
         out, err = sweep.communicate(timeout=60)
         self.assertEqual(sweep.returncode, 0, out + err)
-        self.assertEqual(mark.read_text().split(), ['3600', '7'])
+        self.assertEqual(mark.read_text().split(), ['3600', '1'])
 
     def test_a_session_that_fails_every_revive_try_is_left_after_a_few_and_by_name_still_works(self):
         # one that can never start would be tried every 5 minutes for ever, each time with a failure note
