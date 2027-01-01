@@ -87,7 +87,7 @@ class KnownHostsTests(unittest.TestCase):
             home = Path(directory)
             (home / '.ssh').mkdir()
             hosts = home / '.ssh/known_hosts'
-            hosts.write_text(f'github.com {STALE_KEY}\n  github.com,mirror.example.com {STALE_KEY} DOMAIN\\user\n'
+            hosts.write_text(f'github.com {STALE_KEY}\n  github.com,mirror.example.com {STALE_KEY} DOMAIN\\user \t\n'
                              f'other.example.com {STALE_KEY}\n')
             hosts.chmod(0o644)
             self.assertGreater(self.converge(home), 0)

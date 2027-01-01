@@ -2,11 +2,19 @@
 # Create a minimal mock notes repo so the notes role skips cloning (private
 # repo, no SSH key in CI) but still runs the chmod tasks that set notes/
 # to 0700 and notes/.git/config to 0600 — which the verify assertions check.
+# Git must accept it as a repository: the role asks git where its config is.
 - name: Create mock notes .git directory for CI permission testing
   ansible.builtin.file:
-    path: "{{ ansible_user_dir }}/notes/.git"
+    path: "{{ ansible_user_dir }}/notes/.git/{{ item }}"
     state: directory
     mode: "0755"
+  loop: [objects, refs]
+
+- name: Create mock notes HEAD
+  ansible.builtin.copy:
+    content: "ref: refs/heads/main\n"
+    dest: "{{ ansible_user_dir }}/notes/.git/HEAD"
+    mode: "0644"
 
 - name: Check whether the mock notes config has already been created
   ansible.builtin.stat:
