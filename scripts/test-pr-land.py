@@ -409,12 +409,14 @@ class PrLandTests(unittest.TestCase):
         self.assertIn('pr merge 7 --squash --match-head-commit h1 --repo o/r', calls)
 
     def test_unknown_mergeability_waits(self):
-        done, calls = self.land([pr(verdict='UNKNOWN', rollup=[run_check('a')]), pr(rollup=[run_check('a')]),
-                                 pr(state='MERGED', sha='s4')])
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        views = [call for call in calls if not call.startswith('api ')]
-        self.assertEqual(views[0].split()[1], 'view')
-        self.assertEqual(views[1].split()[1], 'view')
+        for field in ('verdict', 'mergeable'):  # the two are computed and handled separately
+            with self.subTest(field=field):
+                done, calls = self.land([pr(rollup=[run_check('a')], **{field: 'UNKNOWN'}),
+                                         pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s4')])
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                views = [call for call in calls if not call.startswith('api ')]
+                self.assertEqual(views[0].split()[1], 'view')
+                self.assertEqual(views[1].split()[1], 'view')
 
     def test_a_stale_failure_after_a_rerun_does_not_use_up_the_reruns(self):
         bad = pr(rollup=[run_check('Repository Guards', conclusion='FAILURE', run='5')])
