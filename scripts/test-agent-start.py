@@ -2949,10 +2949,13 @@ class AgentStartTrust(AgentStartBase):
         src = self.repo()
         worktree = self.state() / 'worktrees/codex-personal-src-t1.swarm0'
         codex.write_text(f'[projects.{json.dumps(str(worktree))}]\ntrust_level = "untrusted"\n')
-        result = self.start(*self.run_args('codex/personal', 'personal', dir=src, extra=['--via', 'swarm']))
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn('trust_level that is not trusted', result.stderr)
+        args = self.run_args('codex/personal', 'personal', dir=src, extra=['--via', 'swarm'])
+        for command in (args, ['check', *args[1:]]):
+            result = self.start(*command)
+            self.assertNotEqual(result.returncode, 0, command[0] + result.stdout)
+            self.assertIn('trust_level that is not trusted', result.stderr, command[0])
         self.assertEqual(self.sessions(), [])
+        self.assertEqual(codex.read_text(), f'[projects.{json.dumps(str(worktree))}]\ntrust_level = "untrusted"\n')
 
     def test_a_busy_trust_file_is_retried_and_a_session_never_starts_at_the_trust_dialog(self):
         state = self.trust_state()

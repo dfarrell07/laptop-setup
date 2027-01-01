@@ -1433,6 +1433,9 @@ check_where() {
 	if [ -n "$2" ] && tp=$(git -C "$1" rev-parse --show-toplevel --show-prefix 2>/dev/null) && top=${tp%%$'\n'*} && [ -n "$top" ]; then
 		resolve_base "$top" "$1" "$3"
 		[ "$(trust_state "$top")" != declined ] || [ -t 2 ] || die "refused: $(trust_declined_why "$top")"
+		# a swarm session's worktree is at one path per name (run), so the owner may have listed it already
+		[ "$VIA" != swarm ] || [ "$(trust_state "$STATE/worktrees/$SESSION.swarm0")" != declined ] || [ -t 2 ] ||
+			die "refused: $(trust_declined_why "$STATE/worktrees/$SESSION.swarm0")"
 		return 0
 	fi
 	[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
