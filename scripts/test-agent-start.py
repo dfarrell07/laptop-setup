@@ -3287,6 +3287,46 @@ class AgentStartSwarm(AgentStartBase):
         git('branch', '-qD', 'topic', cwd=wt)
         self.assertIn(f'removed worktree {wt}', self.start('stop', session).stdout)
 
+    def test_a_git_inspection_that_fails_keeps_the_worktree(self):
+        """A worktree goes only when every look at it succeeded: a git call that fails says nothing about what the worktree holds,
+        so the pipelines that read its status, its log and its hidden files must not turn a failure into "nothing there"."""
+        src = self.repo()
+        session = 'claude-personal-src-s1'
+        real = shutil.which('git', path='/usr/local/bin:/usr/bin:/bin')
+        shim = self.bin / 'git'
+        shim.write_text(f'''#!/bin/sh
+skip=
+sub=
+for a in "$@"; do
+	if [ -n "$skip" ]; then skip=; continue; fi
+	case $a in -C|-c) skip=1 ;; -*) ;; *) sub=$a; break ;; esac
+done
+if [ -n "${{GIT_FAIL:-}}" ] && [ "$sub" = "$GIT_FAIL" ]; then echo "git $sub: simulated failure" >&2; exit 2; fi
+exec {real} "$@"
+''')
+        shim.chmod(0o755)
+        self.addCleanup(shim.unlink)
+
+        def plain(wt):  # nothing in it: without the failure it goes
+            pass
+
+        def amended_away(wt):  # a commit an amend replaced: the reflog names it, and rev-list finds it on no branch to be nothing lost
+            git('checkout', '-qb', 'topic', cwd=wt)
+            (wt / 'work').write_text('x\n')
+            git('add', 'work', cwd=wt)
+            git('commit', '-qm', 'work', cwd=wt)
+            git('commit', '-q', '--amend', '-m', 'again', cwd=wt)
+            git('checkout', '-q', '--detach', 'HEAD~1', cwd=wt)
+            git('branch', '-qD', 'topic', cwd=wt)
+
+        for sub, setup in (('status', plain), ('ls-files', plain), ('reflog', plain), ('rev-list', amended_away)):
+            with self.subTest(failing=sub):
+                wt = self.standing(src)
+                setup(wt)
+                out = self.start('stop', session, GIT_FAIL=sub).stdout
+                self.assertIn(f'kept-worktree: {wt}\n', out)
+                self.assertTrue(wt.is_dir())
+
     def test_a_standing_agent_the_swarm_starts_comes_back_the_same_after_a_crash_and_a_reboot(self):
         """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
         posture file, title, folder and account, and after its process dies (and after a reboot) the swarm's stop and start
