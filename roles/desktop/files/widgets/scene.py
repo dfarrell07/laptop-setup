@@ -321,19 +321,35 @@ def chart(data, x, y, width, height, now=None):
         left = px + 3 + 24 > x + width
         out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),  # its name in a strip of its own, under the lows
                 label(px - 3 if left else px + 3, y + height - 2, 'now', 24, 10, end=left)]
+    turns = {}
     for mark in data['marks']:
         px, py = place(mark['at'], mark['value'])
+        out.append(dot(px, py, 2.5, SEA))
         if data['kind'] == 'heat':
-            out += [dot(px, py, 2.5, SEA), label(px - 8, py - 6, mark['text'], 30, 11),
+            out += [label(px - 8, py - 6, mark['text'], 30, 11),
                     label(px - 8, y + height - 3, mark.get('detail', ''), 30, 10, DIM)]
-            continue
-        high_turn = mark['text'].startswith('High')
-        turn = mark['text'].split()[-1] if combined else mark['text']
-        text = f'{turn} {mark.get("detail", "")}'.strip()
-        wide = min(len(text) * 6.6, width)
-        left = clamp(px - wide / 2, x + (22 if combined and high_turn else 0), x + width - wide)
-        baseline = py - 6 if high_turn else py + 14
-        out += [dot(px, py, 2.5, SEA), label(left, baseline, text, wide + 1, 11, DIM)]
+        else:
+            turns.setdefault(mark['text'].startswith('High'), []).append((px, mark))
+    # Separate highs and lows. Push neighbours apart, then back up from the right edge.
+    gap = 6
+    for high_turn, row in turns.items():
+        left, right = x + (22 if combined and high_turn else 0), x + width
+        limit = (right - left + gap) / len(row) - gap
+        slots = []
+        for px, mark in row:
+            clock = mark['text'].split()[-1]
+            turn = clock if combined else mark['text']
+            text = f'{turn} {mark.get("detail", "")}'.strip()
+            if len(text) * 6.6 > limit:
+                text = turn if len(turn) * 6.6 <= limit else clock
+            wide = min(len(text) * 6.6 + 1, limit)
+            left = max(px - wide / 2, left)
+            slots.append((left, wide, text))
+            left += wide + gap
+        for left, wide, text in reversed(slots):
+            left = min(left, right - wide)
+            out.append(label(left, top - 6 if high_turn else bottom + 14, text, wide, 11, DIM))
+            right = left - gap
     return ''.join(out)
 
 

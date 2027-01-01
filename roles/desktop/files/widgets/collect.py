@@ -250,7 +250,7 @@ def hours_row(hours, now):
                 if when.hour % 3 == 0:
                     marks.append({'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}',
                                   'icon': hour_icon(hours, i)})
-        except (TypeError, IndexError, ValueError):
+        except (TypeError, IndexError, ValueError, OverflowError):
             continue  # an hour without a number is a gap, not the end of the curve
     return [row('', chart=chart('heat', start, start + 86400, [value for _, value in points], runs(points, 3600),
                                 marks))] if points else []
@@ -266,12 +266,12 @@ def hour_marks(hours, start, end, faces):
                 continue
             mark = {'at': at, 'temp': f"{number(hours['temperature_2m'][i]):.0f}°",
                     'icon': hour_icon(hours, i)}
-        except (TypeError, IndexError, KeyError, ValueError):
+        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
             continue
         try:  # the likeliest of the three hours it stands for
             chances = hours['precipitation_probability'][i:i + 3]
             mark['rain'] = number(min(max(finite(p) for p in chances if p is not None), 100) / 100, 2)
-        except (TypeError, IndexError, KeyError, ValueError):
+        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
             pass
         try:
             mph = number(hours['wind_speed_10m'][i])
@@ -344,20 +344,17 @@ def air_now(data):
             return None
 
     temp, feels = optional('temperature_2m'), optional('apparent_temperature')
-    try:
-        code = current['weather_code']
-        kind = ('storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86) else 'fog' if code in (45, 48)
-                else 'rain' if code >= 51 else '')
+    code, cover = optional('weather_code'), optional('cloud_cover')
+    if any(value is not None for value in (temp, feels, code, cover)):
+        kind = ('' if code is None else 'storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86)
+                else 'fog' if code in (45, 48) else 'rain' if code >= 51 else '')
         detail = [WEATHER.get(code), f'feels {feels:.0f}°' if feels is not None else None]
-        cover = optional('cloud_cover')
         if cover is None:  # the code says what the sky is
             cover = 100 if code == 3 or kind else 50 if code == 2 else 0
         scene['air'] = {'text': f'{temp:.0f}°C' if temp is not None else '—',
                         'detail': ', '.join(filter(None, detail)),
                         'cloud': min(max(cover / 100, 0), 1), 'kind': kind,
                         'heavy': code in (65, 75, 82, 95, 96, 97, 99)}
-    except (KeyError, TypeError, ValueError):
-        pass
     speed = optional('wind_speed_10m')
     if speed is not None:
         scene['wind'] = {'speed': speed, 'text': f'{speed:.0f} mph', 'gusts': ''}

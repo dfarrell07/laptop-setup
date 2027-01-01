@@ -262,6 +262,25 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(len(root.findall("polyline")), 1)  # only the forecast curve
         self.assertNotIn("now", list(root.itertext()))
 
+    def test_close_tide_captions_fit_at_both_edges(self):
+        marks = [dict(at=at, value=value, text=f"{turn} {at:02}:00", detail=f"{value}.0 ft")
+                 for at, value, turn in [(1, 4, "High"), (2, 4, "High"), (9, 0, "Low"), (10, 0, "Low")]]
+        for width, combined in product((160, 392), (False, True)):
+            with self.subTest(width=width, combined=combined):
+                hours = [dict(at=5, temp="8°")] if combined else []
+                data = scene.read_chart(dict(ROWS[2]["chart"], marks=marks, hours=hours), now=0)
+                root = ET.fromstring("<svg>" + scene.chart(data, 20, 0, width, 110, now=0) + "</svg>")
+                for high, times in ((True, ("01:00", "02:00")), (False, ("09:00", "10:00"))):
+                    left = 20 + (22 if combined and high else 0)
+                    for time in times:
+                        node, = [t for t in root.findall("text") if time in t.text]
+                        x = float(node.get("x"))
+                        self.assertGreaterEqual(x, left - .1)
+                        left = x + len(node.text) * 6.6 + 6
+                        if width == 392:
+                            self.assertTrue(node.text.endswith(" ft"))
+                    self.assertLessEqual(left - 6, 20 + width + .1)
+
     def test_tide_now_label_fits_at_right_edge(self):
         root = ET.fromstring("<svg>" + scene.chart(ROWS[2]["chart"], 20, 0, 400, 90, now=9.9) + "</svg>")
         label = root.find("text[.='now']")
