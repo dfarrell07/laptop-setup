@@ -604,8 +604,8 @@ Undo with `delegate-cron resume` and `make fleet-ensure-on`.
   `/var/lib/aide/aide.db.gz` built, which needs the sudo re-run; passes when AIDE is off). The timeout and GRUB password have no mapped
   check.
 - **Undo:**
-  - Timeout: `system_tmout: 0` and re-run; the role removes it from `/etc/profile.d/tmout.sh`, `/etc/zshrc`, `/etc/zsh/zshrc` and
-    `/etc/bash.bashrc`, so deleting the profile.d file alone is not enough.
+  - To disable the timeout, set `system_tmout: 0` and re-run the role. It removes `/etc/profile.d/tmout.sh` and the timeout lines in
+    `/etc/zshrc`, `/etc/zsh/zshrc` and `/etc/bash.bashrc` only if they still match what it wrote, keeping edited entries with a warning.
   - AIDE: `system_aide_enabled: false` and re-run removes the units and package (or `sudo systemctl disable --now aide-check.timer`).
   - Setuid scan (`system_setuid_scan_enabled`, default on, independent of AIDE): set it `false` and re-run, or
     `sudo systemctl disable --now setuid-scan.timer` and delete `/usr/local/lib/setuid-scan.sh`, `setuid-scan.{service,timer}`

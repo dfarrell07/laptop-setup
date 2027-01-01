@@ -351,7 +351,7 @@ def air_now(data):
 
     temp, feels = optional('temperature_2m'), optional('apparent_temperature')
     code, cover = weather_code(current.get('weather_code')), optional('cloud_cover')
-    if any(value is not None for value in (temp, feels, code, cover)):
+    if code is not None or cover is not None:  # Widgets.swift requires a cloud fraction whenever air is present
         kind = ('' if code is None else 'storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86)
                 else 'fog' if code in (45, 48) else 'rain' if code >= 51 else '')
         detail = [WEATHER.get(code), f'feels {feels:.0f}°' if feels is not None else None]

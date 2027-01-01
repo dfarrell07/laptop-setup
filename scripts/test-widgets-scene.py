@@ -174,12 +174,30 @@ class RenderTests(unittest.TestCase):
         for key in ("on", "off"):
             self.assertLessEqual(labels[key], top - 8)
 
-    def test_column_beside_the_key_is_left_out_whole(self):
-        hours = [dict(at=.7, temp="2°", icon="sun.max.fill", mph="4"), dict(at=5, temp="8°", mph="6")]
-        data = scene.read_chart(dict(ROWS[2]["chart"], start=0, end=10, hours=hours), 0)
-        words = set(ET.fromstring("<svg>" + scene.chart(data, 0, 0, 392, 110, 0) + "</svg>").itertext())
-        self.assertFalse({"2°", "4"} & words)
-        self.assertTrue({"8°", "6"} <= words)
+    def test_next_forecast_clears_key_and_neighbour(self):
+        now = datetime(2026, 1, 15, 11, 55).timestamp()
+        noon = now + 300
+        hours = [{"at": noon, "temp": "-12°", "icon": "cloud.bolt.rain.fill", "mph": "45", "from": 90,
+                  "shore": "on", "rain": .9},
+                 {"at": noon + 10800, "temp": "8°", "icon": "sun.max.fill", "mph": "6"}]
+        tide = dict(ROWS[2]["chart"], start=now - 7200, end=now + 26 * 3600, hours=hours,
+                    runs=[[[now - 7200, 1], [noon, 2], [now + 26 * 3600, 3]]], marks=[])
+        beach = dict(title="Beach", scene={}, rows=[dict(chart=tide)])
+        for width in (1536, 1707):
+            with self.subTest(width=width), patch("time.time", return_value=now):
+                root = ET.fromstring(scene.render(dict(cards=[beach, BOARD["cards"][1]]), width, 799))
+                labels = {t.text: float(t.get("x")) for t in root.iter(SVG + "text")}
+                self.assertTrue({"N↑", "on", "off", "-12°", "45", "8°", "6"} <= labels.keys())
+                storm, sun = [float(g.get("transform").split("(")[1].split()[0])
+                              for g in root.findall(".//*[@data-icon]")]
+                self.assertIsNotNone(root.find(".//*[@data-icon='cloud.bolt.rain.fill']"))
+                self.assertIn("rotate(270)", root.find(".//*[@class='wind']").get("transform"))
+                self.assertGreaterEqual(storm, labels["N↑"] + 18)
+                self.assertGreaterEqual(sun, labels["-12°"] + 24)
+                peak = float(root.find(f".//{SVG}polyline").get("points").split()[1].split(",")[0])
+                rain = root.find(f".//*[@class='rain']/{SVG}rect")
+                self.assertAlmostEqual(float(rain.get("x")) + 2, peak, delta=.1)
+                self.assertAlmostEqual(labels["12h"] + 11.5, peak, delta=.1)
 
     def test_wind_without_a_shore_has_no_key_and_calm_has_no_arrow(self):
         hours = [{"at": 3, "temp": "13°", "mph": "0", "from": 90}, {"at": 7, "temp": "13°", "mph": "7", "from": 180}]
@@ -473,9 +491,22 @@ class RenderTests(unittest.TestCase):
         for up, cloud, expected in [(54, .74, True), (55, .74, False), (54, .75, False)]:
             root = self.picture(sun=dict(BODY, up=up), air=dict(cloud=cloud))
             self.assertEqual(root.find(".//*[@class='reflection']") is not None, expected)
-        night = self.picture(sun=dict(BODY, up=-12, below=True, past=[[[0], []]]))
+        night = self.picture(sun=dict(BODY, up=-12, below=True, past=[[[0], []]]), air=dict(cloud=0))
         self.assertIsNotNone(night.find(".//*[@class='stars']"))
         self.assertIsNone(self.picture(air=dict(kind="fog")).find(".//*[@class='stars']"))
+
+    def test_unknown_sky_keeps_positions_without_light(self):
+        for data in ({}, dict(air=dict(text="10°C"))):
+            with self.subTest(data=data):
+                day = self.picture(sun=BODY, **data)
+                night = self.picture(sun=dict(BODY, up=-12, below=True), moon=dict(BODY, text="moonset 2h"), **data)
+                self.assertIsNotNone(day.find(f".//{SVG}circle[@stroke='#ffe0a0']"))
+                self.assertIsNotNone(night.find(f".//{SVG}circle[@stroke='#f5e9cf']"))
+                self.assertIsNone(day.find(f".//{SVG}radialGradient"))
+                self.assertIsNone(night.find(".//*[@class='stars']"))
+                self.assertNotIn("puff)", ET.tostring(day, encoding="unicode"))
+                for root in (day, night):
+                    self.assertIsNone(root.find(".//*[@class='reflection']"))
 
     def test_moonlight_follows_illumination_but_the_countdown_remains(self):
         for lit in (0, .019, .02, .25, 1):

@@ -248,7 +248,7 @@ def sky_icon(name, x, y):
     return ''.join(out) + '</g>'
 
 
-def forecast(data, x, y, width, along):
+def forecast(data, x, y, width, along, now=None):
     """Weather above the tide, rain and night behind it, local time below."""
     hours, sun = data['hours'], data['sun']
     water, sand, foot = '#8fc7d8', '#cbb08e', y + 90
@@ -278,6 +278,7 @@ def forecast(data, x, y, width, along):
         out.append(label(x, y + (12 if shore else 26), 'N↑', 20, 10, DIM))
     if shore:
         out += [label(x, y + 24, 'on', 20, 10, water), label(x, y + 36, 'off', 20, 10, sand)]
+    left = x + 20  # wind key
     for hour in hours:
         at, when = hour['at'], hour['when']
         px = along(at)
@@ -287,9 +288,14 @@ def forecast(data, x, y, width, along):
             rain = 16 * clamp(hour['rain'])
             bar = box(clamp(px - 2, x, x + width - 4), foot - rain, 4, rain, water)
             out.append('<g class="rain" opacity=".3">' + bar + '</g>')
-        # A column is whole or absent: one beside the legend would read as part of it.
-        if not x + 34 <= px <= x + width - 12:
+        # Nudge whole columns past the key and one another, without moving the rain or clock.
+        if now is not None and at < now and px - 18 < left:
+            continue  # don't push the next forecast aside for a past one
+        wide = 6 * max(len(hour['temp']), len(hour.get('mph', '')))  # 10 px type, as in fit()
+        if left + 18 + wide > x + width:
             continue
+        px = clamp(px, left + 18, x + width - wide)
+        left = px + wide
         if 'icon' in hour:
             out.append(sky_icon(hour['icon'], px - 18, y))
         out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
@@ -321,7 +327,7 @@ def chart(data, x, y, width, height, now=None):
         b, last = after
         return place(at, first + (last - first) * ((at - a) / (b - a)))
 
-    out = forecast(data, x, y, width, along) if combined else []
+    out = forecast(data, x, y, width, along, now) if combined else []
     for run in data['runs']:
         points = []
         for before, after in zip(run, run[1:]):
@@ -507,7 +513,7 @@ class Beach:
         self.out, self.held = [], []
         self.k = clamp(width / 420, 1, 1.6)
         self.air, self.wind = scene.get('air', {}), scene.get('wind', {})
-        self.cloud, self.kind = clamp(self.air.get('cloud', 0)), self.air.get('kind')
+        self.cloud, self.kind = clamp(self.air.get('cloud', 1)), self.air.get('kind')
         self.speed, self.toward = self.wind.get('speed', 0), self.wind.get('toward')
         self.across = sin(radians(self.toward or 0))
         self.sun = scene.get('sun', {})
@@ -629,7 +635,7 @@ class Beach:
                 if not self.written(x, y):
                     add(oval('#f5f5ff', x + r, y + r, 2 * r, 2 * r, self.dark * (1 - cloud) * (0.35 + scatter(i, 4) * 0.6)))
             add('</g>')
-        if cloud:
+        if 'cloud' in self.air and cloud:  # unknown weather is a grey sky, not drawn cloud
             thin = self.gradient('thin', '#fff', '#fff', .05+.13*self.light, band=True, horizontal=True)
             for i in range(int(cloud*9+.5)):
                 tall = 3 + 3*scatter(i, 24)
@@ -707,7 +713,7 @@ class Beach:
                 if illuminated:
                     add(path(f'M0 {-r}A{r} {r} 0 0 1 0 {r}A{abs(shadow)} {r} 0 0 {int(shadow<0)} 0 {-r}', '#f5e9cf'))
                 add(f'<circle r="{r}" fill="none" stroke="#f5e9cf" stroke-opacity=".4"/></g>')
-            elif below:
+            elif below or 'cloud' not in self.air:
                 add(f'<circle r="4" fill="none" stroke="{color}" stroke-width="1.5"/>')
             else:
                 sunlight = mix('#ffb27a', '#ffe9a8', self.up / 18)
