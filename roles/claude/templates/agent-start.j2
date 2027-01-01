@@ -1936,10 +1936,11 @@ revive_tries() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
+	seen=$(cat "$sdir/attempt" 2>/dev/null) # the start this call read, before anything else of the record
 	if [ "$kind" = resume ]; then
 		valid_uuid "$id" || die "usage: agent-start resume S --session-id UUID [--pid P] (a lowercase session id)" 2
 	else
@@ -1964,6 +1965,9 @@ resume_session() {
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
+	# the name may have been stopped and started again while this waited: the folder then holds another session, whose record
+	# is not the one read above (its folder, flags and conversation), and joining the two would resume one under the other's
+	[ "$(cat "$sdir/attempt" 2>/dev/null)" = "$seen" ] || { unlock; die "refused: $s was stopped and started again meanwhile"; }
 	# its conversation may have changed (a restart, /clear) since revive read it: resume the one recorded now
 	if [ -n "${REVIVE:-}" ]; then
 		id=$(head -n 1 "$sdir/conversation" 2>/dev/null)
