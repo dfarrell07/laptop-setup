@@ -1251,9 +1251,10 @@ supersede_by_running() {
 	! LIVE=$held title_taken "$2" || supersede "$1"
 }
 
-# Take back the worktree run just made and the session's state directory, for a refusal
+# Take back the worktree run just made and the session's state directory, for a refusal ($1 = nograntleft: seed_trust refused
+# and took back its own grant, so there is no trust to withdraw, and a busy state file is not retried for it)
 abort_wt() {
-	drop_worktree "$SESSION" "$wtpath" "$top" "$pair" >&2 # keeps what a check wrote there (a forced remove would delete it)
+	drop_worktree "$SESSION" "$wtpath" "$top" "$pair" "${1:-}" >&2 # keeps what a check wrote there (a forced remove would delete it)
 	rm -rf -- "$sdir"
 }
 
@@ -1660,7 +1661,7 @@ EOF4
 			die "refused: ${sub%/} does not exist at $base, or is not a plain folder of its worktree, so the session would not start inside it"
 		fi
 		seed_trust "$top" "$wtpath" "$start" 1 || {
-			abort_wt
+			abort_wt nograntleft
 			die "refused: $TRUST_WHY"
 		}
 		seed_add_trust "$pair" || {
@@ -2245,7 +2246,7 @@ hidden_work() {
 # An earlier session's result, failure note and screen under this name would read as this session's: set them aside, before its
 # first record exists (a waiter that sees the session would take the old result), and fail when one cannot be moved
 archive_results() {
-	local n stamp=$(date +%s)-$$
+	local n stamp; stamp=$(date +%s)-$$
 	[ ! -e "$result" ] || mv -- "$result" "$RESULTS/$SESSION-$stamp.md" || return 1
 	for n in failed screen; do
 		[ ! -e "$RESULTS/$SESSION.$n" ] || mv -- "$RESULTS/$SESSION.$n" "$RESULTS/$SESSION-$stamp.$n" || return 1
@@ -2253,9 +2254,9 @@ archive_results() {
 }
 
 # Remove worktree $2 of session $1 ($3 its repository, $4 the pair whose trust it got) when nothing would be lost and
-# take back its trust; otherwise keep it and say so. Only the path run made for session $1 is ever removed.
+# take back its trust (not when $5 is nograntleft); otherwise keep it and say so. Only the path run made for session $1 is ever removed.
 drop_worktree() {
-	local s=$1 wt=$2 top=$3 pair=$4 ignored hidden
+	local s=$1 wt=$2 top=$3 pair=$4 nogrant=${5:-} ignored hidden
 	case $wt in "$STATE/worktrees/$s".??????) ;; *) return 0 ;; esac
 	case ${wt##*.} in *[!A-Za-z0-9]*) return 0 ;; esac
 	[ -d "$wt" ] && [ ! -L "$wt" ] || return 0
@@ -2273,7 +2274,7 @@ drop_worktree() {
 	elif [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 refs/heads refs/remotes refs/tags 2>/dev/null)" ] &&
 		git -C "$top" worktree remove "$wt" 2>/dev/null; then
 		echo "removed worktree $wt"
-		forget_trust "$pair" "$wt" --remove "$s"
+		[ "$nogrant" = nograntleft ] || forget_trust "$pair" "$wt" --remove "$s"
 	else
 		echo "kept worktree $wt: it has changes or commits on no branch (git -C $top worktree remove $wt when done)"
 		echo "kept-worktree: $wt"
