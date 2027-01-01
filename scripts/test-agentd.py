@@ -707,8 +707,47 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         folder = self.home / '.local/state/agent-issue/claims'
         folder.mkdir(parents=True, exist_ok=True)
         (folder / '0123456789.json').write_text('{')  # take cannot read it, tick skips it and says so
+        # a stand-in for agent-issue (agentd runs it with python) that fails take and marks a tick: only the tick call writes the marker
+        marker = self.home / 'ticked'
+        real = self.home / '.local/bin/agent-issue'
+        real.write_text('import pathlib, sys\n'
+                        'if sys.argv[1] == "take":\n    sys.stderr.write("claim file 0123456789.json is unreadable\\n")\n    sys.exit(1)\n'
+                        f'if sys.argv[1] == "tick":\n    pathlib.Path("{marker}").touch()\n')
         done = self.manager('upkeep')
         self.assertIn('claim file 0123456789.json', done.stderr)
+        self.assertTrue(marker.exists(), done.stderr)  # the failed take did not keep tick from running
+
+    def test_a_failed_developer_start_leaves_a_session_it_did_not_begin(self):
+        _, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        # the name is taken by a session of the owner's, which agent-start refuses to replace
+        executable(self.home / '.local/bin/agent-start', '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n'
+                   '[ "$1" != run ] || { echo "agent-start: a session of that name was started before and is not stopped" >&2; exit 1; }\n')
+        done = self.manager('upkeep')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = (self.home / 'start.log').read_text().splitlines()
+        self.assertIn('run', [c.split()[0] for c in calls])
+        self.assertNotIn('stop', [c.split()[0] for c in calls])  # the owner's session is not stopped
+        self.assertNotEqual(self.claims()[0]['state'], 'started')
+
+    def test_a_claim_closed_while_an_earlier_one_launches_is_not_launched(self):
+        _, first = self.issue_setup()
+        tool = [sys.executable, '-I', str(self.home / '.local/bin/agent-issue')]
+        second = subprocess.run([*tool, 'add', '--repo', 'proj'], input='Another.\n', env=self.env(),
+                                capture_output=True, text=True, timeout=60).stdout.strip()
+        for ident in (first, second):
+            self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        claims = sorted(c['id'] for c in self.claims())
+        self.assertEqual(len(claims), 2, claims)
+        # while the first claim's developer starts, the owner closes the other
+        executable(self.home / '.local/bin/agent-start',
+                   '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n'
+                   f'[ "$1" != run ] || {{ for id in {" ".join(claims)}; do case "$*" in *"fix-$id"*) ;; *) {" ".join(tool)} close "$id" ;; esac; done; '
+                   'printf "session: s1\\ndir: /work/tree\\n"; }\n')
+        done = self.manager('upkeep')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        runs = [c for c in (self.home / 'start.log').read_text().splitlines() if c.startswith('run ')]
+        self.assertEqual(len(runs), 1, runs)
 
     def test_a_developer_is_not_started_outside_the_roots(self):
         self.issue_setup()
