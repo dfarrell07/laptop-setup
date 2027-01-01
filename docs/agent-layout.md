@@ -118,10 +118,6 @@ destination unclaimed by that mark. When another project takes the slot, the old
 windows moved away.
 A bare workspace named `A` is separate from `11:a`. A name like `11mail` occupies number 11.
 
-On upgrade, existing projects on workspaces 11 through 23 keep their slots even if pins have changed.
-For example, `11:demo` or a bare `11` holding windows for `demo` becomes `11:a` in place. An existing
-`11:a` can also be the old name for project `a` if its windows are there.
-
 A project without a workspace tries these in order.
 
 1. Its pin or side assignment, unless another project already owns it.
@@ -139,8 +135,8 @@ rules only in its config file.
 
 ## When it acts
 
-On the first upgrade to letter bindings, run `i3-msg restart` on i3 or `swaymsg reload` on Sway. After that,
-`$mod+Shift+r` reloads the config and replaces the daemon on either. A plain `i3-msg reload` keeps the old daemon.
+`$mod+Shift+r` reloads the config and replaces the daemon on both Sway and i3. A plain `i3-msg reload`
+keeps the old daemon. Use `i3-msg restart` to load new bindings and restart the daemon together.
 
 The daemon leaves existing windows alone. Run `agent-layout tidy` once to adopt a running desktop.
 A window that maps during startup counts as new, as does a plain terminal in which `claude` starts later.
