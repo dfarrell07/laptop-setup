@@ -457,9 +457,11 @@ esac
 echo "$*" >> "$HOME/swarm-calls"
 applied() { sed -n 's/.*"applied": *"\\([0-9a-f]*\\)".*/\\1/p' "$HOME/status.json"; }
 expect() { [ "$1" = "$(applied)" ] || { echo "error: the applied spec changed since it was read" >&2; exit 1; }; }
+expectj() { [ "$1" = "$(applied)" ] || { echo '{"result": "unverified", "agents": [], "reasons": {}}'; exit 1; }; }
 case "$*" in
 "status --json") cat "$HOME/status.json"; [ ! -f "$HOME/switch.json" ] || mv "$HOME/switch.json" "$HOME/status.json" ;;
 "ensure --plan --json") cat "$HOME/plan.json"; exit "$(cat "$HOME/json.rc")" ;;
+"ensure --plan --json --expect-applied "*) expectj "$5"; cat "$HOME/plan.json"; exit "$(cat "$HOME/json.rc")" ;;
 "ensure --plan --expect-applied "*) expect "$4"; cat "$HOME/plan.txt"; exit "$(cat "$HOME/plan.rc")" ;;
 "ensure --plan") cat "$HOME/plan.txt"; exit "$(cat "$HOME/plan.rc")" ;;
 "ensure --expect-applied "*) expect "$3"; echo "ensure ran" ;;
@@ -2009,8 +2011,18 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('ensure: off (agent_swarm_ensure_enabled: false', out)
         self.assertRegex(out, r'review +scheduled +claude/personal +-')
         self.assertRegex(out, r'health +standing +claude/personal2 +missing +claude-personal2-notes-health')
-        self.assertEqual(self.swarm_calls(), ['status --json', 'ensure --plan --json'])  # never a run
+        self.assertEqual(self.swarm_calls(), ['status --json', f'ensure --plan --json --expect-applied {self.DIGEST}'])  # never a run
         self.assertFalse(self.marker.exists())
+
+    def test_fleet_status_of_a_spec_applied_between_its_two_reads_shows_no_rows(self):
+        self.swarm_stub()
+        (self.home / 'switch.json').write_text(json.dumps({'machine': 'testhost', 'applied': 'cd' * 32, 'errors': [], 'agents': []}))
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('the applied spec changed while this was read', result.stderr)
+        self.assertNotRegex(result.stdout, r'health +standing')  # the rows would join two specs
+        self.assertNotIn('ensure plan:', result.stdout)
+        self.assertEqual(self.manager('fleet', 'status').returncode, 0, 'the next read is of the new spec')
 
     def test_fleet_status_shows_the_state_of_dropped_sessions(self):
         self.swarm_stub(plan={'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
@@ -2039,7 +2051,8 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
                         json_rc=1)
         result = self.manager('fleet', 'status')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('ensure-starts.json is damaged: no agent is started until it is removed', result.stdout)
+        self.assertIn('ensure-starts.json is damaged: inspect the affected agents', result.stdout)
+        self.assertNotIn('no agent is started', result.stdout)  # one damaged entry holds back its own agent, not the rest
         self.assertIn('agent-start stalled gives no answer', result.stdout)
         self.assertRegex(result.stdout, r'x +standing +claude/personal +blocked +s\n    a session of that name')
         self.assertIn('ensure plan: failed (exit 1)', result.stdout)
