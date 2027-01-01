@@ -378,19 +378,18 @@
 # --- Verify ---
 - name: Confirm oc exported to host shell
   ansible.builtin.stat:
-    path: "{{ ansible_env.HOME }}/.local/bin/oc"
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ ansible_env.HOME }}/.local/bin/oc"
+    - /run/host/usr/local/bin/oc
+    - /run/host/usr/bin/oc
   register: container_oc_export_stat
   when: container_host_exec.stat.exists and container_oc_installed | default(true)
 
-- name: Confirm host does not already provide oc
-  ansible.builtin.stat:
-    path: /run/host/usr/local/bin/oc
-  register: container_oc_host_stat
-  when: container_host_exec.stat.exists and container_oc_installed | default(true)
-
-- name: Assert oc host wrapper exists
+- name: Assert oc is available on the host
   ansible.builtin.assert:
-    that: container_oc_export_stat.stat.exists or container_oc_host_stat.stat.exists
+    that: container_oc_export_stat.results | selectattr('stat.exists') | list | length > 0
     fail_msg: >-
       oc was not exported to {{ ansible_env.HOME }}/.local/bin —
       distrobox-export may have failed or the path is not writable.
@@ -419,7 +418,7 @@
       === Container Provisioning Summary ===
       packages     : {{ 'skipped (no packages)' if container_dnf_result.skipped | default(false) else ('OK' if container_dnf_result.rc | default(-1) == 0 else 'FAILED (rc=' + (container_dnf_result.rc | default(-1) | string) + ')') }}
       oc client    : {{ container_oc_version.stdout | default('not installed') | trim }}
-      oc host wrap : {{ '~/.local/bin/oc present' if container_oc_export_stat.stat.exists | default(false) else ('N/A (oc not installed)' if not (container_oc_installed | default(true)) else ('N/A (Toolbx)' if not container_host_exec.stat.exists else 'N/A (host provides oc)')) }}
+      oc host wrap : {{ '~/.local/bin/oc present' if container_oc_export_stat.results[0].stat.exists | default(false) else ('N/A (oc not installed)' if not (container_oc_installed | default(true)) else ('N/A (Toolbx)' if not container_host_exec.stat.exists else 'N/A (host provides oc)')) }}
       golangci-lint: {{ 'OK' if container_golangci_lint_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else 'already installed') if container_golangci_lint_result.skipped | default(false) else 'FAILED (rc=' + (container_golangci_lint_result.rc | default(-1) | string) + ')') }}
       subctl       : {{ 'OK' if container_subctl_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else 'already installed') if container_subctl_result.skipped | default(false) else 'FAILED (rc=' + (container_subctl_result.rc | default(-1) | string) + ')') }}
       Host podman  : {{ container_host_podman.stdout | default('not available') | trim }}

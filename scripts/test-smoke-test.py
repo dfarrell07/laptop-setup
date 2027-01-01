@@ -404,6 +404,7 @@ class SmokeTests(unittest.TestCase):
             export.parent.mkdir(parents=True)
             for enabled, content, expected in [
                 (False, None, 'SKIP'), (True, None, 'FAIL'),
+                (False, 'MY_SETTING=keep\n', 'SKIP'),
                 (True, 'DOCKER_HOST=unix://${XDG_RUNTIME_DIR}/podman/podman.sock\nKIND_EXPERIMENTAL_PROVIDER=podman\n', 'PASS'),
                 (True, 'NOT_DOCKER_HOST=remote\nNOT_KIND_EXPERIMENTAL_PROVIDER=podman\n', 'FAIL'),
             ]:

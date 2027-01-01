@@ -67,6 +67,26 @@ class GitReposSkipTests(unittest.TestCase):
     def local_repo(self):
         return {'url': f'file://{self.bare}', 'dest': 'local/repo', 'category': 't'}
 
+    def test_repo_recovery_checks_detached_head_ignored_files_and_worktrees(self):
+        undo = (ROOT / 'docs/rollout-recovery.md').read_text().split('## repos\n')[1].split('## containers\n')[0]
+        commands = dict(re.findall(r'`git -C <dir> (log|status|worktree) ([a-zA-Z =-]+)`', undo))
+        clone = self.home / 'clone'
+        git('clone', '-q', str(self.bare), str(clone))
+
+        def check(command):
+            return subprocess.check_output(['git', command, *commands[command].split()], text=True, cwd=clone,
+                                           env={**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
+
+        self.assertFalse(check('log'))
+        git('checkout', '-q', '--detach', cwd=clone)
+        git('commit', '--allow-empty', '-qm', 'only here', cwd=clone)
+        self.assertTrue(check('log'))
+        (clone / '.git/info/exclude').write_text('private\n')
+        (clone / 'private').touch()
+        self.assertIn('private', check('status'))
+        git('worktree', 'add', '--detach', str(self.home / 'extra'), cwd=clone)
+        self.assertIn('extra', check('worktree'))
+
     def assert_skipped_cleanly(self, result, warning):
         out = ' '.join(result.stdout.split())  # either stdout callback, wrapped or not
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -113,6 +133,63 @@ class GitReposSkipTests(unittest.TestCase):
             result = subprocess.run(['git', 'config', '--local', '--get', 'laptop.repoHooks'],
                                     cwd=self.home / 'src' / dest, capture_output=True, text=True)
             self.assertEqual(result.stdout.strip(), '.githooks' if dest == 'right' else '', dest)
+
+    def test_origin_matches_forge_spellings_and_global_rewrites_only(self):
+        url = 'https://gitlab.example/group/repo'
+        plain = 'alice@build:src/project.git'
+        cases = [('scp', url, 'git@gitlab.example:group/repo.git'),
+                 ('ssh', url, 'ssh://git@gitlab.example/group/repo.git'),
+                 ('global', url, 'git@mirror.example:group/repo'),
+                 ('exact', plain, plain),
+                 ('other-host', url, 'git@other.example:group/repo.git'),
+                 ('other-user', url, 'alice@gitlab.example:group/repo.git'),
+                 ('other-ssh-user', plain, 'bob@build:src/project.git'),
+                 ('absolute', 'git@build:src/project.git', 'ssh://git@build/src/project.git'),
+                 ('local-rewrite', url, 'https://elsewhere.example/group/repo')]
+        repos = []
+        for dest, configured, origin in cases:
+            clone = self.home / 'src' / dest
+            git('init', '-q', str(clone))
+            git('remote', 'add', 'origin', origin, cwd=clone)
+            if dest == 'local-rewrite':
+                # A checkout's own config must not decide what the configured repository is.
+                git('config', 'url.https://elsewhere.example/.insteadOf', 'https://gitlab.example/', cwd=clone)
+            repos.append({'url': configured, 'dest': dest})
+        with (self.home / '.gitconfig').open('a') as config:
+            config.write('[url "git@mirror.example:"]\n\tinsteadOf = https://gitlab.example/\n')
+        kept = self.kept_by_probe(
+            repos, only=('Check existing repository origins', 'Set available repo destinations fact'),
+            git_repos_clone_results={'results': [{'item': r, 'changed': False, 'failed': False} for r in repos]},
+            git_repos_filtered="{{ git_repos_list | selectattr('dest', 'in', git_repos_available_dests) | list }}")
+        self.assertEqual(kept, ['scp', 'ssh', 'global', 'exact'])
+
+    def test_only_matching_checkouts_get_fork_remote_changes(self):
+        repos = []
+        for dest in ('different', 'missing', 'multiple', 'conflict', 'matching'):
+            clone = self.home / 'src' / dest
+            repo = dict(self.local_repo(), dest=dest, extra_remotes=[{'name': 'fork', 'url': 'new'}])
+            repos.append(repo)
+            git('clone', '-q', repo['url'], str(clone))
+            if dest == 'different':
+                # A local path without the .git suffix can be a separate repository.
+                git('remote', 'set-url', 'origin', repo['url'].removesuffix('.git'), cwd=clone)
+            elif dest == 'missing':
+                git('remote', 'remove', 'origin', cwd=clone)
+            elif dest == 'multiple':
+                git('remote', 'set-url', '--add', 'origin', 'unrelated', cwd=clone)
+            elif dest == 'conflict':
+                repos.append(dict(repo, url=f'file://{self.home}/other'))
+            git('remote', 'add', 'fork', 'original', cwd=clone)
+            git('remote', 'set-url', '--push', 'fork', 'private', cwd=clone)
+        result = self.run_role(repos, git_repos_pull=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for repo in repos:
+            dest = repo['dest']
+            with self.subTest(dest=dest):
+                for flag, old in [([], 'original'), (['--push'], 'private')]:
+                    url = subprocess.check_output(['git', 'remote', 'get-url', *flag, 'fork'],
+                                                  cwd=self.home / 'src' / dest, text=True)
+                    self.assertEqual(url.strip(), 'new' if dest == 'matching' else old)
 
     def test_match_user_applies_to_both_ssh_lookups(self):
         (self.home / '.ssh/config').write_text('Host fixture\n  HostName 127.0.0.1\n'
