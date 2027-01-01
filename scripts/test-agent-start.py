@@ -2264,6 +2264,14 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [])
         self.assertFalse((self.state() / 'claude-work-my_proj-t1').exists())
 
+    def test_help_synopsis_lists_every_public_command(self):
+        synopsis = self.start('--help').stdout.split('\n\n', 1)[0]
+        dispatcher = (self.out / 'agent-start').read_text().rsplit('\ncase ${1:-} in\n', 1)[1]
+        commands = {name.strip() for arm in re.findall(r'^([^\s][^\n)]*)\)', dispatcher, re.M)
+                    for name in arm.split('|') if name.strip()[0].isalpha()}
+        listed = set(re.findall(r'(?:agent-start |\| )([a-z][a-z0-9-]*)\b', synopsis))
+        self.assertFalse(commands - listed, commands - listed)
+
     def test_help(self):
         result = self.start('--help')
         self.assertEqual(result.returncode, 0)

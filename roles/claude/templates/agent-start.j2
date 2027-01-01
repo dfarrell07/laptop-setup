@@ -138,9 +138,10 @@ usage: agent-start run --pair HARNESS/ACCOUNT (--content open|internal|personal|
        agent-start resume S --session-id UUID [--pid P]
        agent-start restart S --handoff FILE [--pid P [--transcript T --size N]]
        agent-start wait S [--timeout SECONDS]
-       agent-start list | status S | attach S | stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S
+       agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S
        agent-start reap [--older-than 12h | --ended-only] [--dry-run]
        agent-start revive [S] [--dry-run]
+       agent-start help
 
 run      start the harness in detached tmux in D with the prompt file's text as its first message, and print
          the session name S (<pair>-<dir>-<name>). Pairs: claude/personal, claude/work, codex/work,
