@@ -78,7 +78,7 @@ class RenderTests(unittest.TestCase):
             return scene.render(dict(cards=[beach]), 1280, 120)
 
         expected = draw([alert])
-        self.assertEqual(list(ET.fromstring(expected).itertext()), ["Beach", "Weather warning", "Sea Water 12°C"])
+        self.assertEqual(list(ET.fromstring(expected).itertext()), ["Beach", "Weather warning", "Modelled water 12°C · cold water"])
         for empty in (dict(chart=None), sample, dict(body=[sample]), dict(text="  ")):
             with self.subTest(empty=empty):
                 self.assertEqual(draw([empty, alert]), expected)
@@ -165,6 +165,46 @@ class RenderTests(unittest.TestCase):
         self.assertIn("rotate(0)", root.find(".//*[@class='wind']").get("transform"))  # from south, points north
         self.assertIsNotNone(root.find(f".//*[@class='rain']/{SVG}rect[@height='12.0']"))  # 75% of 16 px
         self.assertIsNotNone(root.find(f".//{SVG}polyline"))
+
+    def test_rain_stops_above_low_tide_captions(self):
+        hours = [dict(at=5, temp="8°", rain=1)]
+        marks = [dict(at=5, value=0, text="Low 04:00")]
+        tide = scene.read_chart(dict(ROWS[2]["chart"], marks=marks, hours=hours), 0)
+        root = ET.fromstring("<svg>" + scene.chart(tide, 0, 0, 392, 110, 0) + "</svg>")
+        bar = root.find(".//*[@class='rain']/rect")
+        caption = root.find("text[.='04:00']")
+        self.assertLessEqual(float(bar.get("y")) + float(bar.get("height")),
+                             float(caption.get("y")) - float(caption.get("font-size")))
+
+    @patch("time.time", return_value=5)
+    def test_tide_strip_labels_time_and_wind_with_or_without_a_shore(self, _):
+        for height, shore in product((799, 1080), (None, "on")):
+            with self.subTest(height=height, shore=shore):
+                hours = [dict(at=7, temp="8°", mph="14", shore=shore)]
+                beach = dict(scene={}, rows=[dict(text="Tide", chart=dict(ROWS[2]["chart"], hours=hours))])
+                root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, height))
+                self.assertTrue({"now", "mph", "14", "Predicted ft MLLW"} <= set(root.itertext()))
+
+    def test_daily_forecasts_keep_the_icon_and_temperatures_together(self):
+        days = [dict(name=name, icon=collect.icon(code), low=i, high=10 + i)
+                for i, (name, code) in enumerate(zip(("Mon", "Tue", "Wed", "Thu", "Fri"), (0, 2, 61, 95, 71)))]
+        for width in (260, 392):
+            with self.subTest(width=width):
+                row, = scene.draw_rows(scene.read_rows([dict(days=days)], 0), 0, width, 0)
+                root = ET.fromstring("<svg>" + row.svg + "</svg>")
+                icons = root.findall(".//*[@data-icon]")
+                self.assertEqual([icon.get("data-icon") for icon in icons], [day["icon"] for day in days])
+                labels = root.findall("text")
+                self.assertEqual(len(labels), 10)
+                for i, icon in enumerate(icons):
+                    name, temp = labels[2 * i:2 * i + 2]
+                    self.assertEqual(name.text, days[i]["name"])
+                    self.assertIn(f"{i}°", temp.text)
+                    self.assertIn(f"{10 + i}°", temp.text)
+                    if width == 392:
+                        left = i * width / 5
+                        for x in (icon.get("transform").split("(")[1].split()[0], name.get("x"), temp.get("x")):
+                            self.assertTrue(left - .1 <= float(x) < left + width / 5)
 
     def test_wind_key_clears_a_high_tide_at_the_left_edge(self):
         data = dict(ROWS[2]["chart"], runs=[[[0, 4], [10, 1]]], hours=[dict(at=5, temp="12°", shore="on")])
@@ -400,11 +440,12 @@ class RenderTests(unittest.TestCase):
         words = list(root.itertext())
         for title in ("low", "range", "high", "now"):
             self.assertEqual(words.count(title), 2)
-        for text in ("Seasonal catch chances", "↑", "↓", "−", *(r["detail"] for r in rows if "columns" in r)):
+        for text in ("Seasonal catch chances", "↑", "↓", *(r["detail"] for r in rows if "columns" in r)):
             self.assertIn(text, words)
         row = next(g for g in root.iter(SVG + "g") if g.find(f"{SVG}text[.='coquina']") is not None)
-        bar, mark = row.find(SVG + "rect"), row.find(SVG + "circle")
-        self.assertAlmostEqual(float(mark.get("cx")), float(bar.get("x")) + float(bar.get("width")) / 2, delta=.1)
+        self.assertEqual(list(row.itertext()), ["coquina", "22%"])
+        self.assertIsNone(row.find(SVG + "rect"))
+        self.assertIsNone(row.find(SVG + "circle"))
 
     def test_tide_turn_drops_direction_but_keeps_the_reading(self):
         tide = dict(TIDE, station="Station")
@@ -535,7 +576,7 @@ class RenderTests(unittest.TestCase):
         self.assertLess(words.index("Alert"), words.index("low in 4h"))
         labels = {node.text: node.get("x") for node in root.iter(SVG + "text")}
         self.assertEqual(labels["low in 4h"], labels["Alert"])
-        for text in ("low in 4h", "model seas 1.6 ft", "Water 12°C", "High 02:08"):
+        for text in ("low in 4h", "model seas 1.6 ft", "Modelled water 12°C", "High 02:08"):
             self.assertIn(text, " ".join(words))
 
     def test_wind_and_weather(self):
@@ -558,6 +599,28 @@ class RenderTests(unittest.TestCase):
             self.assertIn(waves["text"], list(root.itertext()))
             self.assertEqual(any(node.get("id", "").endswith("breaker") for node in root.iter()), height == 0.1)
             self.assertEqual("breaks" in waves, height == 0.1)
+
+    @patch("time.time", return_value=50)
+    def test_tide_datum_and_estimate_in_both_layouts(self, _):
+        for height, curve in product((799, 1080), ([], [(0, 1), (100, 3)])):
+            with self.subTest(height=height, curve=curve):
+                data = collect.tide_now([(0, 1, "L"), (100, 3, "H")], curve, 50)
+                root = ET.fromstring(scene.render(dict(cards=[dict(scene=data)]), 1280, height))
+                words = " ".join(root.itertext())
+                self.assertIn("Predicted ft MLLW", words)
+                self.assertIn("2.0 ft", words)
+                self.assertEqual("estimated" in words, not curve)
+
+    def test_modelled_water_and_cold_threshold_in_each_layout(self):
+        for height, year, temp in product((799, 1080), (False, True), (12, 15, 15.1)):
+            with self.subTest(height=height, year=year, temp=temp):
+                data = dict(water_c=temp, waves=WAVES)
+                if year:
+                    data["water"] = dict(YEAR, now=temp, text=f"{temp:.0f}°C")
+                root = ET.fromstring(scene.render(dict(cards=[dict(scene=data)]), 1280, height))
+                words = " ".join(root.itertext()).lower()
+                self.assertIn("modelled", words)
+                self.assertEqual("cold water" in words, temp <= 15)
 
     def test_water_measurements(self):
         tide = {"height": 3, "low": 0, "high": 6, "from": 1, "to": 5, "rising": True, "level": "3 ft",

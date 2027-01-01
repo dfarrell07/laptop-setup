@@ -4,12 +4,14 @@ output as the background (swaybg), so it lies under every window and clicks pass
 
 Usage: linux_widgets.py CONFIG.json OUT.json
 """
+import contextlib
 import fcntl
 import importlib.util
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -75,8 +77,19 @@ def redraw(screens, config_path, out):
         except (OSError, ValueError) as error:  # the last good one stays, and a new output still gets it
             print(f'not read: {error!r}', file=sys.stderr)
         screens.show(screens.board, found)  # none yet is drawn as "No data", not as nothing
-    except subprocess.CalledProcessError:
-        return False
+    except subprocess.CalledProcessError as error:
+        if path := os.environ.get('SWAYSOCK'):
+            if not Path(path).exists():
+                return False
+            try:
+                with socket.socket(socket.AF_UNIX) as probe:
+                    probe.settimeout(1)
+                    probe.connect(path)
+            except (FileNotFoundError, ConnectionRefusedError):
+                return False
+            except OSError:
+                pass  # other failures may be temporary
+        print(f'swaymsg failed: {error!r}', file=sys.stderr)
     except Exception as error:  # one slow swaymsg or bad reading must not end the desktop's picture
         print(f'not drawn: {error!r}', file=sys.stderr)
     return True
@@ -89,44 +102,69 @@ def renderer():
     return module.render
 
 
+@contextlib.contextmanager
+def exit_deferred():
+    """Hold a SIGTERM back until the block ends. A handler, not a signal mask, which a child would inherit."""
+    asked = []
+    before = signal.signal(signal.SIGTERM, lambda *args: asked.append(args))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+        if asked:
+            signal.raise_signal(signal.SIGTERM)
+
+
 class Screens:
     """One swaybg per output. A new one is laid over the old before that goes, so the desktop never flashes."""
 
     def __init__(self, directory, background, render):
         self.directory, self.background, self.render = directory, background, render
         self.shown = {}  # output -> ((svg, area, background), swaybg)
+        self.pending = {}  # also closed if sway reloads during startup
+        self.retiring = []  # reachable by close() until reaped
         self.board = None  # the last one read
 
     def show(self, board, found):
-        replaced = []
-        try:
-            self.lay(board, found, replaced)
-        finally:  # one output's failure must not leave another's old swaybg running
-            if replaced:
-                time.sleep(1)  # the new picture is up by now
-                stop(replaced)
-
-    def lay(self, board, found, replaced):
         for area in found:
             name = area[0]
-            svg = self.render(board, area[6], area[7], area[3])
-            old = self.shown.get(name)
-            picture = (svg, area, self.background)
-            if old and old[0] == picture and old[1].poll() is None:
-                continue
-            path = self.directory / f'{name.replace("/", "_")}.png'
-            draw(svg, path, area, self.background)
-            bg = subprocess.Popen(['swaybg', '-o', name, '-i', str(path), '-m', 'fill'],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.shown[name] = (picture, bg)
-            if old:
-                replaced.append(old[1])
+            try:
+                picture = (self.render(board, area[6], area[7], area[3]), area, self.background)
+                old = self.shown.get(name)
+                if old and old[0] == picture and old[1].poll() is None:
+                    continue
+                path = self.directory / f'{name.replace("/", "_")}.png'
+                draw(picture[0], path, area, self.background)
+                with exit_deferred():  # never a swaybg that close() does not know of
+                    bg = subprocess.Popen(['swaybg', '-o', name, '-i', str(path), '-m', 'fill'],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self.pending[name] = (picture, bg)
+            except Exception as error:
+                print(f'{name} not drawn: {error!r}', file=sys.stderr)
+        if self.pending:
+            time.sleep(1)  # let all replacements start before retiring any old picture
         lit = {area[0] for area in found}
-        replaced += [self.shown.pop(name)[1] for name in list(self.shown) if name not in lit]
+        for name in self.shown.keys() - lit:
+            self.retiring.append(self.shown[name][1])
+            del self.shown[name]
+        for name, (picture, bg) in self.pending.items():
+            if bg.poll() is not None:
+                print(f'{name}: swaybg exited during startup', file=sys.stderr)
+                continue
+            if name in self.shown:
+                self.retiring.append(self.shown[name][1])
+            self.shown[name] = (picture, bg)
+        self.pending.clear()
+        stop(self.retiring)
+        self.retiring.clear()
 
     def close(self):
-        stop([bg for _, bg in self.shown.values()])
-        self.shown = {}
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second reload must not cut the clean-up short
+        for screens in (self.shown, self.pending):
+            stop([bg for _, bg in screens.values()])
+            screens.clear()
+        stop(self.retiring)
+        self.retiring.clear()
 
 
 def stop(processes):
