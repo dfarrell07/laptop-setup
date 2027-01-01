@@ -17,6 +17,8 @@ fixed = (f'# {header}\n# Auto-logout after 10 minutes of inactivity (CIS 5.5.5 r
          'readonly TMOUT=600\nexport TMOUT\n')
 script = (f'# {header}\n# Auto-logout after inactivity (CIS 5.5.5 requires <=900s). Override system_tmout in config.yml.\n'
           'readonly TMOUT={}\nexport TMOUT\n')
+# Fedora zsh may already have sourced profile.d/tmout.sh. Keep typeset at column one for verification.
+zguard = '[[ ${(t)TMOUT-} == *readonly* ]] ||'
 zline = 'typeset -xr TMOUT={}  # CIS 5.5.5'
 old_zline = 'TMOUT={}; export TMOUT  # CIS 5.5.5'
 readonly = 'readonly TMOUT={}  # CIS 5.5.5'
@@ -76,6 +78,8 @@ def startup(path, *forms, blocked=False):
         if ours(line, *forms):
             if position is None:
                 position = len(kept)
+        elif path == zsh and line == zguard and i + 1 < len(lines) and ours(lines[i + 1], zline):
+            continue  # Only the guard immediately before our typeset belongs to us.
         elif path == bash and line == export and i and ours(lines[i - 1], readonly):
             continue  # Only the export accompanying an old assignment belongs to us.
         else:
@@ -92,6 +96,8 @@ def startup(path, *forms, blocked=False):
                 kept.append('')
             position = len(kept) - 1
         kept.insert(position, forms[0].format(seconds))
+        if path == zsh:
+            kept.insert(position, zguard)
     write(path, text, '\n'.join(kept))
     return True
 
