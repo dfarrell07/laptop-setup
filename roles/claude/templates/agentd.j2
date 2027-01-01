@@ -161,7 +161,7 @@ EOF
 }
 
 die() { echo "agentd: $1" >&2; exit "${2:-1}"; }
-abspath() { (cd "$1" 2>/dev/null && pwd -P); }
+abspath() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); } # -P: a link before a .. is resolved first, as the harness's open does
 pybin() {
 	if [ -x "$PY" ]; then echo "$PY"; else command -v python3 || die "python3 is not installed"; fi
 }
@@ -344,6 +344,12 @@ inside_roots() {
 	return 1
 }
 
+# The top folder of the git repository that holds folder $1, links resolved (nothing when it is in none)
+repo_top() {
+	local top
+	top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && abspath "$top"
+}
+
 # F, links resolved: a regular file directly in prompts/, the one folder the manager may write. Sets prompt
 prompt_file() {
 	local rp
@@ -402,7 +408,7 @@ headless_run() {
 		[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 		dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 		# delegate snapshots the whole repository, so its top folder must be inside the roots too
-		top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && top=$(abspath "$top") ||
+		top=$(repo_top "$dir") ||
 			die "refused: --dir $dir is not in a git repository (without --dir the run starts in an empty folder)"
 		inside_roots "$dir" && inside_roots "$top" || die "refused: --dir $dir is not inside $ROOTS (agentd_roots)"
 		work=$dir
@@ -468,7 +474,7 @@ headless_list() {
 }
 
 start() {
-	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login seen='' got
+	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login seen='' got top
 	manager_only start # only the manager starts bypass agents
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -512,6 +518,10 @@ start() {
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	inside_roots "$dir" || die "refused: --dir $dir is not inside $ROOTS (agentd_roots)"
+	# the new worktree holds the whole repository, so its top folder must be inside the roots too (a root within a larger repository)
+	if top=$(repo_top "$dir"); then
+		inside_roots "$top" || die "refused: --dir $dir is in a repository whose top folder $top is not inside $ROOTS (agentd_roots)"
+	fi
 	# The legacy --group form never asks agent-start whether a folder holds work data, and every pair start allows is
 	# personal, so the folder must read as not internal (a work account is the only pair that takes internal data)
 	if [ -n "$group" ]; then
