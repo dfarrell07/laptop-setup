@@ -89,6 +89,10 @@ def startup(path, *forms, blocked=False):
             if kept[-1:] != ['']:
                 kept.append('')
             position = len(kept) - 1
+        early_exit = r'(?:return|exit)(?:\s+[^\s;&|]+)?(?:\s*;)?(?:\s+#.*)?'
+        if path == bash and any(re.fullmatch(early_exit, line.rstrip()) for line in kept[:position]):
+            warnings.append(f'{path} exits before the TMOUT block')
+            return False
         kept.insert(position, forms[0].format(seconds))
     write(path, text, '\n'.join(kept))
     return True
