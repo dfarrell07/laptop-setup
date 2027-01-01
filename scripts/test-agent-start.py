@@ -2122,6 +2122,40 @@ class AgentStartLocks(AgentStartBase):
         self.assertEqual(self.sessions(), [S])
         self.assertTrue(sdir.exists())
 
+    def test_a_reap_that_waited_for_the_lock_leaves_a_session_the_swarm_took_in_the_meantime(self):
+        # reap chose an ended ordinary session, then waited for the lock: a swarm session started under the same name in that
+        # wait is the swarm's to keep (stop alone ends it), though its pane ended as well
+        sdir = self.state() / S
+        self.started(name='t1')
+        self.assertEqual(self.tmux('kill-server').returncode, 0)  # the session has ended
+        self.assertTrue(sdir.is_dir())
+        wanting = self.bin / 'wanting'
+        for tool in ('flock', 'ln'):  # how the two kinds of lock are taken: the marker says reap is asking for it
+            real = shutil.which(tool)
+            if real:
+                (self.bin / tool).write_text(f'#!/bin/sh\n: >"{wanting}"\nexec "{real}" "$@"\n')
+                (self.bin / tool).chmod(0o755)
+        if sys.platform.startswith('linux'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lock.close
+        else:
+            (self.state() / 'lock').symlink_to(str(os.getpid()))
+            release = (self.state() / 'lock').unlink
+        reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--ended-only'], env=self.env(), cwd=self.work,
+                                   stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertTrue(wait_for(wanting.exists, 60), 'reap never asked for the lock')
+            with open(sdir / 'meta', 'a') as meta:
+                meta.write('via=swarm\n')
+            (sdir / 'meta.sum').write_text(self.digest(sdir))
+        finally:
+            release()
+        out = reaping.communicate(timeout=60)[0]
+        self.assertEqual(reaping.returncode, 0, out)
+        self.assertNotIn('reaping ', out)
+        self.assertTrue(sdir.is_dir(), out)
+
     def test_the_lock_wait_is_configurable_and_long_by_default(self):
         self.state().mkdir(parents=True)
         if sys.platform.startswith('linux'):

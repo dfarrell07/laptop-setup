@@ -2868,7 +2868,7 @@ reap() {
 		load_live
 		now=$(date +%s)
 		why=''
-		if [ -f "$STATE/$s/meta" ] && ! kept "$s"; then why=$(reap_reason "$s"); fi
+		if [ -f "$STATE/$s/meta" ] && ! kept "$s" && ! swarm_owned "$s"; then why=$(reap_reason "$s"); fi
 		if [ -z "$why" ]; then unlock; lock_yield; continue; fi
 		echo "reaping $s ($why)"
 		cleanup "$s" || { unlock; lock_yield; continue; }
