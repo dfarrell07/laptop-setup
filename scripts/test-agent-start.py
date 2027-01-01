@@ -7181,6 +7181,15 @@ class AgentStartContent(AgentStartBase):
             self.assertIn('does not take personal data, and data-group reads', result.stderr, word)
             self.assertIn(word, result.stderr, word)
 
+    def test_a_legacy_group_work_launch_asks_about_the_folder_it_starts_in_once(self):
+        self.says('internal')
+        self.started('claude/work', 'work', extra=['--keep'])
+        asked = self.home / 'asked'
+        self.data_group.write_text(f'#!/bin/sh\necho "$2" >> {asked}\necho internal\n')
+        result = self.start('_launch', str(self.forge('claude-work-my_proj-t1')), cwd=self.dir)  # the recorded folder
+        self.assertNotIn('data-group reads', result.stderr)  # it goes on to start the harness, which this harness lacks the env for
+        self.assertEqual(asked.read_text().splitlines().count(str(self.dir)), 1)
+
     def test_launch_checks_the_internal_rule_again_from_the_state(self):
         self.says('open')
         self.started('claude/personal', content='open')
