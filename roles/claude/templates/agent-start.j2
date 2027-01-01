@@ -1791,7 +1791,12 @@ EOF4
 	} > "$sdir/env.new"
 	seal "$sdir" env "$sdir/env.new"
 
-	spawn_tmux || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
+	spawn_tmux || {
+		# tmux may have made the session before it failed: one the cleanup cannot end stands, and only a 124 keeps agentd's claim
+		cleanup "$SESSION" >/dev/null 2>&1 ||
+			die "could not start tmux session $SESSION; left in place: $SESSION (agent-start status $SESSION)" 124
+		die "could not start tmux session $SESSION"
+	}
 	unlock
 	log "run $SESSION pair=$pair${content:+ content=$content} group=$group mode=$MODE${VIA:+ via=$VIA} dir=$dir start=$start prompt=$prompt"
 
@@ -1860,7 +1865,7 @@ launch_wait() {
 			PROBE_SECS=$left probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || rc=$?
 			# 125: no python3 to bound it, which says nothing of the session; 124: no answer in time, and the limit is near. Any other
 			# failure (1 is also a connection error) ends the wait only when a listing shows the session gone
-			[ "$rc" = 0 ] || [ "$rc" = 125 ] || [ "$rc" = 124 ] || ! session_absent "$2" || break
+			[ "$rc" = 0 ] || [ "$rc" = 125 ] || [ "$rc" = 124 ] || ! PROBE_SECS=$left session_absent "$2" || break
 			[ "$rc" != 124 ] || break
 		}
 	done
@@ -1983,6 +1988,9 @@ relaunch_or_roll_back() {
 	# only if the new harness is gone: a slow launch may still start under the new id
 	asked_limit
 	live_within "$ASKED_SECS" || exit $? # no answer in time (124): the same
+	# one that runs (the session stands without an exit note, at a login screen or slow to start) is not rolled back: the check's
+	# own exit stands, with no lock wait and no advice that would end it
+	if alive "$2" && [ ! -e "$1/exited" ]; then LOCK_WAIT=$was; exit "$erc"; fi
 	# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale. Under the
 	# lock, and only while this launch's attempt ($5) is the session's: a later start or restart has a conversation of its own
 	if [ -n "$4" ]; then
