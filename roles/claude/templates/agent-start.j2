@@ -1404,6 +1404,47 @@ check_report() {
 		"$(trust_state "$3")" "${ADD_TRUST_STATE:+ add_trust=$ADD_TRUST_STATE}" "${GUESSED:+ guessed=1}"
 }
 
+# A launch that settled: its session must be up and must not have written an exit note. Run after the launch settles and again
+# after its screen was read and confirmed, which takes seconds a harness can end in. Ends the run with a report when not
+# (run's own variables: sdir, SESSION, HARNESS)
+check_up_after_launch() {
+	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up (a harness that
+	# just ended wrote its note before its session went, hence the second look)
+	local up=0
+	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
+	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
+		log "failed $SESSION: tmux gave no answer"
+		die "$SESSION: tmux did not answer within $ASKED_SECS s, so the session is left as it is (agent-start status $SESSION)" 124
+	fi
+	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
+		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
+		log "failed $SESSION: gone right after it began"
+		die "$SESSION failed: it ended before it was up"
+	fi
+	if [ -e "$sdir/exited" ]; then
+		sleep 0.2 # its last screen
+		local exrc exmeta # read now: the cleanup below removes the note, and the record must be the one this launch wrote
+		exrc=$(cat "$sdir/exited") exmeta=$(cat "$sdir/meta" 2>/dev/null)
+		log "exited $SESSION rc=$exrc"
+		if [ "${AGENT_START_CALLER:-}" = agentd ]; then
+			# agentd tries again with the same name, and its claim keeps no record of the session: end it here, under the lock,
+			# so the name is free (a record it left would be refused as started before). The screen is not printed: agentd
+			# relays this stderr to a manager that reads untrusted text. A record that changed while the lock was awaited
+			# (a stop and a new start of the name, or a revive) is not this launch's: it is left alone
+			if ! lock_for_cleanup; then
+				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
+			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ] ||
+				[ "$(cat "$sdir/attempt" 2>/dev/null)" != "$ATTEMPT" ]; then # revive removes the note; a start of the name writes its own mark
+				die "$SESSION: $HARNESS exited at once (rc $exrc); that session was started again meanwhile and was left alone"
+			elif cleanup "$SESSION" nokeep >&2; then
+				die "$SESSION: $HARNESS exited at once (rc $exrc); it was ended so the name is free"
+			fi
+			die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
+		fi
+		die "$SESSION: $HARNESS exited at once (rc $exrc); its last screen: agent-start status $SESSION"
+	fi
+}
+
 run() {
 	local pair='' group='' content='' dir='' name='' prompt='' wt=yes here='' report=${CLAUDE_CODE_BRIDGE_SESSION_ID:-} n chrome='' reported=''
 	local model='' top_prefix title='' have_title='' keep='' via='' mgr='' settings='' settings_sha='' adddirs='' addraw='' addshow='' d
@@ -1745,41 +1786,7 @@ EOF4
 		sleep 0.1
 		n=$((n + 1))
 	done
-	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up (a harness that
-	# just ended wrote its note before its session went, hence the second look)
-	local up=0
-	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
-	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
-		log "failed $SESSION: tmux gave no answer"
-		die "$SESSION: tmux did not answer within $ASKED_SECS s, so the session is left as it is (agent-start status $SESSION)" 124
-	fi
-	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
-		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
-		log "failed $SESSION: gone right after it began"
-		die "$SESSION failed: it ended before it was up"
-	fi
-	if [ -e "$sdir/exited" ]; then
-		sleep 0.2 # its last screen
-		local exrc exmeta # read now: the cleanup below removes the note, and the record must be the one this launch wrote
-		exrc=$(cat "$sdir/exited") exmeta=$(cat "$sdir/meta" 2>/dev/null)
-		log "exited $SESSION rc=$exrc"
-		if [ "${AGENT_START_CALLER:-}" = agentd ]; then
-			# agentd tries again with the same name, and its claim keeps no record of the session: end it here, under the lock,
-			# so the name is free (a record it left would be refused as started before). The screen is not printed: agentd
-			# relays this stderr to a manager that reads untrusted text. A record that changed while the lock was awaited
-			# (a stop and a new start of the name, or a revive) is not this launch's: it is left alone
-			if ! lock_for_cleanup; then
-				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
-			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ] ||
-				[ "$(cat "$sdir/attempt" 2>/dev/null)" != "$ATTEMPT" ]; then # revive removes the note; a start of the name writes its own mark
-				die "$SESSION: $HARNESS exited at once (rc $exrc); that session was started again meanwhile and was left alone"
-			elif cleanup "$SESSION" nokeep >&2; then
-				die "$SESSION: $HARNESS exited at once (rc $exrc); it was ended so the name is free"
-			fi
-			die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
-		fi
-		die "$SESSION: $HARNESS exited at once (rc $exrc); its last screen: agent-start status $SESSION"
-	fi
+	check_up_after_launch
 	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
 	local screen=$sdir/screen.now
 	screen_of "$SESSION" > "$screen"
@@ -1795,6 +1802,7 @@ EOF4
 	# read checked nothing
 	[ ! -s "$screen" ] || : > "$sdir/checked"
 	rm -f -- "$screen"
+	check_up_after_launch
 	echo "session: $SESSION"
 	echo "dir: $start"
 	echo "result: $result"
@@ -1882,15 +1890,21 @@ valid_handoff() {
 	[ -f "$1" ] && [ ! -L "$1" ]
 }
 
+# Whether session $2 (state directory $1), just relaunched, is up: it must not have written an exit note, and tmux must say it is there
+relaunch_up() {
+	local up=0
+	[ ! -e "$1/exited" ] || die "$2: $HARNESS exited at once (rc $(cat "$1/exited")): agent-start status $2"
+	session_up "$2" || up=$?
+	[ "$up" != 124 ] || die "$2: tmux did not answer within $ASKED_SECS s, so it is left as it is (agent-start status $2)" 124
+	[ "$up" = 0 ] || die "$2 failed: it ended before it was up" # its server went down, which leaves no exit note
+}
+
 # A harness just relaunched must start, stay past a moment, and not sit at a sign-in or usage-limit screen
 relaunch_check() {
-	local sdir=$1 s=$2 exclude=$3 n=0 why screen up=0
+	local sdir=$1 s=$2 exclude=$3 n=0 why screen
 	why=$(launch_wait "$sdir" "$s") || die "$s failed to start: $why"
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
-	[ ! -e "$sdir/exited" ] || die "$s: $HARNESS exited at once (rc $(cat "$sdir/exited")): agent-start status $s"
-	session_up "$s" || up=$?
-	[ "$up" != 124 ] || die "$s: tmux did not answer within $ASKED_SECS s, so it is left as it is (agent-start status $s)" 124
-	[ "$up" = 0 ] || die "$s failed: it ended before it was up" # its server went down, which leaves no exit note
+	relaunch_up "$sdir" "$s"
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
 	[ -n "$exclude" ] || return 0
 	screen=$sdir/screen.now
@@ -1900,6 +1914,7 @@ relaunch_check() {
 		die "$s is logged out or out of quota (its screen shows '$why'): agent-start attach $s [$(stuck_kind "$why")]" 3
 	fi
 	rm -f -- "$screen"
+	relaunch_up "$sdir" "$s" # it may have ended while its screen was read and confirmed
 }
 
 # set by `restart --transcript T --size N`: the transcript must still be N bytes right before the harness is stopped
