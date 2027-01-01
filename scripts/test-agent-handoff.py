@@ -1355,7 +1355,7 @@ class AgentHandoffTests(unittest.TestCase):
         log = self.home / 'notes.log'
         self.stop_failure(error='rate_limit')  # no notes tool yet: nothing is started
         (record,) = self.failures()
-        asked = hashlib.sha256(record.read_bytes()).hexdigest()
+        asked = self.says(record)
         self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
         self.stop_failure(error='server_error')
         del self.env['CLAUDE_CODE_USE_VERTEX']
@@ -1368,7 +1368,7 @@ class AgentHandoffTests(unittest.TestCase):
         self.run_it('mirror', 'failure', str(record), asked)  # the delayed worker, with the digest it was started for
         self.run_it('mirror', 'failure', str(record))  # and one with none
         self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
-        self.run_it('mirror', 'failure', str(record), hashlib.sha256(record.read_bytes()).hexdigest())  # what it does copy
+        self.run_it('mirror', 'failure', str(record), self.says(record))  # what it does copy
         self.assertIn('server_error', log.read_text())
 
     def test_stop_failure_mirrors_an_ongoing_error_once_an_hour_with_a_current_time(self):
@@ -1404,6 +1404,31 @@ class AgentHandoffTests(unittest.TestCase):
         self.stop_failure(error='billing_error')
         self.assertEqual(mirrors(), 3)
 
+    def says(self, record):
+        """The digest a failure mirror is started with: what the record says, not when."""
+        body = json.loads(record.read_text())
+        body.pop('at', None)
+        body.pop('mirrored_at', None)
+        return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+    def test_a_repeated_failure_before_the_first_copy_runs_does_not_cancel_it(self):
+        """Two identical failures arrive before the copy runs: the record is rewritten with a newer time, and the copy started
+        for the first still finds the record it was started for."""
+        log = self.home / 'notes.log'
+        self.stop_failure(error='rate_limit')  # no notes tool yet: nothing is started
+        (record,) = self.failures()
+        asked = self.says(record)
+        body = json.loads(record.read_text())
+        record.write_text(json.dumps(dict(body, at=body['at'] + 1)))  # the second failure's rewrite
+        self.stop_failure(error='rate_limit')
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.run_it('mirror', 'failure', str(record), asked)
+        self.assertIn('rate_limit', log.read_text())
+
     def test_mirror_failure_refuses_a_symlink(self):
         log = self.home / 'notes.log'
         tool = self.home / '.local/bin/agent-notes'
@@ -1417,7 +1442,7 @@ class AgentHandoffTests(unittest.TestCase):
         (record,) = self.failures()
         link = record.parent / '0123456789abcdef.json'
         link.symlink_to(record)
-        self.run_it('mirror', 'failure', str(link))
+        self.run_it('mirror', 'failure', str(link), self.says(record))
         time.sleep(0.8)
         self.assertFalse(log.exists())
 
@@ -1533,6 +1558,26 @@ class FutureRestartMarkerTests(unittest.TestCase):
             hook = {'session_id': 'session-id-1234', 'background_tasks': [], 'session_crons': []}
             self.assertIn('standing work', mod.standing_hold(hook, handoff))
             self.assertTrue(held.exists())  # asked again, and marked
+
+    def test_a_linked_marker_folder_is_neither_read_nor_unlinked_through(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            session = 'session-id-1234'
+            elsewhere = Path(tmp) / 'elsewhere'
+            elsewhere.mkdir()
+            mod.DIR = Path(tmp)
+            mod.MARKERS = Path(tmp) / 'restart-ready'
+            mod.MARKERS.symlink_to(elsewhere)
+            marker = mod.restart_marker_path(session)
+            claim = marker.with_suffix('.claimed')
+            for f in (marker, claim):
+                f.write_text('{}')
+            self.assertFalse(mod.restart_live(session))
+            self.assertFalse(mod.restart_pending({'session_id': session}))
+            self.assertIsNone(mod.restart_cancel(session))
+            self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), sorted([marker.name, claim.name]))
 
     def test_restart_pending_takes_a_marker_a_few_seconds_ahead_but_not_one_an_hour_ahead(self):
         spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)

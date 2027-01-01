@@ -555,6 +555,31 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(json.loads(ledger.read_text()), {str(self.handoff): {'times': 'x'}})
 
+    def test_a_linked_marker_folder_is_not_followed(self):
+        marker = self.marker()
+        elsewhere = self.home / 'elsewhere'
+        marker.parent.rename(elsewhere)
+        marker.parent.symlink_to(elsewhere)
+        result = self.run_it('--dry-run')
+        self.assertNotIn('would restart', result.stdout)
+        result = self.run_it(OLD[:6])
+        self.assertNotIn('restart', result.stdout.replace('agentd-restart', ''))
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(list(elsewhere.iterdir())), 1)
+
+    def test_a_selector_is_refused_while_another_accounts_listing_fails_unless_it_names_its_account(self):
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        (self.home / 'agents-.claude-per2.json').write_text('not json')  # that account's sessions cannot be listed
+        self.marker()
+        for selector in (NAME, OLD[:6]):
+            result = self.run_it('--dry-run', selector)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('use ID@ACCOUNT', result.stderr)
+            self.assertNotIn('would restart', result.stdout)
+        result = self.run_it('--dry-run', f'{OLD[:6]}@.claude')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('would restart', result.stdout)
+
     def test_a_selector_for_one_account_leaves_another_accounts_entry_alone(self):
         (self.home / '.claude-per2/sessions').mkdir(parents=True)
         gone = self.ended()
