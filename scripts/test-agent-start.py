@@ -368,6 +368,15 @@ runpy.run_path(real, run_name='__main__')
             release()
 
 
+    def wait_at_the_run_lock(self, proc):
+        # the process has read what it reads before the lock and waits for it: the flock it runs is there (without flock, the
+        # link lock polls, and a moment is the best that can be said)
+        if sys.platform.startswith('linux') and shutil.which('flock'):
+            self.assertTrue(wait_for(lambda: subprocess.run(['pgrep', '-P', str(proc.pid), '-x', 'flock'],
+                                                            capture_output=True).returncode == 0, 30), 'never reached the lock')
+        else:
+            time.sleep(1)
+
     def hold_the_run_lock(self):
         # the lock a run takes where it takes it: a flock file on Linux with util-linux, else (macOS) the link lock, which
         # names a live pid. Returns the function that lets it go.
@@ -5327,7 +5336,7 @@ class AgentStartResume(AgentStartBase):
         release = self.hold_the_run_lock()
         waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'resume', S, '--session-id', sid], env=self.env(),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
-        time.sleep(1)  # it has read the record and waits at the lock
+        self.wait_at_the_run_lock(waiting)  # it has read the record
         (self.state() / S / 'attempt').write_text('another-start-1\n')  # what a start of the same name writes first
         release()
         out, err = waiting.communicate(timeout=60)
@@ -5847,7 +5856,7 @@ class AgentStartResume(AgentStartBase):
         release = self.hold_the_run_lock()
         waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'restart', S, '--handoff', str(self.handoff())],
                                    env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
-        time.sleep(1)  # it has made its look and waits at the lock
+        self.wait_at_the_run_lock(waiting)  # it has made its look
         (self.state() / 'results' / f'{S}.md').write_text('done\n')
         release()
         out, err = waiting.communicate(timeout=60)
