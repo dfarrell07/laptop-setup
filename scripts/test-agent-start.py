@@ -2657,6 +2657,32 @@ class AgentStartTrust(AgentStartBase):
         self.assertEqual(self.trusted(state), [])
         self.assertFalse((self.state() / kept[0]).exists())
 
+    def test_a_rollback_that_takes_back_one_grant_and_not_the_next_keeps_only_the_next_on_record(self):
+        state = self.trust_state()
+        first, second, parent = (self.work / n for n in ('first-extra', 'second-extra', 'open-b'))
+        for d in (first, second, parent):
+            d.mkdir(mode=0o700)
+        b = parent / 'b-extra'
+        b.mkdir(mode=0o700)
+        parent.chmod(0o777)
+        self.addCleanup(parent.chmod, 0o700)
+        self.started(name='other', extra=['--no-worktree'])
+        other = {m.parent.name for m in self.state().glob('*/meta')}
+        folder = self.work / 'c-extra'
+        folder.mkdir(mode=0o700)
+        tmux = (self.bin / 'tmux').read_text()
+        # once the second folder is granted, the first list answers and every later one fails: the first revoke is made, the second not
+        count = self.home / 'lists'
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase "$*" in *list-sessions*) if grep -qF {second} {state}; then n=$(cat {count} 2>/dev/null || echo 0); '
+                                       f'echo $((n + 1)) > {count}; [ "$n" -lt 1 ] || {{ echo "protocol version mismatch" >&2; exit 1; }}; fi ;; esac\n', 1))
+        result = self.start(*self.run_args(extra=['--no-worktree', '--add-dir', str(first), '--add-dir', str(second), '--add-dir', str(b)], dir=folder))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        kept = [m for m in self.state().glob('*/meta') if m.parent.name not in other]
+        self.assertEqual(len(kept), 1, result.stderr)
+        held = [line for line in kept[0].read_text().splitlines() if line.startswith('trusted_add=')]
+        self.assertEqual(held, [f'trusted_add={second}'], result.stderr)
+        self.assertEqual([t for t in self.trusted(state) if t in (str(first), str(second))], [str(second)])
+
     def test_a_refused_extra_folder_keeps_the_record_of_earlier_grants_when_tmux_cannot_say_who_holds_them(self):
         self.refused_extra_folder_while_tmux_cannot_say([], lambda s: ['reap'])
 

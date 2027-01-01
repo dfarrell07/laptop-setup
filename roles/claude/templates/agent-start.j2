@@ -1014,24 +1014,14 @@ EOF12
 		! git -C "$d" rev-parse --git-dir >/dev/null 2>&1 || repo=1
 		if ! seed_trust "$d" '' "$d" "$repo" --add-dir "$(add_label "$d")"; then
 			TRUSTED=$own
-			while IFS= read -r e; do
-				[ -z "$e" ] || revoke_note "$1" "$e" --revoke "$SESSION"
-			done <<EOF5
-$ADD_TRUSTED
-EOF5
-			ADD_TRUSTED=''
+			revoke_added "$1"
 			return 1
 		fi
 		[ -z "$TRUSTED" ] || case $'\n'$ADD_TRUSTED in *$'\n'"$TRUSTED"$'\n'*) ;; *) ADD_TRUSTED=$ADD_TRUSTED$TRUSTED$'\n' ;; esac
 		TRUSTED=$own
 		write_meta || { # this grant is not on record: the caller takes back TRUSTED, this takes back the earlier ones
 			TRUST_WHY='cannot write the session record'
-			while IFS= read -r e; do
-				[ -z "$e" ] || revoke_note "$1" "$e" --revoke "$SESSION"
-			done <<EOF13
-$ADD_TRUSTED
-EOF13
-			ADD_TRUSTED=''
+			revoke_added "$1"
 			return 1
 		}
 	done <<EOF3
@@ -1054,11 +1044,21 @@ EOF7
 	printf '%s' "$1"
 }
 
-# forget_trust --revoke for a rollback that is about to drop the session record: TRUST_UNSURE=1 when tmux could not say whether another
-# session holds the folder (status 3), so the caller keeps the record, which a later reap takes the grant back by
-revoke_note() { forget_trust "$@" || TRUST_UNSURE=1; }
+# Take back the ADD_TRUSTED grants of pair $1 for a rollback: what is not taken back (tmux did not say, TRUST_UNSURE=1) stays in
+# ADD_TRUSTED, and so on record; the caller then keeps the record and worktree (kept_unsure) for a later reap, which revokes only that
+revoke_added() {
+	local e keep=''
+	while IFS= read -r e; do
+		[ -n "$e" ] || continue
+		forget_trust "$1" "$e" --revoke "$SESSION" || { TRUST_UNSURE=1; keep=$keep$e$'\n'; }
+	done <<EOF5
+$ADD_TRUSTED
+EOF5
+	ADD_TRUSTED=$keep
+}
 # End a refused start whose rollback could not tell what it may take back: the record stays, and so does the worktree, for reap
 kept_unsure() {
+	write_meta || : # what was taken back is off the record, what was not stays on it
 	log "kept $SESSION: tmux did not say whether another session holds the trusted folders of a refused start"
 	die "refused: $TRUST_WHY (the session record stays: tmux did not say whether another session holds a folder this start trusted: reap, or agent-start stop $SESSION for a --keep or swarm start, takes it back)"
 }
@@ -1827,7 +1827,8 @@ EOF4
 			die "refused: cannot write the session record in $sdir"
 		}
 		seed_add_trust "$pair" || {
-			[ -z "$TRUSTED" ] || revoke_note "$pair" "$TRUSTED" --revoke "$SESSION"
+			[ -z "$TRUSTED" ] || ! forget_trust "$pair" "$TRUSTED" --revoke "$SESSION" || TRUSTED=''
+			[ -z "$TRUSTED" ] && [ -z "$ADD_TRUSTED" ] || TRUST_UNSURE=1
 			[ -z "${TRUST_UNSURE:-}" ] || kept_unsure
 			rm -rf -- "$sdir"
 			die "refused: $TRUST_WHY"

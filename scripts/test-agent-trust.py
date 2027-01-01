@@ -83,6 +83,11 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(helper('codex', alias, '--check', str(link)).stdout.strip(), 'declined')
         self.assertEqual(helper('codex', alias, str(link)).stdout.strip(), 'unchanged')
         self.assertEqual(alias.read_text(), f'[projects."{real}"]\ntrust_level = "untrusted"\n')
+        # and a table that names the link is declined for its target, which the tools key trust by
+        linked = self.dir / 'linked.toml'
+        linked.write_text(f'[projects."{link}"]\ntrust_level = "untrusted"\n')
+        self.assertEqual(helper('codex', linked, '--check', str(real)).stdout.strip(), 'declined')
+        self.assertEqual(helper('codex', linked, str(real)).stdout.strip(), 'unchanged')
         # taking trust back is not asked about the owner's tables
         self.assertEqual(helper('codex', state, '--remove', '/n').stdout.strip(), 'unchanged')
 
