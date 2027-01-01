@@ -1517,7 +1517,8 @@ extension BoardView {
                                             height: r * 2)).fill()
             }
         }
-        for i in 0..<Int((cloud * 9).rounded()) {  // thin ones, high up
+        let drawn = scene.air == nil ? 0 : cloud  // unknown weather is a grey sky, not drawn cloud
+        for i in 0..<Int((drawn * 9).rounded()) {  // thin ones, high up
             let x = x0 + w * scatter(i, 21), y = y0 + (horizon - y0) * (0.22 + 0.6 * scatter(i, 22)), long = (50 + 90 * scatter(i, 23)) * k
             NSGradient(colors: [rgb(0xffffff, 0), rgb(0xffffff, 0.05 + 0.13 * CGFloat(light)), rgb(0xffffff, 0)])!
                 .draw(in: NSBezierPath(ovalIn: NSRect(x: x - long / 2, y: y, width: long, height: 3 + 3 * scatter(i, 24))), angle: 0)
@@ -1525,7 +1526,7 @@ extension BoardView {
         // clouds: as many as cover the sky
         let spots: [(CGFloat, CGFloat, CGFloat)] = [(0.66, 0.42, 1.2), (0.2, 0.55, 0.95), (0.42, 0.68, 0.85), (0.88, 0.62, 1.05),
                                                     (0.06, 0.78, 0.9), (0.6, 0.82, 0.75)]
-        for (x, y, small) in spots.prefix(Int((cloud * 6).rounded())) {
+        for (x, y, small) in spots.prefix(Int((drawn * 6).rounded())) {
             let size = small * k
             let puff = NSBezierPath(), at = NSPoint(x: x0 + w * x, y: y0 + (horizon - y0) * y)
             puff.windingRule = .nonZero
