@@ -2153,7 +2153,7 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertNotEqual(first.returncode, 0, out)
         self.assertEqual(self.sessions(), [S])  # B is still there, and so is its record
         self.assertTrue((self.state() / S / 'meta').exists())
-        self.assertIn('not the session this run started', (self.state() / 'agent-start.log').read_text())
+        self.assertIn('not the session this run started', err)  # said on its own stderr, and left alone
 
     def test_a_start_whose_session_was_replaced_while_its_screen_was_confirmed_is_not_reported_as_up(self):
         """Up and checked are claims about this run's own session: a start of the name that came in the second the screen is
