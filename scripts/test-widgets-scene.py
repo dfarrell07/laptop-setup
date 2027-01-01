@@ -4,6 +4,7 @@ import importlib.util
 import re
 import unittest
 import xml.etree.ElementTree as ET
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -64,10 +65,30 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("12°C top", list(root.itertext()))
                 self.assertIn("Tokens", list(root.itertext()))
 
-    def test_broken_card_does_not_block_its_column(self):
-        cards = [dict(title="First"), dict(title="Chart", rows=[dict(chart={"kind": "sea"})]), dict(title="Last")]
+    def test_broken_chart_is_absent_from_drawing_and_layout(self):
+        alert, after = dict(text="Weather warning", color="bad"), dict(text="More readings")
+        cards = (dict(title="Beach", scene=dict(water_c=12)), dict(title="Forecast"))
+        for height, card in product((160, 799, 830), cards):
+            expected = scene.render({"cards": [dict(card, rows=[alert, after])]}, 1536, height)
+            self.assertIn("Weather warning", expected)
+            for key, missing in product(("runs", "marks"), (True, False)):
+                with self.subTest(height=height, title=card["title"], key=key, missing=missing):
+                    chart = dict(ROWS[2]["chart"])
+                    if missing:
+                        del chart[key]
+                    else:
+                        chart[key] = None
+                    rows = [alert, dict(text="Tide", chart=chart), after]
+                    self.assertEqual(scene.render({"cards": [dict(card, rows=rows)]}, 1536, height), expected)
+
+    def test_broken_rows_leave_their_siblings_and_column_intact(self):
+        rows = [None, dict(lead="root", chart={"kind": "sea"}),
+                dict(text="Group", body=[dict(text="Before"), dict(days=1), dict(text="After")])]
+        cards = [dict(title="First"), dict(title="List", rows=rows), dict(title="Last")]
         root = ET.fromstring(scene.render({"cards": cards}, 1536, 830))
-        self.assertEqual(list(root.itertext()), ["First", "Chart", "Unavailable", "Last"])
+        self.assertEqual(list(root.itertext()), ["First", "List", "Group", "Before", "After", "Last"])
+        labels = {node.text: node.get("x") for node in root.iter(SVG + "text")}
+        self.assertEqual(labels["Group"], labels["List"])  # no column for the broken row's lead
 
     def test_bad_scene_keeps_alerts_and_other_rows(self):
         rows = [dict(text="Alert", color="bad"), ROWS[2], dict(text="More readings")]
@@ -88,6 +109,18 @@ class RenderTests(unittest.TestCase):
                 marks = [float(t.get("x")) for t in root.iter(SVG + "text") if t.text == "now"]
                 # At 5 the mark is halfway across the card, with the label just to its right.
                 self.assertEqual(marks, [420 / 2 + 3] if now == 5 else [])
+
+    def test_forecast_has_no_now_mark(self):
+        chart = dict(ROWS[2]["chart"], kind="heat")
+        root = ET.fromstring("<svg>" + scene.chart(chart, 0, 0, 400, 90, now=5) + "</svg>")
+        self.assertEqual(len(root.findall("polyline")), 1)  # only the forecast curve
+        self.assertNotIn("now", list(root.itertext()))
+
+    def test_tide_now_label_fits_at_right_edge(self):
+        root = ET.fromstring("<svg>" + scene.chart(ROWS[2]["chart"], 20, 0, 400, 90, now=9.9) + "</svg>")
+        label = root.find("text[.='now']")
+        self.assertEqual(label.get("text-anchor"), "end")
+        self.assertEqual(float(label.get("x")), 20 + 400 * .99 - 3)
 
     def test_overflowing_tide_range_uses_fallback(self):
         extremes = dict(low=-1e308, high=1e308)
@@ -180,6 +213,8 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(root.find(".//*[@class='reflection']"))
         words = list(root.itertext())
         self.assertLess(words.index("Alert"), words.index("low in 4h"))
+        labels = {node.text: node.get("x") for node in root.iter(SVG + "text")}
+        self.assertEqual(labels["low in 4h"], labels["Alert"])
         for text in ("low in 4h", "Water 12°C", "High 02:08"):
             self.assertIn(text, " ".join(words))
 
