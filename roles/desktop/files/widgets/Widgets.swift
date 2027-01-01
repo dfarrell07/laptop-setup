@@ -10,6 +10,7 @@ struct Chart: Decodable {
     let kind: String; let start: Double; let end: Double; let low: Double; let high: Double
     let runs: [[[Double]]]; let marks: [Mark]
     var hours: [Hour]?, sun: [Crossing]?  // over a tide, with the weather: every third hour and the sun's crossings
+    var datum: Bool?  // ours: no tide reading says what the heights are, so the chart does
 }
 struct Hour: Decodable {
     let at: Double; let temp: String; let icon: String; let mph: String?; let from: Double?; let shore: String?; let rain: Double?
@@ -42,7 +43,7 @@ struct Row: Decodable {
 // The sun or the moon: degrees up and from straight ahead (negative: to the left); its path over the sky behind and before it
 struct Body: Decodable {
     let up: Double, bearing: Double; let below: Bool
-    let text: String?, lit: Double?, limb: Double?, rise: Double?, past: [[[Double]]]?, ahead: [[[Double]]]?
+    var text: String?; let at: Double?, lit: Double?, limb: Double?, rise: Double?, past: [[[Double]]]?, ahead: [[[Double]]]?
 }
 struct Air: Decodable { let text: String; let detail: String; let cloud: Double; let kind: String; let heavy: Bool }
 // toward: the way it blows, 0 straight out to sea; bugs: it brings biting insects
@@ -50,9 +51,15 @@ struct Wind: Decodable { let speed: Double; let text: String; let toward: Double
 struct Sighting: Decodable { let icon: String; let chance: Double }
 struct Waves: Decodable { let height: Double; let period: Double; let text: String; let every: String?, length: String?, depth: String?; let offshore: Double?, far: String?, breaks: Double? }
 struct Tide: Decodable {
-    let height: Double, low: Double, high: Double, from: Double, to: Double; let rising: Bool
-    let top: String, bottom: String, level: String, togo: String, until: String
-    let station: String?
+    let height: Double, low: Double, high: Double, from: Double; var to: Double?; let rising: Bool
+    let top: String, bottom: String, level: String; var togo: String?, until: String?
+    let station: String?, at: Double?, estimated: Bool?
+    var caption: String { "Predicted ft MLLW" + (estimated == true ? " \u{b7} estimated" : "") }
+}
+// "3h 10m", "45m", as collect.py writes it
+func countdown(_ seconds: Double) -> String {
+    let minutes = Int(seconds) / 60
+    return minutes >= 60 ? "\(minutes / 60)h \(String(format: "%02d", minutes % 60))m" : "\(minutes)m"
 }
 // where the water stands when the turns are too gappy to say which way it is going
 struct Waterline: Decodable { let height: Double, low: Double, high: Double }
@@ -124,7 +131,9 @@ final class BoardView: NSView {
         }
         if let body = row.body { return body.reduce(30) { $0 + wrapped($1.text, .body, width) + 2 } }
         if row.days != nil { return 56 }
-        if let chart = row.chart { return chart.hours != nil ? 110 : chart.kind == "sea" ? 68 : 62 }
+        if let chart = row.chart {  // a sea's strip has "now" under its clock
+            return (chart.hours != nil ? chart.kind == "sea" ? 124 : 110 : chart.kind == "sea" ? 68 : 62) + (chart.datum == true ? 16 : 0)
+        }
         if let legend = row.legend { return CGFloat(places(legend, width).last!.y) + 28 }
         if row.season != nil {  // its note takes the lines it needs
                 return row.tall == true ? 22 + wrapped(row.note ?? "", .small, width - 46) : 21
@@ -200,23 +209,30 @@ final class BoardView: NSView {
                          xRadius: 5, yRadius: 5).fill()
         }
         let sand = rgb(0xcbb08e)
-        text("N\u{2191}", NSRect(x: rect.minX - 2, y: rect.minY + 15, width: 26, height: 15), .small, dim)
+        text("N\u{2191}", NSRect(x: rect.minX - 2, y: rect.minY, width: 26, height: 13), .small, dim)
+        if hours.contains(where: { $0.mph != nil }) {
+            text("mph", NSRect(x: rect.minX - 2, y: rect.minY + 13, width: 26, height: 13), .small, dim)
+        }
         // under it the key to the arrows' colors: blown from the sea, or out to it
         if hours.contains(where: { $0.shore == "on" || $0.shore == "off" }) {
             text("on", NSRect(x: rect.minX - 2, y: rect.minY + 26, width: 26, height: 13), .small, water)
             text("off", NSRect(x: rect.minX - 2, y: rect.minY + 36, width: 26, height: 13), .small, sand)
         }
+        var left = rect.minX + 20, first = true  // right edge of the wind key or the last column
         for hour in hours {
             if let rain = hour.rain, rain >= 0.3 {  // the likelier, the taller
                 water.withAlphaComponent(0.3).setFill()
                 NSRect(x: max(x(hour.at) - 2, rect.minX), y: foot - CGFloat(rain) * 16, width: 4, height: CGFloat(rain) * 16).fill()
             }
-            let at = x(hour.at)
-            guard at - 18 >= rect.minX, at + 20 <= rect.maxX + 8 else { continue }
+            if hour.at < now { continue }  // weather already past: the next forecast comes first
+            var at = x(hour.at)
+            // only that first column may move off its time, to clear the key
+            if first { (at, first) = (max(at, left + 18), false) }
+            guard at - 18 >= left, at + 20 <= rect.maxX + 8 else { continue }
+            left = at + 18
             icon(hour.icon, NSRect(x: at - 18, y: rect.minY, width: 15, height: 15), 9)
             text(hour.temp, NSRect(x: at - 1, y: rect.minY, width: 26, height: 15), .small, plain)
-            // the first arrow gives way to the north key
-            guard let mph = hour.mph, at - 16 >= rect.minX + 18 else { continue }
+            guard let mph = hour.mph else { continue }
             let color = hour.shore == "on" ? water : hour.shore == "off" ? sand : dim
             let turn = CGFloat(((hour.from ?? 0) + 180) * .pi / 180), middle = NSPoint(x: at - 11, y: rect.minY + 22.5)
             func point(_ ahead: CGFloat, _ side: CGFloat) -> NSPoint {
@@ -277,6 +293,13 @@ final class BoardView: NSView {
             taken.append(slot)
             text(written, slot, .small, color, align: .center)
         }
+        if chart.kind == "sea" && chart.start <= now && now <= chart.end {
+            let here = x(now), before = here + 27 > rect.maxX
+            plain.withAlphaComponent(0.55).setFill()
+            NSRect(x: here - 0.5, y: plot.minY, width: 1, height: plot.height).fill()
+            text("now", NSRect(x: before ? here - 27 : here + 3, y: rect.minY + 104, width: 24, height: 13), .small, plain,
+                 align: before ? .right : .left)
+        }
         for crossing in sun { clock(crossing.text, crossing.at, rgb(0xcbbd8e)) }
         let day = DateFormatter()
         day.dateFormat = "EEE"
@@ -287,6 +310,11 @@ final class BoardView: NSView {
     }
 
     func draw(_ chart: Chart, _ rect: NSRect) {
+        var chart = chart, rect = rect
+        if chart.datum == true {
+            text("Predicted ft MLLW", NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: 15), .small, dim)
+            (rect.origin.y, rect.size.height, chart.datum) = (rect.minY + 16, rect.height - 16, nil)
+        }
         if let hours = chart.hours { return beachDay(chart, hours, rect) }
         let heat = chart.kind == "heat", sea = chart.kind == "sea"
         // a board that is wrong draws less, never stops the viewer
@@ -529,17 +557,19 @@ final class BoardView: NSView {
         text(row.text, NSRect(x: start, y: y, width: from - 48 - start, height: line), .body, plain)
         let end = rect.maxX - 14
         text(season.text, NSRect(x: end - 46, y: y, width: 46, height: line), .body, plain, bold: true, align: .right)
-        let way = season.trend > 0 ? "arrow.up" : season.trend < 0 ? "arrow.down" : "minus"  // minus: about steady
-        icon(way, NSRect(x: end + 3, y: y + 3, width: 11, height: 12), 8, color: dim)
-        let bar = NSRect(x: from, y: y + 7, width: end - 90 - from, height: 3)
-        text(season.least, NSRect(x: bar.minX - 45, y: y + 2, width: 36, height: 15), .small, dim, align: .right)
-        text(season.most, NSRect(x: bar.maxX + 9, y: y + 2, width: 36, height: 15), .small, dim)
-        track.setFill()
-        self.bar(bar).fill()
-        let part = season.high > season.low ? min(max((season.now - season.low) / (season.high - season.low), 0), 1) : 0.5
-        let mark = NSRect(x: bar.minX + bar.width * CGFloat(part) - 4.5, y: bar.midY - 4.5, width: 9, height: 9)
-        (part >= 0.8 ? colors["good"]! : tint).setFill()  // near its best of the year
-        NSBezierPath(ovalIn: mark).fill()
+        if season.high > season.low {  // a year of one number has no range to show
+            let way = season.trend > 0 ? "arrow.up" : season.trend < 0 ? "arrow.down" : "minus"  // minus: about steady
+            icon(way, NSRect(x: end + 3, y: y + 3, width: 11, height: 12), 8, color: dim)
+            let bar = NSRect(x: from, y: y + 7, width: end - 90 - from, height: 3)
+            text(season.least, NSRect(x: bar.minX - 45, y: y + 2, width: 36, height: 15), .small, dim, align: .right)
+            text(season.most, NSRect(x: bar.maxX + 9, y: y + 2, width: 36, height: 15), .small, dim)
+            track.setFill()
+            self.bar(bar).fill()
+            let part = min(max((season.now - season.low) / (season.high - season.low), 0), 1)
+            let mark = NSRect(x: bar.minX + bar.width * CGFloat(part) - 4.5, y: bar.midY - 4.5, width: 9, height: 9)
+            (part >= 0.8 ? colors["good"]! : tint).setFill()  // near its best of the year
+            NSBezierPath(ovalIn: mark).fill()
+        }
         if tall, let note = row.note {
             text(note, NSRect(x: start, y: y + 18, width: rect.maxX - start, height: rect.maxY - y - 18), .small, dim, wrap: true)
         }
@@ -548,8 +578,31 @@ final class BoardView: NSView {
     // of what stands over the rows: the title, or the picture that holds it
     var stretch: CGFloat = 0  // what the lists leave of the column: the picture takes it
     func head(_ card: Card) -> CGFloat {
-        if card.scene != nil { return min(max(bounds.height * 0.35, 424), 600) + stretch }
+        if card.scene != nil { return min(max(bounds.height * 0.35, 424), 600) + stretch + above(card) }
         return card.bare == true ? pad - 6 : pad + 24
+    }
+
+    // the space over the warnings that lead a picture
+    func above(_ card: Card) -> CGFloat { card.scene != nil && alerts(card) > 0 ? pad : 0 }
+
+    // What a board says of the time is said as of now: a collector that fails leaves the last one up.
+    func current(_ card: Card, _ now: Double) -> Card {
+        var card = card
+        for (path, name) in [(\Scene.sun, "sun"), (\Scene.moon, "moon")] {
+            guard let body = card.scene?[keyPath: path], let at = body.at else { continue }
+            card.scene?[keyPath: path]?.text = at <= now ? nil : "\(name)\(body.below ? "rise" : "set") \(countdown(at - now))"
+        }
+        if let tide = card.scene?.tide, let at = tide.at {
+            if at <= now {
+                card.scene?.tide?.to = nil
+                card.scene?.tide?.until = nil
+                card.scene?.tide?.togo = nil
+            } else { card.scene?.tide?.until = "\(tide.rising ? "high" : "low") water in \(countdown(at - now))" }
+        }
+        if card.scene?.tide == nil {
+            for i in card.rows.indices where card.rows[i].chart?.kind == "sea" { card.rows[i].chart?.datum = true }
+        }
+        return card
     }
 
     func height(_ card: Card, _ width: CGFloat) -> CGFloat {
@@ -574,10 +627,15 @@ final class BoardView: NSView {
         } else if !now.isEmpty {
             summary.append(Row(text: now, detail: scene.air?.detail))
         }
-        if let tide = scene.tide { summary.append(Row(text: tide.until, detail: [tide.level, tide.station].compactMap { $0 }.joined(separator: " · "))) }
-        let sea = [scene.waves.map { $0.period > 0 ? "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" : $0.text },
-                   scene.water_c.map { String(format: "water %.0f\u{b0}C", $0) }].compactMap { $0 }
+        if let tide = scene.tide {
+            summary.append(Row(text: tide.caption, detail: tide.level))
+            if tide.until != nil || tide.station != nil { summary.append(Row(text: tide.until ?? "", detail: tide.station)) }
+        }
+        let sea = scene.waves.map { [$0.period > 0 ? "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" : $0.text] } ?? []
         if !sea.isEmpty { summary.append(Row(text: "Sea " + sea.joined(separator: " \u{b7} "))) }
+        if let water = scene.water_c {
+            summary.append(Row(text: String(format: "Modelled water %.0f\u{b0}C", water) + (water <= 15 ? " \u{b7} cold water" : "")))
+        }
         small.rows.insert(contentsOf: summary, at: alerts(card))
         return small
     }
@@ -602,7 +660,7 @@ final class BoardView: NSView {
     // Where each card goes: each stays in its own column, so a card too high for it is cut.
     func arrange(_ cards: [Card]) -> [(Card, NSRect)] {
         var placed: [(Card, NSRect)] = []
-        var cards = cards
+        var cards = cards.map { current($0, Date().timeIntervalSince1970) }
         stretch = 0
         // the beach's warnings all lead its rows: a cut takes the last ones
         func warns(_ row: Row) -> Bool { row.color == "warn" || row.color == "bad" }
@@ -679,15 +737,25 @@ final class BoardView: NSView {
         for (card, rect) in arrange(cards) {
             panel(rect)
             let title = NSRect(x: rect.minX + pad, y: rect.minY + pad, width: rect.width - pad * 2, height: 20)
+            // warnings lead a picture: they are drawn over it, and the title and its detail go down with it
+            let leading = card.scene == nil ? 0 : alerts(card)
+            var over = rect.minY + above(card)
+            for row in card.rows.prefix(leading) {
+                let high = height(row, rect.width - pad * 2)
+                draw(row, NSRect(x: rect.minX + pad, y: over, width: rect.width - pad * 2, height: high))
+                over += high
+            }
+            let below = title.offsetBy(dx: 0, dy: leading > 0 ? over - rect.minY : 0)
             if let scene = card.scene {
-                draw(scene, NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: head(card) - 10))
-                label(card.title, title, .title, bold: true)
+                let high = head(card) - above(card) - 10
+                draw(scene, NSRect(x: rect.minX, y: leading > 0 ? over : rect.minY, width: rect.width, height: high))
+                label(card.title, below, .title, bold: true)
             } else if card.bare != true {
                 text(card.title, title, .title, rgb(0x89b4fa), bold: true)
             }
-            text(card.detail ?? "", title, .body, card.color.flatMap { colors[$0] } ?? dim, align: .right)
-            var top = rect.minY + head(card)
-            for row in card.rows {
+            text(card.detail ?? "", below, .body, card.color.flatMap { colors[$0] } ?? dim, align: .right)
+            var top = rect.minY + head(card) + (over - rect.minY - above(card))
+            for row in card.rows.dropFirst(leading) {
                 let high = height(row, rect.width - pad * 2)
                 draw(row, NSRect(x: rect.minX + pad, y: top, width: rect.width - pad * 2, height: high))
                 top += high
@@ -1716,8 +1784,8 @@ extension BoardView {
         // the sand, dark as far as the last high tide came while the water goes out; dashed how far it has yet to come
         let dry = mix(0x5d5566, 0xdcc49c, light).blended(withFraction: CGFloat(cloud * 0.2), of: mix(0x4a4658, 0xa89f94, light))!
         fill(under: shore(water), to: cut + 1, dry, dry.blended(withFraction: 0.18, of: rgb(0x2c2a3c))!)
-        if let tide = scene.tide {
-            let line = reach(tide.to)
+        if let tide = scene.tide, let to = tide.to {
+            let line = reach(to)
             if tide.rising {
                 stroke(shore(line), rgb(0xeff1f5, 0.75), 1, dash: [3, 4])
             } else {
@@ -2333,12 +2401,12 @@ extension BoardView {
             }
         }
         var figures: [NSRect] = []  // where something is written or measured
-        if let tide = scene.tide {
+        if let tide = scene.tide, let to = tide.to, let until = tide.until, let togo = tide.togo {
             // this tide's whole swing as an upright dimension line in the sand; what is left of it is an arrow from the
             // water to the end it is going to, and there stands when it gets there
-            let (up, down, x) = (height(tide.to), height(tide.from), x0 + 58), goal = tide.rising ? up : down
+            let (up, down, x) = (height(to), height(tide.from), x0 + 58), goal = tide.rising ? up : down
             for y in [up, down] {
-                let from = y == goal ? x + 20 + self.size(tide.until, .body).width * 1.1 : x + 5
+                let from = y == goal ? x + 20 + self.size(until, .body).width * 1.1 : x + 5
                 stroke([NSPoint(x: from, y: y), NSPoint(x: max(reach(y), from), y: y)], ink.withAlphaComponent(0.5), 1, [2, 3])
             }
             dimension(NSPoint(x: x, y: up), NSPoint(x: x, y: down))
@@ -2353,18 +2421,24 @@ extension BoardView {
             let center = (up + down) / 2, high = min(up, center - 17), low = max(down, center + 17)  // a small tide's text spreads
             note(tide.top, NSPoint(x: x - 8, y: high - 7), true)
             note(tide.bottom, NSPoint(x: x - 8, y: low - 7), true)
-            bold(tide.until, NSPoint(x: x + 12, y: (tide.rising ? high : low) - 9), .body)
-            note(tide.togo, NSPoint(x: x + 12, y: center - 7), false)
+            bold(until, NSPoint(x: x + 12, y: (tide.rising ? high : low) - 9), .body)
+            note(togo, NSPoint(x: x + 12, y: center - 7), false)
             bold(tide.level, NSPoint(x: edge + 1, y: sea - 18), .small)
-            figures.append(NSRect(x: x0, y: min(up, center - 17) - 12, width: max(150, self.size(tide.until, .body).width * 1.1 + 76),
+            figures.append(NSRect(x: x0, y: min(up, center - 17) - 12, width: max(150, self.size(until, .body).width * 1.1 + 76),
                                   height: max(down, center + 17) - min(up, center - 17) + 24))
             figures.append(NSRect(x: edge - 2, y: sea - 20, width: self.size(tide.level, .small).width + 8, height: 18))
             let under = NSPoint(x: x0 + 8, y: max(down, center + 17) + 13)  // under the swing it measures
-            note("predicted, above MLLW", under, false)
-            figures.append(NSRect(x: x0 + 4, y: under.y - 2, width: self.size("predicted, above MLLW", .small).width * 1.15 + 8, height: 18))
+            note(tide.caption, under, false)
+            figures.append(NSRect(x: x0 + 4, y: under.y - 2, width: self.size(tide.caption, .small).width * 1.15 + 8, height: 18))
             if let station = tide.station {  // whose prediction this is
                 note(station, NSPoint(x: under.x, y: under.y + 15), false)
                 figures.append(NSRect(x: x0 + 4, y: under.y + 13, width: self.size(station, .small).width * 1.15 + 8, height: 18))
+            }
+        } else if let tide = scene.tide {  // its turn is past: only the readings
+            for (i, words) in [tide.caption, tide.level, tide.station].compactMap({ $0 }).enumerated() {
+                let at = NSPoint(x: x0 + 8, y: sea + 14 + CGFloat(i) * 16)
+                note(words, at, false)
+                figures.append(NSRect(x: x0 + 4, y: at.y - 2, width: self.size(words, .small).width * 1.15 + 8, height: 18))
             }
         }
         if let waves = scene.waves {  // measured where they are drawn
@@ -2408,6 +2482,9 @@ extension BoardView {
             NSBezierPath(roundedRect: plate, xRadius: 6, yRadius: 6).fill()
             draw(year, Row(text: "", icon: "water.waves"), plate.insetBy(dx: 3, dy: 2))
             figures.append(plate)
+            let words = year.now <= 15 ? "Modelled \u{b7} cold water" : "Modelled water"
+            note(words, NSPoint(x: plate.maxX + 8, y: plate.minY + 3), false)
+            figures.append(NSRect(x: plate.maxX + 4, y: plate.minY, width: self.size(words, .small).width * 1.15 + 8, height: 18))
         } else if let water = scene.water_c {  // on a thermometer standing on the bottom
             let x = x0 + w - 58, bulb = floor - 8, top = bulb - 21
             let tube = NSBezierPath(roundedRect: NSRect(x: x - 3, y: top, width: 6, height: bulb - top), xRadius: 3, yRadius: 3)
@@ -2419,6 +2496,10 @@ extension BoardView {
             NSBezierPath(ovalIn: NSRect(x: x - 3.5, y: bulb - 3.5, width: 7, height: 7)).fill()
             NSRect(x: x - 1.5, y: bulb - (bulb - top - 3) * part, width: 3, height: (bulb - top - 3) * part).fill()
             note(String(format: "%.0f\u{b0}C top", water), NSPoint(x: x + 9, y: bulb - 11), false)
+            let words = water <= 15 ? "Modelled \u{b7} cold water" : "Modelled water"
+            let wide = self.size(words, .small).width * 1.15 + 20
+            note(words, NSPoint(x: x0 + w - wide, y: top - 17), false)
+            figures.append(NSRect(x: x0 + w - wide - 4, y: top - 19, width: wide, height: 18))
             figures.append(NSRect(x: x - 8, y: top - 3, width: 48, height: bulb - top + 10))
         }
         return (NSRect(x: edge + 8, y: sea + 14, width: max(x0 + w - edge - 14, 0), height: max(floor - sea - 14, 0)), figures, sand)
