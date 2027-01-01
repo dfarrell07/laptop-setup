@@ -2600,6 +2600,35 @@ class AgentStartTrust(AgentStartBase):
         self.start('stop', 'claude-personal-src-t2')
         self.assertEqual(list(json.loads(state.read_text())['projects']), [str(src)])
 
+    def failed_start_whose_live_list_fails(self, listing):
+        """A start that ends at a login screen, its tmux answering every list-sessions after the kill with LISTING."""
+        state = self.trust_state()
+        src = self.repo()
+        folder = str(src)
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
+        killed = self.home / 'killed'
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\ncase "$*" in *kill-session*) touch {killed} ;; *list-sessions*) [ ! -e {killed} ] || {{ {listing}; }} ;; esac\n', 1))
+        begun = time.monotonic()
+        result = self.start(*self.run_args(extra=['--no-worktree'], dir=src), AGENT_START_LAUNCH_WAIT='3', AGENT_START_SETTLE='10')
+        self.assertLess(time.monotonic() - begun, 20)  # not the shim's 25
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        # the grant could not be shown unheld: its record stays, so a later reap takes it back
+        self.assertIn(folder, self.trusted(state), result.stderr)
+        kept = [m.parent.name for m in self.state().glob('*/meta')]
+        self.assertEqual(len(kept), 1, result.stderr)
+        (self.bin / 'tmux').write_text(tmux)
+        self.start('reap')
+        self.assertEqual(self.trusted(state), [])
+        self.assertFalse((self.state() / kept[0]).exists())
+
+    def test_a_failed_start_keeps_its_trust_record_when_tmux_fails_the_session_list_after_the_kill(self):
+        self.failed_start_whose_live_list_fails('echo "protocol version mismatch" >&2; exit 1')
+
+    def test_a_failed_start_keeps_its_trust_record_when_tmux_stops_answering_the_session_list_after_the_kill(self):
+        self.failed_start_whose_live_list_fails('sleep 25; exit 1')
+
     def test_a_folder_with_nothing_to_switch_on_is_trusted_for_the_session_only(self):
         state = self.trust_state()
         data = self.work / 'data'
