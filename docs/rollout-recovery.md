@@ -139,8 +139,16 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   It writes `~/.zshenv` (the PATH for every zsh, including ssh remote commands, plus `KIND_EXPERIMENTAL_PROVIDER=podman`
   and `DOCKER_HOST` at the podman machine's API socket while it exists) and
   `~/.local/share/laptop-setup/launchd/<ssh-agent label>.env.plist`, which at each login points launchd's `SSH_AUTH_SOCK` (GUI apps,
-  launchd jobs) at the Homebrew agent and sets launchd's `PATH` from `~/.zshenv`. Undo: delete both, then
-  `launchctl unsetenv SSH_AUTH_SOCK` and `launchctl unsetenv PATH`.
+  launchd jobs) at the Homebrew agent and sets launchd's `PATH` from `~/.zshenv`.
+  Before applying, record Apple's agent state with `launchctl print-disabled gui/$(id -u)` and
+  `launchctl print-disabled user/$(id -u)`. To undo, replace `<ssh-agent label>` below with the base plist name
+  without `.plist` (`dotfiles_ssh_agent_label`). Run `launchctl bootout gui/$(id -u)/<ssh-agent label>.env` and
+  `launchctl bootout gui/$(id -u)/<ssh-agent label>` for the loaded jobs. Delete `<ssh-agent label>.env.plist` and
+  `<ssh-agent label>.plist` from `~/.local/share/laptop-setup/launchd`. Restore the previous shell files, including
+  `~/.zshenv` (delete it if newly created), then run `launchctl unsetenv SSH_AUTH_SOCK` and `launchctl unsetenv PATH`.
+  Restore Apple's agent with `launchctl enable gui/$(id -u)/com.openssh.ssh-agent` and
+  `launchctl enable user/$(id -u)/com.openssh.ssh-agent`, skipping any domain where it was already disabled.
+  Log out and back in.
   Any chunk with a macOS job also writes `~/Library/LaunchAgents/com.laptop-setup.launcher.plist` and
   `~/.local/bin/laptop-launchd-load`, which load the plists in `~/.local/share/laptop-setup/launchd` at login. Undo: move
   those plists to `~/Library/LaunchAgents` (one notice each), then delete both files.

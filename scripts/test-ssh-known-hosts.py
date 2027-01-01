@@ -87,13 +87,17 @@ class KnownHostsTests(unittest.TestCase):
             home = Path(directory)
             (home / '.ssh').mkdir()
             hosts = home / '.ssh/known_hosts'
-            hosts.write_text(f'github.com {STALE_KEY}\nother.example.com {STALE_KEY}\n')
+            hosts.write_text(f'github.com {STALE_KEY}\n  github.com,mirror.example.com {STALE_KEY} DOMAIN\\user\n'
+                             f'other.example.com {STALE_KEY}\n')
             hosts.chmod(0o644)
             self.assertGreater(self.converge(home), 0)
             self.assertEqual(hosts.stat().st_mode & 0o777, 0o600)
             github = subprocess.check_output(['ssh-keygen', '-F', 'github.com', '-f', str(hosts)], text=True)
             self.assertIn(KEY, github)
             self.assertNotIn(STALE_KEY, github)
+            mirror = subprocess.check_output(['ssh-keygen', '-F', 'mirror.example.com', '-f', str(hosts)], text=True)
+            self.assertIn(STALE_KEY, mirror)
+            self.assertIn('DOMAIN\\user', mirror)
             self.assertIn('other.example.com', hosts.read_text())
             self.assertEqual(self.converge(home), 0)
 

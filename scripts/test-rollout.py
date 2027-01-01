@@ -463,6 +463,14 @@ class VerifyAndDocsTests(unittest.TestCase):
             with self.subTest(chunk=name):
                 self.assertRegex(text, r'(?m)^## ' + re.escape(name) + r'$')
 
+    def test_dotfiles_recovery_restores_macos_ssh_agent(self):
+        text = (ROOT / 'docs/rollout-recovery.md').read_text().split('## dotfiles\n')[1].split('\n## ')[0]
+        for domain in ('gui', 'user'):
+            self.assertIn(f'launchctl enable {domain}/$(id -u)/com.openssh.ssh-agent', text)
+        for suffix in ('', '.env'):
+            self.assertIn(f'launchctl bootout gui/$(id -u)/<ssh-agent label>{suffix}`', text)
+            self.assertIn(f'<ssh-agent label>{suffix}.plist', text)
+
     def test_packages_recovery_uninstalls_one_pipx_environment_at_a_time(self):
         text = (ROOT / 'docs/rollout-recovery.md').read_text().split('## packages\n')[1].split('\n## ')[0]
         self.assertCountEqual(re.findall(r'`pipx uninstall ([^`]+)`', text), ['yamllint', 'ansible-lint'])
