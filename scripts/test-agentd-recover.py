@@ -58,6 +58,26 @@ class ResolveTests(unittest.TestCase):
             mod.resolve('facade', records)
         self.assertIn('ambiguous', str(caught.exception))
 
+    def test_a_failed_account_listing_makes_an_unqualified_selector_unsafe(self):
+        records = [rec(A), rec(C, name='Other')]
+        for selector in ('Other', 'c0ffee', 'Mac Setup'):
+            with self.assertRaises(mod.Refused, msg=selector) as caught:
+                mod.resolve(selector, records, failed=['.claude-per2'])
+            self.assertIn('.claude-per2', str(caught.exception))
+        self.assertEqual(mod.resolve('c0ffee@.claude', records, failed=['.claude-per2'])['id'], C)
+
+    def test_load_records_names_the_accounts_it_could_not_list(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name).resolve()
+            for account in ('.claude', '.claude-per2'):
+                (home / account / 'sessions').mkdir(parents=True)
+            fake = home / 'claude'
+            fake.write_text('#!/bin/sh\ncase "$CLAUDE_CONFIG_DIR" in *per2) exit 1;; esac\necho "[]"\n')
+            fake.chmod(0o755)
+            failed = []
+            mod.load_records([str(home / '.claude'), str(home / '.claude-per2')], str(fake), home=str(home), failed=failed)
+            self.assertEqual(failed, ['.claude-per2'])
+
     def test_id_at_the_wrong_account_says_so(self):
         with self.assertRaises(mod.Refused) as caught:
             mod.resolve('c0ffee@.claude-per2', self.records)
