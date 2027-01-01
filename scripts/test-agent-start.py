@@ -1335,6 +1335,18 @@ class AgentStartStartedSession(AgentStartBase):
         self.assertIn('boom: not logged in', status)
         self.assertIn('harness exited, rc 3', self.start('reap').stdout)
 
+    def test_a_harness_that_exits_at_once_under_agentd_leaves_no_record_so_a_retry_can_use_the_name(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "boom: not logged in"\nexit 3\n')
+        result = self.start(*self.run_args(), AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exited at once (rc 3)', result.stderr)
+        self.assertIn('boom: not logged in', result.stderr)  # the screen is in the refusal: no record is left to ask
+        self.assertNotIn('state: exited', self.start('status', S).stdout)
+        self.assertNotIn(S, self.start('list').stdout)
+        (self.bin / 'claude').write_text(STUB.format(name='claude'))
+        again = self.start(*self.run_args(), AGENT_START_CALLER='agentd')
+        self.assertEqual(again.returncode, 0, again.stderr)  # the retry is not refused as started before
+
     def test_a_harness_at_a_login_or_limit_screen_is_ended_so_the_caller_can_use_another_pair(self):
         src = self.repo()  # the first case also has a worktree to give back
         for pair, name, screen, where in (('claude/personal', 'claude', 'Select login method:', src),

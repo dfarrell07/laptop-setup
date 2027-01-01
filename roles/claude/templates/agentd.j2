@@ -295,8 +295,6 @@ dispatch() {
 		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") ||
 			{ rm -f -- "$prompt"; issue requeue "$id"; continue; }
 		rc=1
-		had='' # a session of that name before the start is not this claim's, whatever the start says: it is never stopped below
-		out=$("$AGENT_START" status "$name" </dev/null 2>&1) && had=1 || gone "$name" "$out" || had=1
 		if issue prompt "$id" > "$prompt"; then
 			out=$(AGENT_START_CALLER=agentd "$AGENT_START" run --pair claude/personal --content auto --dir "$dir" \
 				--name "fix-$id" --title "Fix issues $id" --prompt-file "$prompt" --mode auto \
@@ -316,9 +314,9 @@ dispatch() {
 			account_refused claude/personal "$(tail -n 1 "$err")" # run ended the session it began
 			issue requeue "$id" ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
-		*) # a harness that exited at once leaves its record for status: end it, unless the name was taken before this start
+		*) # a start that failed ended what it began (a harness that exited at once too, for this caller); a refusal (the name
+			# is taken by a session that is not this claim's) left it alone
 			cat -- "$err" >&2
-			[ -n "$had" ] || "$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1
 			issue failed "$id" ;;
 		esac
 		rm -f -- "$prompt" "$err"
