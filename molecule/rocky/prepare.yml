@@ -29,7 +29,7 @@
       changed_when: false
 
     # Rocky's mirrorlist service can return no URLs while the download server works (2027-01-01).
-    - name: Point the Rocky repos at the download server, not the mirrorlist
+    - name: Point the Rocky repos at the download server, not the mirrorlist  # noqa: command-instead-of-module
       ansible.builtin.shell: >-
-        sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http:|baseurl=https:|' /etc/yum.repos.d/rocky*.repo
+        sed -i -e 's,^mirrorlist=,#mirrorlist=,' -e 's,^#baseurl=http:,baseurl=https:,' /etc/yum.repos.d/rocky*.repo
       changed_when: true
