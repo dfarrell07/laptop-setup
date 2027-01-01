@@ -862,17 +862,17 @@ class AgentGettyTests(unittest.TestCase):
         # the quick-exit window starts when the daemon does, not before the waits for DNS and the keyring
         env, log = self.script_env('slowdns', 'echo "Not logged in \u00b7 Please run /login"; exit 1\n')
         env['AGENT_GETTY_RECHECK'] = '0'
-        env['AGENT_GETTY_QUICK'] = '2'
-        env['AGENT_GETTY_NET_WAIT'] = '20'
+        env['AGENT_GETTY_QUICK'] = '5'  # well over the 2 s poll of the screen, well under the wait for DNS below
+        env['AGENT_GETTY_NET_WAIT'] = '30'
         ready = self.out / 'slowdns-ready'
         ready.unlink(missing_ok=True)
         self.fake_getent(env, 'slowdns', ready)
-        timer = threading.Timer(3, ready.write_text, [''])
+        timer = threading.Timer(8, ready.write_text, [''])
         timer.start()
         self.addCleanup(timer.cancel)
         self.addCleanup(self.stop_server, env, 'claude-personal')
         result = subprocess.run(['/bin/bash', str(self.out / 'agent-getty'), 'run', 'claude-personal'], env=env,
-                                capture_output=True, text=True, timeout=40)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Remote Control is not available: the daemon says it is not logged in', result.stderr)
 

@@ -300,12 +300,16 @@ class RestartTests(unittest.TestCase):
         gone = good.parent / ('0' * 15 + '1.json')  # no "at" at all
         gone.write_text(json.dumps({key: value for key, value in body.items() if key != 'at'}))
         gone.chmod(0o600)
-        odd = self.home / 'odd-target'
-        os.mkdir(os.fsencode(odd) + b'-\xff')  # a folder whose name is not UTF-8, reached by an ordinary symlink
-        os.symlink(os.fsencode(odd) + b'-\xff', self.home / 'odd-link')
-        linked = good.parent / ('0' * 15 + '2.json')
-        linked.write_text(json.dumps(dict(body, cwd=str(self.home / 'odd-link'))))
-        linked.chmod(0o600)
+        odd = os.fsencode(self.home / 'odd-target') + b'-\xff'  # a folder whose name is not UTF-8, reached by an ordinary symlink
+        try:
+            os.mkdir(odd)
+        except OSError:  # a file system that refuses such a name (macOS): no such folder can be reached either
+            pass
+        else:
+            os.symlink(odd, self.home / 'odd-link')
+            linked = good.parent / ('0' * 15 + '2.json')
+            linked.write_text(json.dumps(dict(body, cwd=str(self.home / 'odd-link'))))
+            linked.chmod(0o600)
         os.symlink(self.home / 'loop-b', self.home / 'loop-a')  # a loop: resolve() raised RuntimeError before Python 3.13
         os.symlink(self.home / 'loop-a', self.home / 'loop-b')
         looped = good.parent / ('0' * 15 + '3.json')
