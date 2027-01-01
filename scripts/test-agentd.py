@@ -707,14 +707,19 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         folder = self.home / '.local/state/agent-issue/claims'
         folder.mkdir(parents=True, exist_ok=True)
         (folder / '0123456789.json').write_text('{')  # take cannot read it, tick skips it and says so
-        # a stand-in for agent-issue (agentd runs it with python) that fails take and marks a tick: only the tick call writes the marker
-        marker = self.home / 'ticked'
-        real = self.home / '.local/bin/agent-issue'
-        real.write_text('import pathlib, sys\n'
-                        'if sys.argv[1] == "take":\n    sys.stderr.write("claim file 0123456789.json is unreadable\\n")\n    sys.exit(1)\n'
-                        f'if sys.argv[1] == "tick":\n    pathlib.Path("{marker}").touch()\n')
         done = self.manager('upkeep')
         self.assertIn('claim file 0123456789.json', done.stderr)
+
+    def test_a_failed_take_does_not_keep_the_tick_from_running(self):
+        self.issue_setup()
+        # a stand-in for agent-issue (agentd runs it with python) whose take fails: only the tick call writes the marker
+        marker = self.home / 'ticked'
+        (self.home / '.local/bin/agent-issue').write_text(
+            'import pathlib, sys\n'
+            'if sys.argv[1] == "take":\n    sys.stderr.write("claim file 0123456789.json is unreadable\\n")\n    sys.exit(1)\n'
+            f'if sys.argv[1] == "tick":\n    pathlib.Path("{marker}").touch()\n')
+        done = self.manager('upkeep')
+        self.assertIn('is unreadable', done.stderr)
         self.assertTrue(marker.exists(), done.stderr)  # the failed take did not keep tick from running
 
     def test_a_failed_developer_start_leaves_a_session_it_did_not_begin(self):
@@ -722,6 +727,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
         # the name is taken by a session of the owner's, which agent-start refuses to replace
         executable(self.home / '.local/bin/agent-start', '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n'
+                   '[ "$1" != status ] || { echo "state: running"; exit 0; }\n'
                    '[ "$1" != run ] || { echo "agent-start: a session of that name was started before and is not stopped" >&2; exit 1; }\n')
         done = self.manager('upkeep')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -729,6 +735,20 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('run', [c.split()[0] for c in calls])
         self.assertNotIn('stop', [c.split()[0] for c in calls])  # the owner's session is not stopped
         self.assertNotEqual(self.claims()[0]['state'], 'started')
+
+    def test_a_developer_that_exits_at_once_is_ended_and_the_claim_tried_again(self):
+        _, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        # no session of that name before the start; the start fails and leaves its record (a harness that exited at once)
+        executable(self.home / '.local/bin/agent-start',
+                   '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n'
+                   'case "$1" in status) echo "agent-start: no session \'$2\'" >&2; exit 1 ;; '
+                   'run) echo "agent-start: exited at once (rc 3)" >&2; exit 1 ;; esac\n')
+        done = self.manager('upkeep')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = [c.split()[0] for c in (self.home / 'start.log').read_text().splitlines()]
+        self.assertIn('run', calls)
+        self.assertIn('stop', calls)  # what the start left is ended, so a later attempt can use the name
 
     def test_a_claim_closed_while_an_earlier_one_launches_is_not_launched(self):
         _, first = self.issue_setup()
@@ -2295,9 +2315,13 @@ class AgentManagerListTests(AgentManagerFixture, unittest.TestCase):
         self.other_home('.claude', [], running=False)
         repo = self.work / 'health'
         (repo / '.git').mkdir(parents=True)
-        self.tty_session('agy', 'fix', 'the', '--gemini_dir=' + str(self.home / '.gemini-evil'), folder=repo)
-        self.assertRegex(self.listing().stdout, r'(?m)^agy +\.gemini +')
-        self.assertNotIn('.gemini-evil', self.listing().stdout)
+        evil = '--gemini_dir=' + str(self.home / '.gemini-evil')
+        self.tty_session('agy', 'fix', 'the', evil, folder=repo)
+        self.tty_session('agy', '-i', evil, 'fix', folder=repo)  # the launcher's own prompt flag
+        self.tty_session('agy', '--', evil, 'fix', folder=repo)
+        out = self.listing().stdout
+        self.assertEqual(len(re.findall(r'(?m)^agy +\.gemini +', out)), 3, out)
+        self.assertNotIn('.gemini-evil', out)
 
     def test_list_does_not_follow_a_claude_home_link_out_of_the_user_home(self):
         outside = self.work / 'outside-home'
@@ -2305,12 +2329,16 @@ class AgentManagerListTests(AgentManagerFixture, unittest.TestCase):
         (outside / 'agents.json').write_text(json.dumps([{'pid': 9, 'cwd': '/w', 'kind': 'interactive', 'name': 'Elsewhere'}]))
         (self.home / '.claude-link').symlink_to(outside)
         self.other_home('.claude', [], running=False)
-        proc = subprocess.Popen(['/bin/bash', '-c', 'exec -a claude sleep 120'],
+        inside = self.other_home('.claude-inside', [{'pid': 7, 'cwd': '/w', 'kind': 'interactive', 'name': 'Inside'}])
+        self.assertTrue(inside.is_dir())  # a positive control: a home in $HOME that a process uses is listed
+        proc = subprocess.Popen(['/bin/bash', '-c', 'exec -a claude "$@"', 'bash', *self.sleeper()],
                                 env=dict(os.environ, CLAUDE_CONFIG_DIR=str(self.home / '.claude-link')), stdout=subprocess.DEVNULL)
         self.addCleanup(proc.wait)  # runs second: cleanups run last-in first-out
         self.addCleanup(proc.kill)
         self.exec_done(proc)
-        self.assertNotIn('Elsewhere', self.listing().stdout)
+        out = self.listing().stdout
+        self.assertIn('Inside', out)
+        self.assertNotIn('Elsewhere', out)
 
     def test_list_fails_and_says_so_when_the_process_listing_fails(self):
         self.other_home('.claude', [], running=False)
@@ -2318,6 +2346,7 @@ class AgentManagerListTests(AgentManagerFixture, unittest.TestCase):
         result = self.listing()
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('the process listing failed', result.stdout)
+        self.assertNotIn('(none)', result.stdout)
 
     def test_list_shows_the_codex_that_works_when_a_wrapper_starts_it(self):
         self.other_home('.claude', [], running=False)
@@ -2507,6 +2536,13 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
             self.agents_json({'cwd': cwd, 'status': 'idle', 'kind': 'interactive'})
             self.assertEqual(self.manager('session-state').stdout, 'unknown\n', cwd)
             self.assertEqual(self.restarts(), [])
+        # an idle manager next to an entry whose folder is no place: unknown (it may be the manager, busy); a confirmed busy one still wins
+        mgr = {'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'}
+        self.agents_json(mgr, {'cwd': '', 'status': 'busy', 'kind': 'interactive'})
+        self.assertEqual(self.manager('session-state').stdout, 'unknown\n')
+        self.agents_json(dict(mgr, status='busy'), {'cwd': '', 'status': 'idle', 'kind': 'interactive'})
+        self.assertEqual(self.manager('session-state').stdout, 'busy\n')
+        seen.unlink(missing_ok=True)  # session-state records a busy or idle manager too
         (self.home / '.local/state/agentd/missed').unlink(missing_ok=True)  # the earlier runs' misses
         self.agents_json(other)  # not running at all
         self.assertIn('manager is missing', self.manager('upkeep').stdout)
