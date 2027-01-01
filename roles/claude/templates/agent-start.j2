@@ -1605,6 +1605,12 @@ EOF4
 		}
 		start=$wtpath/$sub
 		start=${start%/} # git's prefix ends in a slash, and is empty at the repository's root
+		# a link at this base in the subfolder (or above it) could lead a helper, then the harness, out of the worktree, into a
+		# folder refuse_homes protects: what exists must be the worktree's own path plus the subfolder (a missing one is judged below)
+		if [ -n "$sub" ] && [ -e "$start" ] && [ "$(abspath "$start")" != "$(abspath "$wtpath")/${sub%/}" ]; then
+			abort_wt
+			die "refused: ${sub%/} at $base is not a plain folder of its worktree (a link changes where it really is), so the session would not start inside it"
+		fi
 		TRUSTED=''
 		write_meta || { abort_wt; die "refused: cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
@@ -1648,11 +1654,9 @@ EOF4
 				die "refused: $dir is confirmed personal, but its new worktree reads as ${seen:-unknown}: use another pair, or run it without --chrome" 2
 			}
 		fi
-		# a link in the subfolder (or above it) at this base could carry the harness out of the worktree, into a folder
-		# refuse_homes protects: its physical path must be the worktree's plus the subfolder
-		if [ -n "$sub" ] && [ "$(abspath "$start")" != "$(abspath "$wtpath")/${sub%/}" ]; then
+		if [ -n "$sub" ] && [ "$(abspath "$start" 2>/dev/null)" != "$(abspath "$wtpath")/${sub%/}" ]; then
 			abort_wt
-			die "refused: ${sub%/} at $base is missing, or a link leads out of the worktree, so the session would not start inside it"
+			die "refused: ${sub%/} does not exist at $base, or is not a plain folder of its worktree, so the session would not start inside it"
 		fi
 		seed_trust "$top" "$wtpath" "$start" 1 || {
 			abort_wt
@@ -1727,7 +1731,7 @@ EOF4
 	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
 	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
 		log "failed $SESSION: tmux gave no answer"
-		die "$SESSION: tmux did not answer within $LAUNCH_WAIT s, so the session is left as it is (agent-start status $SESSION)"
+		die "$SESSION: tmux did not answer within $ASKED_SECS s, so the session is left as it is (agent-start status $SESSION)"
 	fi
 	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
 		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
@@ -1741,10 +1745,10 @@ EOF4
 	fi
 	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
 	local screen=$sdir/screen.now
-	t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen"
+	screen_of "$SESSION" > "$screen"
 	# a message shown for a moment is no login screen: it must still be there a second later (a normal start never waits)
 	if why=$(stuck_screen "$HARNESS" "$screen" "$prompt") && sleep 1 &&
-		t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$prompt"); then
+		screen_of "$SESSION" > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$prompt"); then
 		grep -v '^[[:space:]]*$' "$screen" | tail -n 15 >&2
 		cleanup_own_attempt "$SESSION" nokeep >&2
 		log "stuck $SESSION: its screen shows '$why'"
@@ -1788,15 +1792,20 @@ launch_wait() {
 	}
 }
 
-# Whether session $1 is up, asked within the launch wait (and PROBE_SECS at most): 0 up, 1 not, 124 tmux gave no answer; a machine
-# with no python3 to bound the question asks plainly
-session_up() {
-	local rc=0 cap=$PROBE_SECS
-	[ "$LAUNCH_WAIT" -ge "$cap" ] || cap=$LAUNCH_WAIT
-	PROBE_SECS=$cap probe tmux -S "$SOCK" -f /dev/null has-session -t "=$1" >/dev/null 2>&1 || rc=$?
-	[ "$rc" != 125 ] || { t has-session -t "=$1" 2>/dev/null && return 0 || return 1; }
+# Ask tmux, within the launch wait (PROBE_SECS at most, when that is a whole number); ASKED_SECS says the limit. Status 124: no answer in
+# time; a machine with no python3 to bound the question asks plainly
+tmux_asked() {
+	local rc=0
+	ASKED_SECS=$LAUNCH_WAIT
+	case $PROBE_SECS in '' | *[!0-9]*) ;; *) [ "$PROBE_SECS" -ge "$ASKED_SECS" ] || ASKED_SECS=$PROBE_SECS ;; esac
+	PROBE_SECS=$ASKED_SECS probe tmux -S "$SOCK" -f /dev/null "$@" || rc=$?
+	[ "$rc" != 125 ] || { t "$@"; return; }
 	return "$rc"
 }
+# Whether session $1 is up: 0 up, 1 not, 124 tmux gave no answer
+session_up() { tmux_asked has-session -t "=$1" >/dev/null 2>&1; }
+# The last screen of session $1, 300 columns at most; nothing when tmux gives no answer in time
+screen_of() { tmux_asked capture-pane -p -t "=$1:" 2>/dev/null | cut -c 1-300; }
 
 # Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
 spawn_tmux() {
@@ -1840,14 +1849,14 @@ relaunch_check() {
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
 	[ ! -e "$sdir/exited" ] || die "$s: $HARNESS exited at once (rc $(cat "$sdir/exited")): agent-start status $s"
 	session_up "$s" || up=$?
-	[ "$up" != 124 ] || die "$s: tmux did not answer within $LAUNCH_WAIT s, so it is left as it is (agent-start status $s)"
+	[ "$up" != 124 ] || die "$s: tmux did not answer within $ASKED_SECS s, so it is left as it is (agent-start status $s)" 124
 	[ "$up" = 0 ] || die "$s failed: it ended before it was up" # its server went down, which leaves no exit note
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
 	[ -n "$exclude" ] || return 0
 	screen=$sdir/screen.now
-	t capture-pane -p -t "=$s:" 2>/dev/null | cut -c 1-300 > "$screen"
+	screen_of "$s" > "$screen"
 	if why=$(stuck_screen "$HARNESS" "$screen" "$exclude") && sleep 1 &&
-		t capture-pane -p -t "=$s:" 2>/dev/null | cut -c 1-300 > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$exclude"); then
+		screen_of "$s" > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$exclude"); then
 		die "$s is logged out or out of quota (its screen shows '$why'): agent-start attach $s [$(stuck_kind "$why")]" 3
 	fi
 	rm -f -- "$screen"
@@ -1986,6 +1995,7 @@ resume_session() {
 	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
 	before=$(cat "$sdir/conversation" 2>/dev/null) # the conversation a failed launch goes back to, if it got as far as saving it
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
+	printf '%s\n' "$$-$SECONDS-$RANDOM" > "$sdir/attempt" || { rm -f "$sdir/$kind"; unlock; die "cannot write $sdir/attempt"; } # a failed first start no longer owns it
 	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
 	# this launch's own pane, read while the lock still keeps another from taking the name
 	pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
@@ -1997,6 +2007,7 @@ resume_session() {
 		# a kept session whose new conversation never started goes back to the earlier one
 		(relaunch_check "$sdir" "$s" /dev/null) || {
 			local erc=$?
+			[ "$erc" != 124 ] || exit 124 # tmux gave no answer: whether the new harness is gone is not known, so nothing is rolled back
 			# only if the new harness is gone: a slow launch may still start under the new id
 			load_live
 			# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale
