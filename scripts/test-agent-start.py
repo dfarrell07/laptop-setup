@@ -6039,9 +6039,11 @@ class AgentStartResume(AgentStartBase):
         _, sid = self.kept()
         state = self.state() / S
         (state / 'conversation.prev').write_text('0b7c1f52-93aa-4c1e-8d5e-000000000000\n')
+        os.utime(state / 'conversation', ns=(10**18, 10**18))  # a rewrite, even of the same id, would move this
         self.reboot()
         result = self.start('revive')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((state / 'conversation').stat().st_mtime_ns, 10**18)
         self.assertEqual((state / 'conversation').read_text().strip(), sid)
         self.assertEqual((state / 'conversation.prev').read_text().strip(), '0b7c1f52-93aa-4c1e-8d5e-000000000000')
 
