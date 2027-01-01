@@ -2147,11 +2147,37 @@ class AgentStartLocks(AgentStartBase):
             ledger.write_text(json.dumps({'handoff': {'pending': dict(pending, **changes)}}))
 
         self.reap_waits_while(lambda _: reserve())
-        self.assertNotIn('would reap', self.start('reap', '--dry-run').stdout)
+        reserve(at=time.time() + 30)  # small backward clock step: still recoverable
+        result = self.start('reap', '--dry-run')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        reserve(at=time.time() + 120)
+        self.assertIn('would reap ' + S, self.start('reap', '--dry-run').stdout)
         reserve(session='another')
         self.assertIn('would reap ' + S, self.start('reap', '--dry-run').stdout)
         reserve(at=time.time() - 6 * 3600)
         self.assertIn('reaping ' + S, self.start('reap', '--ended-only').stdout)
+
+    def test_reap_reports_a_bad_restart_ledger_once_and_keeps_every_session(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text('{')
+        self.assertNotEqual(self.start('reap', '--dry-run').returncode, 0)  # even with no sessions
+        for name in (S, S + '2'):
+            (self.state() / name).mkdir(parents=True)
+            (self.state() / name / 'meta').touch()
+        for contents in ('{', '[]', '{"handoff":{"pending":{}}}', '{"handoff":{"times":false}}', None):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    ledger.unlink()
+                    ledger.mkdir()  # cannot be read as a file, even as root
+                else:
+                    ledger.write_text(contents)
+                result = self.start('reap', '--ended-only')
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn(str(ledger), result.stderr)
+                self.assertIn('repair', result.stderr)
+                self.assertEqual(len(list(self.state().glob('*/meta'))), 2)
 
     def test_a_reap_that_waited_for_the_lock_leaves_a_kept_session_whose_record_is_damaged(self):
         # the same wait, and the replacement is kept but its record no longer checks out: the only copy of its conversation id
