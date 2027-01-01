@@ -491,7 +491,8 @@ A new grant is recorded in `meta` (`trusted_add=` lines, each one an `--add-dir`
 a linked one, which `meta` also names in `add_main=` lines when the run starts, so a worktree deleted later still explains
 the grant; any other line is never taken back) right after it is made, and taken back at `stop`, `reap` and a failed
 start, unless another running session holds the same grant (a session that has ended and is not reaped yet counts when a
-new session decides whether to hold it, not when one decides whether to take it back): only what this session granted is
+new session decides whether to hold it, not when one decides whether to take it back; a kept session that is parked, waiting
+for `revive`, holds it until `stop`): only what this session granted is
 withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry stays with the flag false).
 A run killed between a grant and the write that records it leaves that one grant with no line for `reap` to take back: it
 stays trusted. That is accepted on purpose, since a line written before the grant could make `reap` withdraw a trust the

@@ -861,8 +861,9 @@ EOF10
 
 # Whether a live session other than $3 holds a temporary trust of folder $1 in trust file $2: its trusted= line, or a
 # trusted_add= line that add_explains for its own add_dir= and add_main= lines. $4 any: to decide whether to hold too, a session that
-# ended and is not reaped yet counts (whoever reaps it takes the grant back), to decide whether to take back, only a live one,
-# asked of tmux within the launch deadline. Status 0 held, 1 not, 2 tmux did not say (so not known to be unheld)
+# ended and is not reaped yet counts (whoever reaps it takes the grant back), to decide whether to take back, only a live one or a
+# kept one (parked: revive continues it, and only stop releases it), asked of tmux within the launch deadline. Status 0 held, 1 not,
+# 2 tmux did not say (so not known to be unheld)
 trust_held() {
 	local m s live
 	if [ -z "${4:-}" ]; then
@@ -875,7 +876,7 @@ trust_held() {
 		s=${m#"$STATE"/}
 		s=${s%/meta}
 		[ "$s" != "$3" ] || continue
-		[ -n "${4:-}" ] || alive "$s" || continue
+		[ -n "${4:-}" ] || alive "$s" || kept "$s" || continue # a parked kept session is continued by revive: it holds until stop
 		grep -qxF "trustfile=$2" "$m" 2>/dev/null || continue
 		grep -qxF "trusted=$1" "$m" && return 0
 		grep -qxF "trusted_add=$1" "$m" || continue

@@ -5380,6 +5380,21 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue((self.state() / S / 'meta').exists())
         self.assertIn('skip', self.start('reap', '--dry-run').stdout)
 
+    def test_a_parked_kept_session_still_holds_the_trust_a_session_it_shared_it_with_gave_up(self):
+        state = self.trust_state()
+        data = self.work / 'data'
+        data.mkdir()
+        self.started(dir=data, extra=['--keep'])
+        self.started(dir=data, name='t2')  # shares the grant
+        self.assertEqual(self.trusted(state), [str(data)])
+        self.reboot()
+        self.assertEqual(self.start('reap').returncode, 0)  # t2 is gone and takes its hold back, t1 is only parked
+        self.assertTrue((self.state() / 'claude-personal-data-t1' / 'meta').exists())
+        self.assertFalse((self.state() / 'claude-personal-data-t2').exists())
+        self.assertEqual(self.trusted(state), [str(data)])  # not pulled from the session a revive will continue
+        self.start('stop', 'claude-personal-data-t1')
+        self.assertEqual(self.trusted(state), [])
+
     def test_revive_resumes_a_kept_session_a_reboot_ended(self):
         first, sid = self.kept()
         self.assertEqual(self.start('revive', '--dry-run').stdout, '')  # running
