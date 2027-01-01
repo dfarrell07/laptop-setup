@@ -2003,6 +2003,18 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertLess(time.monotonic() - begun, 14)  # the probe got what was left of 4 s, not the shim's 25
         self.assertTrue(asked.exists())  # the probe really ran against the hung server
 
+    def test_a_start_that_did_not_begin_in_time_and_cannot_be_ended_says_the_session_stays(self):
+        """Exit 124 is what a caller keeps its claim on: the session a failed start could not end may still be running."""
+        hung = self.home / 'hung'
+        self.data_group.write_text(f'#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || {{ touch {hung}; sleep 30; }}\necho personal\n')
+        tmux = (self.bin / 'tmux').read_text()  # the session cannot be ended once the launch began
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\n[ ! -e {hung} ] || case "$*" in *kill-session*) exit 1 ;; esac\n', 1))
+        result = self.start(*self.run_args(content='personal', extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='3')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn('did not start within 3 s', result.stderr)
+        self.assertIn('left in place', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
     def test_a_start_does_not_wait_past_its_limit_for_a_tmux_that_stops_answering_after_the_launch(self):
         tmux = (self.bin / 'tmux').read_text()  # the server hangs once the session has noted its launch
         asked = self.home / 'asked'
@@ -5868,6 +5880,24 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('moved since it was checked', result.stderr)
         self.assertEqual(len(self.calls()), 1)  # nothing started
+
+    def test_restart_refuses_a_conversation_that_grows_while_the_session_is_looked_at(self):
+        """The size is checked again just before the harness is signalled: the looks at the pane and the terminal come between."""
+        self.started()
+        self.calls()
+        transcript = self.home / 'transcript.jsonl'
+        transcript.write_text('{}\n')
+        pane = self.tmux('display-message', '-p', '-t', f'={S}:', '#{pane_pid}').stdout.strip()
+        pid = subprocess.run(['pgrep', '-P', pane], capture_output=True, text=True, check=True).stdout.strip()
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\ncase "$*" in *list-clients*) echo "{{}}" >> {transcript} ;; esac\n', 1))
+        result = self.start('restart', S, '--handoff', str(self.handoff()), '--pid', pid, '--transcript', str(transcript),
+                            '--size', '3')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('moved since it was checked', result.stderr)
+        self.assertEqual(len(self.calls()), 1)  # nothing was stopped
+        self.assertEqual(self.sessions(), [S])
 
     def test_restart_refuses_a_conversation_that_grew_since_the_caller_looked(self):
         self.started()
