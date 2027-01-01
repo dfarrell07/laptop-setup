@@ -1917,6 +1917,10 @@ relaunch_check() {
 	relaunch_up "$sdir" "$s" # it may have ended while its screen was read and confirmed
 }
 
+# Whether session $1 is done, for a restart ($2): it wrote its result, and reap would stop its successor, told to work on, 10 idle
+# minutes later. A resume, a standing (swarm) session and a kept one go on after a result
+result_done() { [ "$2" != resume ] && [ "$M_via" != swarm ] && [ -z "$M_keep" ] && [ -e "$RESULTS/$1.md" ]; }
+
 # relaunch_check, and for a kept session whose new conversation never started, the earlier one put back ($4 the conversation
 # recorded before this launch). Ends the call with the check's status when it fails
 relaunch_or_roll_back() {
@@ -1984,8 +1988,7 @@ resume_session() {
 	meta_load "$sdir"
 	case $M_pair in claude/*) ;; *) die "refused: only a claude session resumes ($s runs on ${M_pair:-?})" "${REVIVE:+4}" ;; esac
 	case $M_via in '' | manager | swarm) ;; *) die "refused: via=$M_via in $sdir/meta" "${REVIVE:+4}" ;; esac
-	# a session that wrote its result is done: reap would stop its successor, told to work on, 10 idle minutes later
-	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
+	! result_done "$s" "$kind" || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" "${REVIVE:+4}"
 	title=$M_title
@@ -1996,6 +1999,7 @@ resume_session() {
 	load_live
 	# stopped or reaped while this waited for the lock
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
+	! result_done "$s" "$kind" || { unlock; die "refused: $s wrote its result, so it is done"; } # one that came while the lock was awaited
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
 	# the name may have been stopped and started again while this waited: the folder then holds another session, whose record

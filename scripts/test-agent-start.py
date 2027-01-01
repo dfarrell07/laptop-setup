@@ -5800,6 +5800,22 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('exited at once', result.stderr)
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
 
+    def test_a_restart_waiting_for_the_lock_refuses_a_session_that_wrote_its_result_meanwhile(self):
+        """A session that wrote its result is done, and reap stops its successor: the look at the result before the lock must be
+        made again when the lock is got."""
+        self.started()
+        self.calls()
+        release = self.hold_the_run_lock()
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'restart', S, '--handoff', str(self.handoff())],
+                                   env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        time.sleep(1)  # it has made its look and waits at the lock
+        (self.state() / 'results' / f'{S}.md').write_text('done\n')
+        release()
+        out, err = waiting.communicate(timeout=60)
+        self.assertNotEqual(waiting.returncode, 0, out + err)
+        self.assertIn('wrote its result', err)
+        self.assertEqual(len(self.calls()), 1)  # no second harness
+
     def test_a_restart_refused_at_launch_keeps_the_conversation_a_resume_recorded(self):
         self.answers('open')
         self.started('claude/personal', content='open', extra=['--keep'])
