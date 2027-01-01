@@ -326,7 +326,10 @@ class RenderedConfigTests(unittest.TestCase):
                     self.assertEqual(mac[f'alt-{key}'], 'workspace ' + (str(n) if n <= 10 else key.upper()))
                     self.assertIn(f'bindsym $mod+{key} workspace number {ws}\n', config)
                     self.assertIn(f'bindsym $mod+Shift+{key} move container to workspace number {ws}\n', config)
-                self.assertIn('bindsym $mod+Shift+r reload\n', config)
+                if name == 'i3':
+                    self.assertRegex(config, r'bindsym \$mod\+Shift\+r reload; exec --no-startup-id .*/agent-layout daemon --replace\n')
+                else:
+                    self.assertIn('bindsym $mod+Shift+r reload\n', config)
                 bar = config.split('\nbar {\n', 1)[1].split('\n}\n', 1)[0]
                 self.assertIn('strip_workspace_numbers yes', bar)
                 self.assertNotIn('strip_workspace_name yes', bar)
@@ -981,7 +984,7 @@ class RenderedConfigTests(unittest.TestCase):
                 Path(name, 'out.json').write_text(f'[{{"name":"eDP-1","active":true,"rect":{{"width":{width}}}}}]')
                 sway = (f'case "$*" in *get_outputs*) n=$(cat "{name}/n" 2>/dev/null || echo 0); echo $((n + 1)) > "{name}/n"; '
                         f'if [ "$n" -ge 1 ] && [ {int(second_fails)} = 1 ]; then echo {reply}; exit 0; fi; cat "{name}/out.json";; *) echo "[]";; esac')
-                arrays, result = self.run_bar(script, name, [blocks, 'sleep 20', blocks], {'swaymsg': sway})
+                arrays, result = self.run_bar(script, name, [blocks, 'sleep 20', blocks], {'swaymsg': sway}, {'SWAYSOCK': 'stub'})
                 self.assertEqual(len(arrays), 2, result.stderr)
                 return arrays
         cells = lambda arr: sum(len(b['full_text']) + 1 for b in arr)
@@ -1593,7 +1596,7 @@ clicks
                                 'nodes': [{'name': 'a tiled "quoted" window', 'nodes': []}]}
                                for n, o in zip(names, outputs)], indent=2)
 
-        def run(width, names=('1',), sway=True, outputs=None, displays=None):
+        def run(width, names=('1',), wm='sway', outputs=None, displays=None):
             with tempfile.TemporaryDirectory() as name:
                 root = Path(name, 'hwmon-root')
                 for index, chip, value in [('hwmon5', 'nvme', '32850'), ('hwmon7', 'amdgpu', '37000')]:
@@ -1619,14 +1622,15 @@ clicks
                 Path(name, 'out.json').write_text(json.dumps([
                     {'name': n, 'active': a, 'power': p, 'rect': {'x': 0, 'y': 0, 'width': w, 'height': 900}}
                     for n, w, a, p in displays or []]))
-                sway_stub = (f'case "$*" in *get_outputs*) {"cat " + name + "/out.json" if displays else "exit 1"};; '
-                             f'*) cat "{name}/ws.json";; esac')
+                ipc = (f'case "$*" in *get_outputs*) {"cat " + name + "/out.json" if displays else "exit 1"};; '
+                       f'*) cat "{name}/ws.json";; esac')
                 # no libvirt session socket (XDG_RUNTIME_DIR is empty), the system one active: one guest
                 arrays, result = self.run_bar(script, name, [blocks], env={
-                    'BAR_HWMON_ROOT': str(root), 'XDG_RUNTIME_DIR': str(Path(name, 'run'))}, stubs={
+                    'BAR_HWMON_ROOT': str(root), 'XDG_RUNTIME_DIR': str(Path(name, 'run')),
+                    'SWAYSOCK': 'stub' if wm == 'sway' else ''}, stubs={
                     'ps': ps, 'virsh': 'echo vm1', 'pgrep': 'exit 0',
                     'systemctl': 'case "$*" in *virtqemud*) exit 0;; *) exit 1;; esac',
-                    'swaymsg': sway_stub if sway else 'exit 1',
+                    'swaymsg': ipc if wm == 'sway' else 'exit 1', 'i3-msg': ipc if wm == 'i3' else 'exit 1',
                     'wpctl': 'echo "Volume: 0.40 [MUTED]"', 'podman': 'printf "a\\n"'})
                 self.assertEqual(result.stderr, '')
                 return arrays[0]
@@ -1634,7 +1638,7 @@ clicks
         by_name = lambda arr: {b['name']: b['full_text'] for b in arr if b['name'] not in ('disk_info', 'time')}
         disks = lambda arr: [b['full_text'] for b in arr if b['name'] == 'disk_info']
         full = run(0)
-        self.assertEqual(run(0, sway=False), full)
+        self.assertEqual(run(0, wm=None), full)
         names_of = lambda arr: [b['name'] for b in arr if b['name'] != 'netsum']  # the totals may go, last
         clear = by_name(full)
         self.assertEqual({k: clear[k] for k in ('load', 'agents', 'temp_GPU', 'memory', 'battery', 'volume', 'wireless')},
@@ -1686,7 +1690,7 @@ clicks
         self.assertEqual(names_of(many), names_of(full))
         self.assertNotEqual(by_name(many), clear)
         self.assertEqual(run(wide, ['1', '2']), run(wide - 3, ['1']))  # each button: its name's length + 2
-        self.assertEqual(run(wide, sway=False), run(wide, ten))  # no sway: ten buttons reserved
+        self.assertEqual(run(wide, wm=None), run(wide, ten))  # no IPC: ten buttons reserved
         # The bar strips number prefixes. A letter takes one cell, a project its whole name.
         self.assertEqual(run(wide, ['11:a']), run(wide, ['1']))
         self.assertEqual(run(wide, ['3:demo']), run(wide - 3, ['1']))
@@ -1698,6 +1702,11 @@ clicks
         self.assertLessEqual(cells(ten_default), 235 - 30)
         # the display: its width in logical pixels over 6.54 per character, less the buttons
         px = lambda room: -(-room * 654 // 100)  # least pixel width giving that many characters
+        # i3 has the same IPC fields, except for Sway's power flag. Allow exactly one cell too few.
+        names = ['1', '2:project', *map(str, range(3, 11)), '11:a']
+        buttons = sum(len(n.split(':')[-1]) + 2 for n in names)
+        display = [('eDP-1', px(cells(full) + buttons - 1), True, None)]
+        self.assertEqual(run(1000, names, displays=display, wm='i3'), levels[0])
         small = [('eDP-1', px(cells(full) + 2), True, True)]
         big = [('DP-1', 2560, True, True)]
         self.assertEqual(run(1, displays=small), levels[0])  # the laptop panel alone: shorter

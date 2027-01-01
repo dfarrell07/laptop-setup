@@ -114,13 +114,16 @@ and personal takes C, A, 0. Several `paths` can share one project.
 On Sway and i3 a live project keeps its workspace. On the digit keys the name is `N:project`. Letter workspaces
 keep their key names (`11:a` through `23:z`) and agent-layout marks the windows it places there with the project
 and workspace number. A reload can still find the project. Moving a window by hand leaves its destination unclaimed
-by that mark. A bare workspace named `A` is separate from `11:a`.
+by that mark. When another project takes the slot, the old marks are removed even from windows moved away.
+A bare workspace named `A` is separate from `11:a`. A name like `11mail` occupies number 11.
 
 A project without a workspace tries these in order.
 
 1. Its pin or side assignment, unless another project already owns it.
-2. The lowest unclaimed workspace with its agents and no other project's agents, adopted in place.
-3. The lowest empty workspace through 23, skipping other projects' assignments.
+2. An old workspace from 11 through 23 with windows for this project. Bare `11` becomes `11:a` in place.
+   An existing `11:a` can also be the old name for project `a` if its windows are there.
+3. The lowest unclaimed workspace with its agents and no other project's agents, adopted in place.
+4. The lowest empty workspace through 23, skipping other projects' assignments.
 
 A reserved number is skipped throughout, and a pin to one is ignored. `agent-layout tidy` moves a project off
 a newly reserved workspace. When all slots are taken, the windows stay put and the log says so.
@@ -133,17 +136,20 @@ rules only in its config file.
 
 ## When it acts
 
-The daemon (`agent-layout daemon`, started by the WM config; a newer one replaces the old, so `swaymsg reload` restarts
-it) leaves the windows that exist when it starts alone (a plain terminal in which `claude` starts later still counts as
-new, and so does a window that maps while the daemon is starting): run `agent-layout tidy` once to adopt a running
-desktop. Then it listens to window events:
+On the first upgrade to letter bindings, run `i3-msg restart` on i3 or `swaymsg reload` on Sway. After that,
+`$mod+Shift+r` reloads the config and replaces the daemon on either. A plain `i3-msg reload` keeps the old daemon.
+
+The daemon leaves existing windows alone. Run `agent-layout tidy` once to adopt a running desktop.
+A window that maps during startup counts as new, as does a plain terminal in which `claude` starts later.
+The daemon listens to window events:
 
 - **A new window, or a title change of a terminal not yet known as an agent:** classified once its titles have been
   quiet for 0.6 s (at most 2 s after the first event, since a busy agent's title never stops), so `claude` started in
   an open shell is caught. An agent moves to its project's workspace and takes its place there; when it had focus,
   focus follows it (`follow`, default on), otherwise the view stays. A new terminal Daniel opens stays where Sway
-  put it; only the shell agent-layout opens goes behind the first agent. A terminal that later runs another
-  project's agent stays put until `agent-layout tidy`.
+  put it. Only the shell agent-layout opens goes behind the first agent. Moving a shell cancels pending placement
+  and leaves it watched for an agent. After the daemon places an agent, that terminal stays put until
+  `agent-layout tidy`, even if it later runs another project's agent.
   Each look costs a window-tree read and a scan of `/proc`, done once for all the windows that are ready together. A
   terminal with no agent whose title keeps changing (a progress display) is looked at every 20 s instead, once eight
   looks came less than 4 s apart, until its title is quiet for 30 s. While it is muted, its events check just that
