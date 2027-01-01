@@ -59,30 +59,34 @@ def tracks(runs, *, timed=False):
             yield points
 
 
-def read_scene(data):
+def read_scene(data, now):
     if not isinstance(data, dict):
         return None
     scene = reading(data, numbers='water_c faces')
     scene['air'] = reading(data.get('air'), 'text detail kind', 'cloud', 'heavy')
     scene['wind'] = reading(data.get('wind'), 'text', 'speed toward', 'bugs')
-    scene['waves'] = reading(data.get('waves'), 'text every depth length far', 'height period offshore')
+    scene['waves'] = reading(data.get('waves'), 'text every depth length far', 'height period offshore depth_ft')
     scene['water'] = reading(data.get('water'), 'text least most', 'now low high trend',
                              required='text least most now low high trend')
     scene['life'] = [reading(one, 'icon', 'chance', required='icon chance') for one in sequence(data.get('life'))]
     for name in ('sun', 'moon'):
         raw = data.get(name)
-        body = reading(raw, 'text', 'up bearing rise lit limb', 'below', 'up bearing below')
+        body = reading(raw, 'text', 'up bearing rise lit limb at', 'below', 'up bearing below')
         if body:
+            if 'at' in body and body['at'] <= now:
+                body.pop('text', None)
             for key in ('past', 'ahead'):
                 body[key] = list(tracks(raw.get(key)))
             scene[name] = body
     tide = reading(data.get('tide') or data.get('waterline'), 'level until togo station top bottom',
-                   'height low high from to', 'rising')
+                   'height low high from to at', 'rising')
     if not {'low', 'high'} <= tide.keys() or tide['high'] < tide['low']:
         for key in ('low', 'high', 'height'):
             tide.pop(key, None)  # keep text readings without a usable scale
     if not {'height', 'from', 'rising', 'top', 'bottom', 'until', 'togo', 'level'} <= tide.keys():
         tide.pop('to', None)
+    if 'at' in tide and tide['at'] <= now:
+        tide['until'] = ''
     scene['tide'] = tide
     return scene
 
@@ -166,7 +170,7 @@ def read_board(board, now):
             continue
         card = reading(raw, 'title detail color')
         card['rows'] = read_rows(raw.get('rows'), now)
-        card['scene'] = read_scene(raw.get('scene'))
+        card['scene'] = read_scene(raw.get('scene'), now)
         card['column'] = raw.get('column') if raw.get('column') in (2, 3) else 1
         if card.get('title') or card.get('detail') or card['rows'] or card['scene']:
             cards.append(card)
@@ -500,10 +504,7 @@ class Beach:
         self.up = self.sun.get('up', 20)
         self.light, self.dark = ease((self.up + 10) / 18), ease((-self.up - 4) / 8)
         self.waves = scene.get('waves', {})
-        try:
-            self.assumed_depth = float(self.waves.get('depth', '').partition(' ')[0])
-        except ValueError:
-            self.assumed_depth = 0
+        self.assumed_depth = self.waves.get('depth_ft', 0)
         self.depth = min(self.assumed_depth, 40) if self.assumed_depth > 0 else 10
         # The collector's breaking limit applies to both views. Keep the model reading intact.
         self.swell = clamp(self.waves.get('height', 0), 0, .78 * self.depth)
@@ -681,11 +682,8 @@ class Beach:
                 if hypot(a - x, b - y) < (14 if below else 26) and (below or behind):
                     x = a - side * 16 if below else x - side * 28
             lit = clamp(body.get('lit', 1)) if moon else 1
-            caption = (body.get('text') or '') + (', behind you' if behind else '')
-            if lit < .02:  # too thin to resolve at this size
-                if caption:
-                    marks.append((x, y, 0, caption))
-                continue
+            illuminated = lit >= .02  # thinner crescents are too small to resolve
+            caption = ', '.join(filter(None, (body.get('text'), 'behind you' if behind else '')))
             alpha = 1 if not behind else 0.45 if not below else 0.8 if moon else 0.5
             if not below:
                 add(f'<svg width="{w}" height="{h}" overflow="hidden">')
@@ -695,7 +693,8 @@ class Beach:
                 shadow = r * (1 - 2 * lit)
                 add(f'<g transform="rotate({body.get("limb", 90)-90:g})">')
                 add(oval('#6c7086', 0, 0, 2 * r, 2 * r, 0.45))
-                add(path(f'M0 {-r}A{r} {r} 0 0 1 0 {r}A{abs(shadow)} {r} 0 0 {int(shadow<0)} 0 {-r}', '#f5e9cf'))
+                if illuminated:
+                    add(path(f'M0 {-r}A{r} {r} 0 0 1 0 {r}A{abs(shadow)} {r} 0 0 {int(shadow<0)} 0 {-r}', '#f5e9cf'))
                 add(f'<circle r="{r}" fill="none" stroke="#f5e9cf" stroke-opacity=".4"/></g>')
             elif below:
                 add(f'<circle r="4" fill="none" stroke="{color}" stroke-width="1.5"/>')
@@ -709,7 +708,7 @@ class Beach:
             add('</g>' if below else '</g></svg>')
             r = (11 * k if moon else 6) if below else 12 * k
             marks.append((x, y, r, caption))
-            if not below and not behind and self.cloud < 0.75 and body['up'] < 55:
+            if illuminated and not below and not behind and self.cloud < 0.75 and body['up'] < 55:
                 reflections.append(f'<g class="reflection" opacity="{(.3 * lit if moon else .5)*(1-self.cloud)}">')
                 for i in range(14):
                     at = x + (scatter(i, 14) - 0.5) * (4 + i)
@@ -971,6 +970,14 @@ class Beach:
             tick = 'm0 -4v8' if y == b else 'm-4 0h8'
             add(path(f'M{x} {y}L{a} {b}M{x} {y}{tick}M{a} {b}{tick}', stroke=PAPER, alpha=0.85))
 
+        # Reserve the model captions before placing the current tide reading.
+        x = 8
+        for title, key in (('model seas', 'text'), ('assumed depth', 'depth')):
+            if waves.get(key):
+                self.note(x, cut + 4, title, size=10, color=TINT)
+                x += (len(title) + 1) * 6.2
+                self.note(x, cut + 4, waves[key], size=10)
+                x += len(waves[key]) * 6.2 + 14
         if 'to' in tide:
             up, down = level(tide['to']), level(tide['from'])
             goal, tip = (up, 7) if tide['rising'] else (down, -7)
@@ -988,24 +995,18 @@ class Beach:
             self.note(50, low - 7, tide['bottom'], align=1)
             self.note(70, (high if tide['rising'] else low) - 9, tide['until'], size=12 if w < 460 else 13, bold=True)
             self.note(70, center - 7, tide['togo'])
-            level_y = sea - 18
-            if not free((edge - 2, level_y, 50, 15), self.held):
-                level_y = high - 28
-            self.note(edge + 1, level_y, tide['level'], bold=True)
+            for level_y in (sea - 18, high - 28):
+                if free((edge - 2, level_y, 50, 15), self.held):
+                    self.note(edge + 1, level_y, tide['level'], bold=True)
+                    break
+            else:  # A small range leaves room beside the distance to go.
+                self.note(reach(foot) + 1, center - 7, tide['level'], bold=True)
             self.note(8, low + 13, 'predicted, above MLLW')
             self.note(8, low + 28, tide.get('station'), room=w * 0.5)
         elif tide:  # older boards with just the readings
             for i, key in enumerate(('level', 'until', 'togo', 'station')):
                 self.note(8, top + 16 * i, tide.get(key), room=w * 0.45)
         if waves:
-            # Keep the model inputs apart from the depth-limited crest and trough.
-            x = 8
-            for title, key in (('model seas', 'text'), ('assumed depth', 'depth')):
-                if waves.get(key):
-                    self.note(x, cut + 4, title, size=10, color=TINT)
-                    x += (len(title) + 1) * 6.2
-                    self.note(x, cut + 4, waves[key], size=10)
-                    x += len(waves[key]) * 6.2 + 14
             first, second = middle - length / 2, middle + length / 2
             crest, trough = surface(second), surface(middle)
             over = crest - 7
@@ -1022,7 +1023,7 @@ class Beach:
                     self.note(middle, y - 15, waves['far'] + ' offshore')
                     self.held.append((first - 6, y - 18, shown - first + 12, 24))
             self.held.append((middle - 30, over - 18, 60, trough - over + 36))
-            add(path(f'M{first} {crest}H{middle}', stroke=PAPER, alpha=0.5, dash='2 3'))
+            add(path(f'M{second} {crest}H{middle}', stroke=PAPER, alpha=0.5, dash='2 3'))
             dimension(middle, crest, middle, trough)
             if waves.get('every') and period > 0:
                 self.held.append((middle - 22, trough + 18, 26, 30))

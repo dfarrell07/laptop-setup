@@ -24,7 +24,7 @@ scene, collect = load("scene"), load("collect")
 
 SVG = "{http://www.w3.org/2000/svg}"
 BODY = {"up": 30, "bearing": 10, "below": False, "text": "sunset 4h", "past": [[[-90, 0], [10, 30]]], "ahead": []}
-WAVES = dict(height=2, period=8, text="2 ft", every="8 s", depth="10 ft", length="130 ft", far="328 ft")
+WAVES = dict(height=2, period=8, text="2 ft", every="8 s", depth="10 ft", depth_ft=10, length="130 ft", far="328 ft")
 YEAR = dict(now=12, low=3, high=20, text="12°C", least="3°", most="20°", trend=1)
 TIDE = collect.tide_now([(0, 0, "L"), (21600, 6, "H")], [], 0)["tide"]
 ROWS = [{"text": "Usage <max> & co\x07", "left": 0.4, "target": 0.5, "note": "40%"},
@@ -378,6 +378,21 @@ class RenderTests(unittest.TestCase):
         bar, mark = row.find(SVG + "rect"), row.find(SVG + "circle")
         self.assertAlmostEqual(float(mark.get("cx")), float(bar.get("x")) + float(bar.get("width")) / 2, delta=.1)
 
+    def test_countdowns_expire_at_draw_time(self):
+        sky = load("sky")
+        with patch.object(sky, "crossings", return_value=[(1060, False)]):
+            data = collect.sky_now(sky, dict(lat=40, lon=-75), 1000)
+        data.update(collect.tide_now([(910, 2, "H"), (1090, 0, "L")], [], 1000))
+        board = dict(cards=[dict(title="Beach", scene=data)])
+        for now in (1000, 1060, 1091):
+            with patch("time.time", return_value=now):
+                for height in (600, 830):
+                    text = scene.render(board, 1536, height)
+                    self.assertEqual("low water in 1m" in text, now < 1090)
+                    self.assertIn(data["tide"]["level"], text)
+                    for name in ("moonset", "sunset"):
+                        self.assertEqual(name + " 1m" in text, height == 830 and now < 1060)
+
     def test_moon_countdown_clears_wind(self):
         wind = dict(speed=10, toward=30, text="10 mph, gusts 15 mph")
         moon = dict(BODY, bearing=-60, up=60, text="moonset 10h 40m")
@@ -448,13 +463,16 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(self.picture(air=dict(kind="fog")).find(".//*[@class='stars']"))
 
     def test_moonlight_follows_illumination_but_the_countdown_remains(self):
-        for lit in (0, .001, .25, 1):
+        for lit in (0, .019, .02, .25, 1):
             moon = dict(BODY, text="moonset 2h", lit=lit, limb=35)
             root = self.picture(moon=moon, air=dict(cloud=.2))
             self.assertIn(moon["text"], list(root.itertext()))
-            self.assertEqual(root.find(".//*[@transform='rotate(-55)']") is not None, lit >= .25)
+            disc = root.find(".//*[@transform='rotate(-55)']")
+            self.assertIsNotNone(disc)
+            self.assertIsNotNone(disc.find(SVG + "circle"))
+            self.assertEqual(disc.find(SVG + "path") is not None, lit >= .02)
             reflection = root.find(".//*[@class='reflection']")
-            if lit < .25:
+            if lit < .02:
                 self.assertIsNone(reflection)
             else:
                 self.assertAlmostEqual(float(reflection.get("opacity")), .3 * lit * .8)
@@ -526,9 +544,25 @@ class RenderTests(unittest.TestCase):
         for reading in ("model seas 13.0 ft", "assumed depth 10 ft"):
             self.assertIn(reading, " ".join(root.itertext()))
 
+    def test_height_guide_starts_at_the_measured_crest(self):
+        root = self.section({}, dict(WAVES, height=13))
+        guide, = root.findall(".//path[@stroke-dasharray='2 3']")
+        span, = [p.get("d") for p in root.iter("path") if "m0 -4v8" in p.get("d")]
+        second = span.split("L")[1].split()[0]  # right tick of the wavelength
+        self.assertTrue(guide.get("d").startswith(f"M{second} "))
+
+    def test_breakers_use_unrounded_depth_even_without_a_period(self):
+        for extra in ({}, {"wave_period": 8}):
+            with self.subTest(extra=extra):
+                data = collect.sea_now({"current": dict(wave_height=2, **extra)}, depth=.1)
+                card, = scene.read_board(dict(cards=[dict(scene=data)]), 0)
+                beach = scene.Beach(card["scene"], 420, 414, "b")
+                self.assertAlmostEqual(beach.swell, .78 * .1 / .3048)
+                self.assertEqual(beach.waves["depth"], "0 ft")
+
     def test_breakers_stop_growing_at_the_assumed_depth_limit(self):
         def breakers(height):
-            beach = scene.Beach(dict(waves=dict(WAVES, height=height, depth="2 ft")), 420, 414, "b")
+            beach = scene.Beach(dict(waves=dict(WAVES, height=height, depth="2 ft", depth_ft=2)), 420, 414, "b")
             beach.sea()
             return beach.out
         self.assertEqual(breakers(13), breakers(.78 * 2))
@@ -547,11 +581,11 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("10 ft", list(root.itertext()))
 
     def test_depth_beyond_the_scale_is_text_only(self):
-        for depth, count in (("40 ft", 3), ("41 ft", 2)):
+        for depth, count in ((40, 3), (41, 2)):
             with self.subTest(depth=depth):
-                root = self.section(TIDE, dict(WAVES, depth=depth))
+                root = self.section(TIDE, dict(WAVES, depth=f"{depth} ft", depth_ft=depth))
                 self.assertEqual(len(self.dimensions(root)), count)
-                self.assertIn(depth, list(root.itertext()))
+                self.assertIn(f"{depth} ft", list(root.itertext()))
 
     def label_bottoms(self, root):
         """Check the boxes of the rendered labels, including those anchored at the right."""
@@ -566,6 +600,12 @@ class RenderTests(unittest.TestCase):
             boxes.append(rect)
             bottoms[node.text] = y + size + 4
         return bottoms
+
+    def test_small_tide_clears_the_depth_caption(self):
+        tide = collect.tide_now([(0, 0, "L"), (21600, 1, "H")], [], 16200)["tide"]
+        labels = self.label_bottoms(self.section(tide, dict(WAVES, height=.5, text="0.5 ft")))
+        self.assertIn(tide["level"], labels)
+        self.assertIn("assumed depth", labels)
 
     def test_swell_labels_fit_above_temperature(self):
         waves = dict(WAVES, height=25, text="25.0 ft", offshore=2.5, period=12, every="12 s")
