@@ -1344,6 +1344,13 @@ class LayoutTests(unittest.TestCase):
             shown = self.placed(beach, 1512, height, rows=True)
             self.assertEqual(shown[:2], ['late warning|', 'note|'], height)
 
+    def test_the_calendar_and_the_count_never_displace_a_warning(self):
+        rows = [*[{'text': f'warning {i}', 'color': 'warn'} for i in range(7)], {'text': 'note', 'color': 'dim'}]
+        cards = [{'title': 'Beach', 'rows': rows, 'scene': {}},
+                 {'title': 'Calendar', 'rows': [{'text': f'meeting {i}'} for i in range(9)], 'column': None}]
+        shown = self.placed(cards, 1280, 420, rows=True)
+        self.assertEqual([r for r in shown if r.startswith('warning')], [f'warning {i}|' for i in range(7)])
+
     def test_the_picture_never_crowds_out_alerts_above_a_full_calendar(self):
         alerts = [{'text': 'Tsunami Warning', 'color': 'bad'}] * 4
         beach = {'title': 'Beach', 'scene': {}, 'rows': [*alerts, {'text': 'note'}]}
