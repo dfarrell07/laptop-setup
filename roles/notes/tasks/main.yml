@@ -4,7 +4,7 @@
   block:
     - name: Gather notes repo stat
       ansible.builtin.stat:
-        path: "{{ notes_repo_path }}/.git/config"
+        path: "{{ notes_repo_path }}/.git"
       register: _notes_repo_stat
 
     - name: Clone notes repo (SSH, then HTTPS fallback)
@@ -47,18 +47,18 @@
                   HTTPS clone failed:
                   {{ _notes_https_clone_result.stderr | default('', true) or _notes_https_clone_result.msg | default('unknown') }}
 
-    - name: Gather notes repo stat after clone
-      ansible.builtin.stat:
-        path: "{{ notes_repo_path }}/.git/config"
-      register: _notes_repo_post_clone
-      when: not _notes_repo_stat.stat.exists
-
-    - name: Set notes repo available fact
-      ansible.builtin.set_fact:
-        _notes_repo_available: "{{ _notes_repo_stat.stat.exists or (_notes_repo_post_clone.stat.exists | default(false)) }}"
+    # Pin discovery to this checkout (never a parent repo). Linked worktrees share both paths.
+    - name: Resolve notes Git paths after any clone
+      ansible.builtin.command:
+        argv: [git, -C, "{{ notes_repo_path }}", --git-dir=.git, rev-parse, --path-format=absolute,
+               --git-path, config, --git-path, info/exclude]
+      register: _notes_git
+      check_mode: false
+      changed_when: false
+      failed_when: _notes_git.rc != 0 and (_notes_repo_stat.stat.exists or _notes_git.rc != 128)
 
     - name: Set up notes repo
-      when: _notes_repo_available
+      when: _notes_git.rc == 0
       block:
         - name: Set up git-lfs smudge/clean filter drivers
           ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/git-lfs-setup.yml"
@@ -70,7 +70,7 @@
             state: "{{ item.state }}"
           loop:
             - {path: "{{ notes_repo_path }}", mode: '0700', state: directory}
-            - {path: "{{ notes_repo_path }}/.git/config", mode: '0600', state: file}
+            - {path: "{{ _notes_git.stdout_lines[0] }}", mode: '0600', state: file}
 
         - name: Gather transcrypt binary stat
           ansible.builtin.stat:
@@ -108,13 +108,13 @@
               on macOS the Homebrew prefix's bin/transcrypt). It would receive the notes vault password. Remove any
               notes_transcrypt_* override and run make packages.
 
-        - name: Check transcrypt initialization status
+        - name: Configure and verify notes encryption
           tags: [secret]
           when:
             - notes_transcrypt_enabled | bool
             - _notes_transcrypt_bin.stat.exists
           block:
-            - name: Verify transcrypt initialized
+            - name: Check for cached transcrypt credentials
               ansible.builtin.command:
                 argv:
                   - "{{ notes_transcrypt_bin_path }}"
@@ -126,42 +126,55 @@
               check_mode: false  # always executes, even with --check (read-only, no state change)
               no_log: true
 
-            - name: Set transcrypt initialized fact
-              ansible.builtin.set_fact:
-                _notes_transcrypt_inited: "{{ _notes_transcrypt_check.rc == 0 }}"
+            - name: Initialize transcrypt
+              ansible.builtin.command:
+                expand_argument_vars: false
+                argv:
+                  - "{{ notes_transcrypt_bin_path }}"
+                  - -c
+                  - "{{ notes_transcrypt_cipher }}"
+                  - -p
+                  - "{{ _secrets.vault_notes_transcrypt_password }}"
+                  - -y
+                chdir: "{{ notes_repo_path }}"
+              no_log: true
+              changed_when: true
+              when: _notes_transcrypt_check.rc == 1
 
-        - name: Initialize transcrypt
-          tags: [secret]
-          ansible.builtin.command:
-            expand_argument_vars: false
-            argv:
-              - "{{ notes_transcrypt_bin_path }}"
-              - -c
-              - "{{ notes_transcrypt_cipher }}"
-              - -p
-              - "{{ _secrets.vault_notes_transcrypt_password }}"
-              - -y
-            chdir: "{{ notes_repo_path }}"
-          register: _notes_transcrypt_init_result
-          no_log: true
-          changed_when: _notes_transcrypt_init_result.rc == 0
-          failed_when: false  # reported by the warning below (e.g. a dirty checkout or wrong password)
-          when:
-            - notes_transcrypt_enabled | bool
-            - _notes_transcrypt_bin.stat.exists
-            - not (_notes_transcrypt_inited | default(false))
-
-        - name: Warn if transcrypt initialization failed
-          tags: [secret]
-          ansible.builtin.debug:
-            msg: >-
-              transcrypt initialization exited {{ _notes_transcrypt_init_result.rc | default('unknown') }} —
-              notes may not be decrypted. Check the password in vault.yml.
-          when:
-            - notes_transcrypt_enabled | bool
-            - _notes_transcrypt_bin.stat.exists
-            # default(0) required: skipped tasks have no .rc; prevents UndefinedError
-            - _notes_transcrypt_init_result.rc | default(0) != 0
+            # transcrypt 2.3.2 exits zero on a failed smudge and passes the ciphertext through. Smudge one
+            # committed encrypted note and look for that; the working tree is neither read nor written.
+            - name: Verify transcrypt can decrypt a committed note
+              ansible.builtin.command:
+                chdir: "{{ notes_repo_path }}"
+                argv:
+                  - "{{ ansible_playbook_python }}"
+                  - -I
+                  - -c
+                  - |
+                    import subprocess as sp
+                    if sp.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD']).returncode == 1:
+                        raise SystemExit(0)
+                    notes = sp.run(['git', 'grep', '-lzG', '^U2FsdGVk', 'HEAD'], stdout=sp.PIPE)
+                    if notes.returncode not in (0, 1):
+                        notes.check_returncode()
+                    blobs = (sp.check_output(['git', 'cat-file', 'blob', name]) for name in notes.stdout.split(b'\0') if name)
+                    # A plaintext note may quote the marker on a later line; only a blob that starts with it is encrypted.
+                    blob = next((blob for blob in blobs if blob.startswith(b'U2FsdGVk')), None)
+                    if blob is None:  # no encrypted notes yet
+                        raise SystemExit(0)
+                    # Run the filter itself, so attributes and line-ending settings play no part.
+                    smudge = sp.check_output(['git', 'config', 'filter.crypt.smudge'], text=True).strip()
+                    if blob.strip() in sp.run(smudge, shell=True, input=blob, stdout=sp.PIPE, check=True).stdout:
+                        raise SystemExit(1)
+              changed_when: false
+              no_log: true
+          rescue:
+            - name: Stop if notes encryption could not be configured or verified
+              ansible.builtin.fail:
+                msg: >-
+                  Could not initialize transcrypt or decrypt a committed note. Check for uncommitted changes and
+                  verify vault_notes_transcrypt_password. If the cached password is wrong, save any local edits,
+                  move the checkout aside and rerun provisioning.
 
         # Transcrypt filters only the paths in .gitattributes. Retire the exact all-paths
         # allowlist deployed by earlier versions, preserving custom files and links.
@@ -181,7 +194,7 @@
 
             - name: Stop hiding the generated gitleaks configuration
               ansible.builtin.lineinfile:
-                path: "{{ notes_repo_path }}/.git/info/exclude"
+                path: "{{ _notes_git.stdout_lines[1] }}"
                 line: ".gitleaks.toml"
                 state: absent
 
@@ -198,7 +211,7 @@
           when:
             - notes_transcrypt_enabled | bool
             - _notes_transcrypt_bin.stat.exists
-            - _notes_transcrypt_inited | default(false)
+            - _notes_transcrypt_check.rc == 0
 
         - name: Warn if transcrypt not available
           ansible.builtin.debug:
@@ -215,4 +228,4 @@
           Could not clone notes repo via SSH or HTTPS.
           Run 'gh auth login' or load SSH keys, then re-run 'make notes'.
       # check mode never clones, so a missing checkout is expected there
-      when: not _notes_repo_available and not ansible_check_mode
+      when: _notes_git.rc != 0 and not ansible_check_mode

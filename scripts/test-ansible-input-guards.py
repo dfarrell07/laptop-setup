@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import subprocess
 import tempfile
@@ -535,6 +536,69 @@ class InputGuardTests(unittest.TestCase):
         walk(yaml.safe_load((ROOT / 'roles/notes/tasks/main.yml').read_text()))
         return found
 
+    def test_linked_notes_worktree_uses_shared_git_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, linked = Path(directory), Path(directory) / 'linked'
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+            for args in (['init', '-q'], ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.org',
+                                         'commit', '-q', '--allow-empty', '-m', 'fixture'],
+                         ['worktree', 'add', '-q', '--detach', str(linked)]):
+                subprocess.run(['git', *args], cwd=repo, env=env, check=True)
+            config, exclude = repo / '.git/config', repo / '.git/info/exclude'
+            config.chmod(0o644)
+            exclude.write_text('keep\n.gitleaks.toml\n')
+            tasks = self.notes_tasks('Gather notes repo stat', 'Resolve notes Git paths',
+                                     'Restrict notes repo directory', 'Stop hiding the generated gitleaks')
+            self.check(tasks, {'notes_repo_path': str(linked)}, True, env)
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(exclude.read_text(), 'keep\n')
+
+    @unittest.skipUnless(shutil.which('transcrypt') and shutil.which('column'), 'needs transcrypt and column')
+    def test_transcrypt_checks_decryption_on_init_and_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, clone = Path(directory), Path(directory) / 'clone'
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+            subprocess.run(['git', 'init', '-q'], cwd=repo, env=env, check=True)
+            subprocess.run(['transcrypt', '-c', 'aes-256-cbc', '-p', 'fixture', '-y'], cwd=repo, env=env,
+                           check=True, capture_output=True)
+            (repo / '.gitattributes').write_text('*.md filter=crypt\n')
+            (repo / 'a.md').touch()
+            (repo / 'my note.md').write_text('test note\n' * 9)
+            (repo / 'README').write_text('example:\nU2FsdGVk...\n')  # plaintext that sorts first
+            subprocess.run(['git', 'add', '.'], cwd=repo, env=env, check=True, capture_output=True)
+            subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=test@example.org',
+                            'commit', '-q', '-m', 'fixture'], cwd=repo, env=env, check=True)
+            subprocess.run(['git', 'clone', '-q', '.', str(clone)], cwd=repo, env=env, check=True)
+            self.assertTrue((clone / 'my note.md').read_bytes().startswith(b'U2FsdGVk'))
+            tasks = [t for t in self.notes_tasks('Set up notes repo')[0]['block'] if 'secret' in t.get('tags', [])]
+            variables = {'notes_transcrypt_bin_path': shutil.which('transcrypt'), 'notes_repo_path': str(clone),
+                         'notes_transcrypt_cipher': 'aes-256-cbc', 'notes_transcrypt_enabled': True,
+                         '_notes_transcrypt_bin': {'stat': {'exists': True}},
+                         '_secrets': {'vault_notes_transcrypt_password': 'wrong'}}
+            self.assertIn('move the checkout aside', self.check(tasks, variables, False, env))
+            variables['_secrets']['vault_notes_transcrypt_password'] = 'fixture'
+            self.assertIn('move the checkout aside', self.check(tasks, variables, False, env))
+            shutil.rmtree(clone)  # a wrong key can leave notes modified: start from a fresh checkout, as the message says
+            subprocess.run(['git', 'clone', '-q', '.', str(clone)], cwd=repo, env=env, check=True)
+            self.check(tasks, variables, True, env)
+            self.assertEqual((clone / 'my note.md').read_text(), 'test note\n' * 9)
+            self.assertIn('changed=0', self.check(tasks, variables, True, env))
+            # Local edits must not decide whether the password is right.
+            (clone / '.gitattributes').write_text('# local edit\n')
+            subprocess.run(['git', 'config', 'grep.patternType', 'fixed'], cwd=clone, env=env, check=True)
+            (clone / '.git/info').mkdir(exist_ok=True)
+            (clone / '.git/info/attributes').write_text('*.md -filter\n')
+            subprocess.run(['git', 'config', 'core.autocrlf', 'true'], cwd=clone, env=env, check=True)
+            cached = subprocess.run(['git', 'config', 'transcrypt.password'], cwd=clone, env=env, check=True,
+                                    capture_output=True, text=True).stdout.strip()
+            subprocess.run(['git', 'config', 'transcrypt.password', 'wrong'], cwd=clone, env=env, check=True)
+            self.assertIn('move the checkout aside', self.check(tasks, variables, False, env))
+            subprocess.run(['git', 'config', 'transcrypt.password', cached], cwd=clone, env=env, check=True)
+            (clone / 'my note.md').write_text('')
+            self.check(tasks, variables, True, env)
+            (clone / 'my note.md').unlink()
+            self.check(tasks, variables, True, env)
+
     def test_transcrypt_password_is_literal(self):
         with tempfile.TemporaryDirectory() as directory:
             stub = Path(directory) / 'transcrypt'
@@ -542,8 +606,7 @@ class InputGuardTests(unittest.TestCase):
             stub.chmod(0o755)
             self.check(self.notes_tasks('Initialize transcrypt'), {
                 'notes_transcrypt_bin_path': str(stub), 'notes_repo_path': directory,
-                'notes_transcrypt_cipher': 'aes-256-cbc', 'notes_transcrypt_enabled': True,
-                '_notes_transcrypt_bin': {'stat': {'exists': True}},
+                'notes_transcrypt_cipher': 'aes-256-cbc', '_notes_transcrypt_check': {'rc': 1},
                 '_secrets': {'vault_notes_transcrypt_password': 'test$HOME'}}, True)
             self.assertEqual((stub.parent / 'received').read_text(), 'test$HOME')
 
@@ -569,10 +632,9 @@ class InputGuardTests(unittest.TestCase):
                 "  paths = ['.*']\n")
             exclude = repo / '.git/info/exclude'
             exclude.write_text('keep\n.gitleaks.toml\n')
-            tasks = self.notes_tasks('Deploy gitleaks repo protection', 'Check for the old notes allowlist',
+            tasks = self.notes_tasks('Gather notes repo stat', 'Resolve notes Git paths', 'Check for the old notes allowlist',
                                      'Remove the old notes allowlist')
-            variables = {'notes_repo_path': directory, '_notes_transcrypt_inited': True,
-                         '_notes_transcrypt_bin': {'stat': {'exists': True}}}
+            variables = {'notes_repo_path': directory}
             self.check(tasks, variables, True)
             result = subprocess.run(['sh', str(ROOT / 'roles/dotfiles/files/git-template-pre-commit')],
                                     cwd=repo, env=env, capture_output=True, text=True)
@@ -653,6 +715,18 @@ class InputGuardTests(unittest.TestCase):
                 self.check(checks, {'ansible_facts': {'system': system}, 'desktop_macos_remote_login': True,
                                    '_pf_decoded_authorized_keys': {'rc': 1}},
                            accepted, dict(SSH_ENV, ANSIBLE_RUN_TAGS=tags, ANSIBLE_SKIP_TAGS=skip))
+
+    def test_exclusive_authorized_keys_keeps_both_vault_keys(self):
+        tasks = yaml.safe_load((ROOT / 'roles/ssh/tasks/main.yml').read_text())
+        write = next(t for t in tasks if 'ansible.posix.authorized_key' in t)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'authorized_keys'
+            keys = [generated_key(), generated_key()]
+            path.write_text('\n'.join(keys + [generated_key()]) + '\n')
+            write['ansible.posix.authorized_key'].update(path=str(path), manage_dir=False)
+            self.check(write, {'ansible_facts': {'user_id': pwd.getpwuid(os.getuid()).pw_name},
+                               '_secrets': {'vault_ssh_auth_key_pub': f'{keys[0]}\n# backup\n\n{keys[1]}\n'}}, True)
+            self.assertEqual(path.read_text().splitlines(), keys)
 
     def test_ssh_auth_key_types_every_line(self):
         """vault_ssh_auth_key_pub may hold backup keys, one per line: every line must pass the sshd type check."""

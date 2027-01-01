@@ -60,17 +60,16 @@
   check_mode: false
 
 - name: Remove stale github.com known_hosts entries before re-seeding
+  # As in keyscan_host.yml, exclude only this host from shared lines before hashing.
   vars:
-    _ssh_host_field_re: '^[^ \t]+[ \t]+'
-    _ssh_existing_github_keys: >-
-      {{ _ssh_github_existing.stdout_lines | default([]) | reject('match', '^#')
-         | map('regex_replace', _ssh_host_field_re, '') | list }}
-    _ssh_desired_github_keys: "{{ ssh_github_known_hosts_fallback }}"
-  ansible.builtin.known_hosts:
+    _ssh_shared: "{{ item.split()[0] is search('[,*?]') }}"
+  ansible.builtin.replace:
     path: "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
-    name: github.com
-    state: absent
-  when: (_ssh_existing_github_keys | sort) != (_ssh_desired_github_keys | sort)
+    regexp: '^\s*({{ item | trim | regex_escape }})$'
+    # A backreference, so a backslash in the line's comment is not read as a replacement escape.
+    replace: "{{ '!github.com,\\1' if _ssh_shared else '' }}"
+  loop: "{{ _ssh_github_existing.stdout_lines | default([]) | reject('match', '^\\s*[#@]') | list }}"
+  when: _ssh_shared or (item.split()[1:3] | join(' ')) not in ssh_github_known_hosts_fallback
 
 - name: Pre-seed GitHub known_hosts
   ansible.builtin.known_hosts:
@@ -116,12 +115,12 @@
     # the key of vault_ssh_auth_key; later lines are backup keys
     content: >-
       {{ (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
-         | map('trim') | reject('match', '^(#|$)') | join('\n') | split('\n') | first }}
+         | map('trim') | reject('match', '^(#|$)') | first }}
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ dotfiles_ssh_hardware_key_basename }}.pub"
     mode: "0644"
   when: >-
     (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
-    | map('trim') | reject('match', '^(#|$)') | join('\n') | trim | length > 0
+    | map('trim') | reject('match', '^(#|$)') | list | length > 0
 
 - name: Stat authorized_keys before writing (symlink-to-device guard)
   ansible.builtin.stat:
@@ -159,29 +158,31 @@
   when:
     - >-
       (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
-      | map('trim') | reject('match', '^(#|$)') | join('\n') | trim | length > 0
+      | map('trim') | reject('match', '^(#|$)') | list | length > 0
     - _ssh_authkeys_stat.stat.exists
     - >-
       (_authkeys_slurp.content | b64decode).splitlines()
       | map('trim') | reject('eq', '') | reject('match', '^#')
       | map('split') | map('join', ' ')
       | reject('in', (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
-        | map('trim') | reject('match', '^(#|$)') | join('\n') | split('\n')
+        | map('trim') | reject('match', '^(#|$)')
         | map('split') | map('join', ' ') | list)
       | list | length > 0
 
 - name: Add SSH auth public keys to authorized_keys
+  vars:
+    _ssh_newline: "\n"
   ansible.posix.authorized_key:
     user: "{{ ansible_facts['user_id'] }}"
     key: >-
       {{ (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
-         | map('trim') | reject('match', '^(#|$)') | join('\n') }}
+         | map('trim') | reject('match', '^(#|$)') | join(_ssh_newline) }}
     state: present
     exclusive: true
   tags: [ssh_authorized_keys, secret]
   when: >-
     (_secrets.vault_ssh_auth_key_pub | default('', true)).splitlines()
-    | map('trim') | reject('match', '^(#|$)') | join('\n') | trim | length > 0
+    | map('trim') | reject('match', '^(#|$)') | list | length > 0
 
 # A file path pasted into the vault instead of the key would overwrite the real key file with that text.
 - name: Assert the vault signing key is a private key block, not a file path
