@@ -5789,6 +5789,17 @@ class AgentStartResume(AgentStartBase):
         self.assertNotIn('restarted:', result.stdout)
         self.assertIn('exited at once (rc 4)', result.stderr)
 
+    def test_a_resume_whose_harness_ends_at_once_puts_the_kept_conversation_back(self):
+        """A resume records the conversation it starts, which a kept session revives from after a reboot: one that never came up
+        must not leave that id in place of the conversation the session had."""
+        _, sid = self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        (self.bin / 'claude').write_text('#!/bin/bash\nexit 3\n')
+        result = self.start('resume', S, '--session-id', other, AGENT_START_SETTLE='20')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('exited at once', result.stderr)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
+
     def test_a_restart_refused_at_launch_keeps_the_conversation_a_resume_recorded(self):
         self.answers('open')
         self.started('claude/personal', content='open', extra=['--keep'])

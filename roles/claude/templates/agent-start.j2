@@ -1917,6 +1917,23 @@ relaunch_check() {
 	relaunch_up "$sdir" "$s" # it may have ended while its screen was read and confirmed
 }
 
+# relaunch_check, and for a kept session whose new conversation never started, the earlier one put back ($4 the conversation
+# recorded before this launch). Ends the call with the check's status when it fails
+relaunch_or_roll_back() {
+	local erc=0
+	(relaunch_check "$1" "$2" "$3") || erc=$?
+	[ "$erc" != 0 ] || return 0
+	[ "$erc" != 124 ] || exit 124 # tmux gave no answer: whether the new harness is gone is not known, so nothing is rolled back
+	# only if the new harness is gone: a slow launch may still start under the new id
+	asked_limit
+	live_within "$ASKED_SECS" || exit $? # no answer in time (124): the same
+	# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale
+	if [ -n "$4" ] && [ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$4" ] && { ! alive "$2" || [ -e "$1/exited" ]; }; then
+		mv "$1/conversation.prev" "$1/conversation"
+	fi
+	exit "$erc"
+}
+
 # set by `restart --transcript T --size N`: the transcript must still be N bytes right before the harness is stopped
 RESTART_TRANSCRIPT='' RESTART_SIZE=''
 
@@ -2063,20 +2080,7 @@ resume_session() {
 		log "restart $s handoff=$id"
 		pair_setup "$M_pair"
 		# nothing to leave out of the stuck-screen search: the first message is fixed text, not the handoff
-		# a kept session whose new conversation never started goes back to the earlier one
-		(relaunch_check "$sdir" "$s" /dev/null) || {
-			local erc=$?
-			[ "$erc" != 124 ] || exit 124 # tmux gave no answer: whether the new harness is gone is not known, so nothing is rolled back
-			# only if the new harness is gone: a slow launch may still start under the new id
-			asked_limit
-			live_within "$ASKED_SECS" || exit $? # no answer in time (124): the same
-			# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale
-			if [ -n "$before" ] && [ "$(cat "$sdir/conversation.prev" 2>/dev/null)" = "$before" ] &&
-				{ ! alive "$s" || [ -e "$sdir/exited" ]; }; then
-				mv "$sdir/conversation.prev" "$sdir/conversation"
-			fi
-			exit "$erc"
-		}
+		relaunch_or_roll_back "$sdir" "$s" /dev/null "$before"
 		# the new harness's pid, by which the caller knows its replacement
 		case $pane in '' | *[!0-9]*) kids='' ;; *) kids=$(pgrep -P "$pane" 2>/dev/null) ;; esac
 		case $kids in '' | *[!0-9]*) kids=unknown ;; esac
@@ -2084,7 +2088,7 @@ resume_session() {
 	else
 		log "resume $s session=$id"
 		pair_setup "$M_pair"
-		relaunch_check "$sdir" "$s" ''
+		relaunch_or_roll_back "$sdir" "$s" '' "$before"
 		echo "resumed: $s (conversation $id)"
 	fi
 	echo "attach: agent-start attach $s"
