@@ -1135,6 +1135,18 @@ class SessionTimeoutTests(unittest.TestCase):
         self.edit()
         self.assertEqual(self.zsh.read_text(), '  # TMOUT is optional\n' + self.zline)
 
+    def test_tmout_preserves_non_utf8_bytes(self):
+        local = b'# caf\xe9\n'
+        self.zsh.write_bytes(local)
+        self.edit()
+        self.assertEqual(self.zsh.read_bytes(), local + self.zline.encode())
+
+    def test_tmout_marker_mentioned_in_comment(self):
+        comment = '# Example: ' + self.begin
+        self.bash.write_text(comment + self.block)
+        self.edit(0, debian=True)
+        self.assertEqual(self.bash.read_text(), comment)
+
     def test_tmout_local_bash_policy_prevents_migration(self):
         self.profile.write_text(self.fixed)
         local = 'declare -rx TMOUT=480\nexport TMOUT  # CIS 5.5.5\n'
@@ -1154,19 +1166,28 @@ class SessionTimeoutTests(unittest.TestCase):
     def test_tmout_debian_migration_and_disable(self):
         self.profile.write_text(self.fixed)
         self.bash.write_text('# defaults\n' + self.legacy.replace('300', '600') + '# end\n')
-        self.bash.chmod(0o640)
+        self.bash.chmod(0o644)
         self.edit(debian=True)
         self.assertFalse(self.profile.exists())
         self.assertEqual((self.root / 'zsh/zshrc').read_text(), self.zline)
         self.assertEqual(self.bash.read_text(), '# defaults\n' + self.block + '# end\n')
-        self.assertEqual(self.bash.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(self.bash.stat().st_mode & 0o777, 0o644)
         self.assertIn('changed=0', self.edit(debian=True))
         self.edit(0, debian=True)
         self.assertEqual(self.bash.read_text(), '# defaults\n# end\n')
 
+    def test_tmout_debian_keeps_profile_if_bashrc_not_world_readable(self):
+        self.profile.write_text(self.fixed)
+        self.bash.touch()
+        self.bash.chmod(0o640)
+        self.assertIn(f'WARNING: {self.bash} is not world-readable', self.edit(debian=True))
+        self.assertEqual(self.profile.read_text(), self.fixed)
+        self.assertEqual(self.bash.stat().st_mode & 0o777, 0o640)
+
     def test_tmout_failed_replacement_keeps_both_old_timeouts(self):
         self.profile.write_text(self.fixed)
         self.bash.write_text(self.legacy)
+        self.bash.chmod(0o644)
         copy = next(t['ansible.builtin.copy'] for t in self.edits[-1]['block'] if 'ansible.builtin.copy' in t)
         copy['validate'] = '/bin/false %s'
         self.edit(debian=True, accepted=False)
