@@ -416,7 +416,8 @@ terminal attached to the session within the last hour (an open terminal alone do
 count; a `tmux -CC` client does). A session that wrote its result is done and is refused (a kept or swarm-owned one excepted; boot
 revival skips any with a result). It waits for the harness
 to stay up as `run` does: exit 3 when it sits at a sign-in or usage-limit screen, 1 when it exited. It prints the new
-harness's pid (`pid=N`). `agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
+harness's pid (`pid=N`). With `--transcript` it prints `signalled: P` as soon as it sends SIGTERM to P.
+`agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
 compaction"). Claude sessions only.
 
 ## `check`

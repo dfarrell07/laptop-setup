@@ -255,7 +255,7 @@ def sound(entry):
     return pending is None or (isinstance(pending, dict) and text(pending.get("session")) and text(pending.get("id"))
                                and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
                                and number(pending.get("at")) and text(pending.get("started", ""))
-                               and text(pending.get("started_utc", "")))
+                               and text(pending.get("started_utc", "")) and isinstance(pending.get("signalled", True), bool))
 
 
 class Ledger:
@@ -312,19 +312,19 @@ class Ledger:
 
 
 def command(argv, limit=300):
-    """Run ARGV: (None, its output) when it succeeded, else (what it said, ""). A hung one is terminated, never killed."""
+    """Return (error or None, stdout). Keep the stop acknowledgement even on failure."""
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     except OSError as why:
         return recover.clean(why, 200), ""
     try:
         out, err = proc.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         proc.terminate()
-        return "did not finish in %d s" % limit, ""
+        return "did not finish in %d s" % limit, (exc.stdout or b"").decode(errors="replace")
     if proc.returncode == 0:
         return None, out
-    return recover.clean((err.strip() or out.strip()) or "exit %d" % proc.returncode, 300), ""
+    return recover.clean((err.strip() or out.strip()) or "exit %d" % proc.returncode, 300), out
 
 
 def alive(pid):
@@ -371,16 +371,17 @@ def restart(session, marker, record, size, opts):
     signalled and has not ended), "failed" or "unresumed" (failed, and the old conversation is still to be put back)."""
     why, out = command([opts.agent_start, "restart", session, "--handoff", marker["handoff"], "--pid", str(record["pid"]),
                         "--transcript", marker["transcript"], "--size", str(size)])
-    if why and alive(record["pid"]):
-        if "after SIGTERM" in why or why.startswith("did not finish"):
-            return "stopping", "%s: %s" % (session, why)
-        return "kept", "%s: %s (nothing was stopped)" % (session, why)
-    named = re.search(r"\bpid=(\d+)$", out.split("\n", 1)[0])
+    signalled = "signalled: %d" % record["pid"] in out.splitlines()
+    if why and signalled and alive(record["pid"]):
+        return "stopping", "%s: %s" % (session, why)
+    named = not why and re.search(r"\bpid=(\d+)$", out, re.MULTILINE)
     if named:
         new = int(named.group(1))
         back, running = fresh_harness(record, new, opts)
         if running:
             return "done", "%s restarted fresh as %s" % (session, back["id"] if back else "process %d, not listed yet" % new)
+    if not signalled:
+        return "kept", "%s: %s (nothing was stopped)" % (session, why or "did not stay up")
     # never leave a session stopped: put the old conversation back
     back, again = resume_if_empty(session, record["id"], record["pid"], opts)
     return "unresumed" if again else "failed", "%s: the fresh session %s; %s" % (
@@ -397,7 +398,9 @@ def reconcile(ledger, opts, only=None):
             continue
         said = None
         # Match agent-start reap: it may remove the session outside this window.
-        if not -handoffs.MARKER_SKEW <= time.time() - was["at"] < PENDING_FOR:
+        if was.get("signalled") is False:
+            said = "cancelled unfinished restart without a confirmed stop"
+        elif not -handoffs.MARKER_SKEW <= time.time() - was["at"] < PENDING_FOR:
             said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
                 was["session"], was["id"])
         elif alive(was["pid"]) and (not was.get("started_utc") or started(was["pid"]) in ("", was["started_utc"])):
@@ -469,11 +472,12 @@ def process(path, opts, ledger, only):
         return True, "%s: given up, %s" % (label, why)
     key = marker["handoff"]
     ledger.note(key, time.time())  # before acting: a run that dies part way still counts
-    ledger.pending(key, {"session": session, "id": record["id"], "pid": record["pid"], "started_utc": started(record["pid"]),
-                         "at": time.time()})
+    # Reserve against reap before acting. A crash before confirmation must not turn a refusal into a resume.
+    pending = {"session": session, "id": record["id"], "pid": record["pid"], "started_utc": started(record["pid"]),
+               "at": time.time(), "signalled": False}
+    ledger.pending(key, pending)
     outcome, said = restart(session, marker, record, size, opts)
-    if outcome not in ("stopping", "unresumed"):
-        ledger.pending(key, None)
+    ledger.pending(key, dict(pending, signalled=True) if outcome in ("stopping", "unresumed") else None)
     if outcome in ("failed", "unresumed"):
         ledger.halt(key, time.time())
     give_up(claim)  # spent: a resumed session is asked again only after the halt's marker checks

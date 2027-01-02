@@ -2355,7 +2355,11 @@ resume_session() {
 			# the looks above took time: a turn begun meanwhile is checked for again just before the signal
 			[ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" = "$RESTART_SIZE" ] || { unlock; die "refused: the conversation of $s moved since it was checked"; }
 		fi
-		for k in $kids; do kill -TERM "$k" 2>/dev/null; done
+		for k in $kids; do
+			if kill -TERM "$k" 2>/dev/null && [ -n "$RESTART_TRANSCRIPT" ]; then
+				echo "signalled: $k" # only a successful stop request permits agentd-restart to recover
+			fi
+		done
 		while [ "$i" -lt "$RESUME_WAIT" ]; do
 			load_live
 			alive "$s" || break
