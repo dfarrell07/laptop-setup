@@ -111,8 +111,12 @@ push_one() {
     # an empty or garbled marker is not "unowned": that would let any machine take the folder over
     [[ $owner =~ ^[0-9a-f]{16}$ ]] || die "$dest/.drive-sync-machine is empty or invalid: run drive-sync adopt $account on the machine that owns it"
     remote_files=$(grep -vxF .drive-sync-machine <<<"$remote_files" || true)
-  elif [[ $remote_rc -eq 0 && -n $remote_files ]]; then
-    die "$dest has files but no .drive-sync-machine marker: give this machine its own drive_sync_host in config.yml, or run drive-sync adopt $account"
+  elif [[ $remote_rc -eq 0 ]]; then
+    # directories too: a sync deletes empty ones that only the other side has
+    local top
+    top=$(rc lsf "$dest") || die "cannot list $dest"
+    [[ -z $top ]] ||
+      die "$dest is not empty and has no .drive-sync-machine marker: give this machine its own drive_sync_host in config.yml, or run drive-sync adopt $account"
   fi
   [[ -z $owner || $owner == "$me" ]] ||
     die "$dest belongs to another machine: give this one its own drive_sync_host in config.yml. Only if this is the same machine after a reinstall: drive-sync adopt $account"
