@@ -988,6 +988,21 @@ class AgentHandoffTests(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(notes(), [])
 
+    def test_codex_work_launcher_marks_default_and_custom_homes(self):
+        launcher = (ROOT / 'roles/dotfiles/templates/zshrc.j2').read_text().split('owork() (', 1)[1].split('\n)', 1)[0]
+        session, path = self.standing_session()
+        marker = path.with_suffix('.work')
+        self.env['CODEX_HOME'] = str(self.home / '.codex-personal')
+        self.start('resume', session)
+        self.assertFalse(marker.exists())
+        for folder in ('.codex', '.custom'):
+            self.env['CODEX_HOME'] = str(self.home / folder)
+            self.env['AGENT_ACCOUNT'] = 'work'
+            self.start('resume', session)
+            self.assertTrue(marker.exists())
+            marker.unlink()
+        self.assertIn('export AGENT_ACCOUNT=work', launcher)
+
     def test_a_work_session_of_any_harness_marks_its_handoff(self):
         for var, value in (('AGENT_DATA_GROUP', 'work'), ('AGENT_DATA_CONTENT', 'internal'),
                            ('CODEX_HOME', '/x/codex-work')):
