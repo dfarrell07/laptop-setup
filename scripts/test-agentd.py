@@ -1626,7 +1626,15 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             self.assertEqual(result.returncode, 2, bad)
             self.assertIn('--title must be 1-60 characters', result.stderr)
         self.assertTrue(self.no_calls())
-        self.assertIn('--title T', self.manager('--help').stdout)
+
+    def test_manager_help_explains_what_reap_does_to_kept_sessions(self):
+        help_text = self.manager('--help').stdout
+        self.assertIn('--title T', help_text)
+        self.assertIn('reap can park it', help_text)
+        self.assertIn('even --ended-only can end the process', help_text)
+        self.assertIn('The record and worktree stay', help_text)
+        self.assertNotIn('reap never ends it', help_text)
+        self.assertNotIn('leaves kept sessions', help_text)
 
     def test_start_refuses_a_title_a_running_session_holds_and_frees_it_on_stop(self):
         src = self.repo()
