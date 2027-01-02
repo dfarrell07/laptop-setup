@@ -409,7 +409,8 @@ A running harness gets SIGTERM, only the child of the session's own `_launch`, a
 resumes the same way. The run lock is held across the stop and the start, `resume` refuses nested callers as `stop`
 does, and the launch reads the id back from `resume` in the state directory (a bad value never starts the harness).
 With `--pid P` (agentd-recover passes the process it found) the harness of a running S must be exactly P, and a dead S is
-refused while P still runs: a hand-started session of the same name or folder is never stopped or duplicated.
+refused while P still runs. A resume pinned to a matching generation UUID can proceed if `launched` records P
+and its start identity shows that a different process now holds P.
 A result file the session wrote before stays: a plain `reap` stops a resumed session that idles 10 minutes after it. A launch
 that dies before the harness starts leaves only `error` in the state directory, no failure note. The wait is at most 25 seconds.
 Remote Control follows the home's `remoteControlAtStartup`, as for `run`; resume does not check that it attached.
