@@ -4464,6 +4464,7 @@ class RoleAndSmokeTests(unittest.TestCase):
         wait = re.search(r'`pgrep [^`]*`', guide)
         self.assertIsNotNone(wait)
         # after the macOS bootout too (it returns before teardown, and the plists abandon the process group), before the cleanup
+        self.assertGreater(wait.start(), guide.index(stop.group(0)))
         self.assertGreater(wait.start(), guide.index('use `launchctl bootout gui/$(id -u)/<label>`'))
         self.assertLess(wait.start(), guide.index('Run `agent-start list`'))
         for name in ('agent-start (restart|resume|revive)', 'agentd-restart'):
