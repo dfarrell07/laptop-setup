@@ -4447,9 +4447,14 @@ class RoleAndSmokeTests(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agentd.yml').read_text())
         units = next(t['ansible.builtin.set_fact']['_manager_units'] for t in tasks
                      if '_manager_units' in t.get('ansible.builtin.set_fact', {}))
+        linux = before.rsplit("Before removing agent-start", 1)[-1].split('Run `agent-start list`', 1)[0]
+        disable = re.search(r'`systemctl --user disable --now ([^`]+)`', linux)
+        self.assertIsNotNone(disable)
+        stop = re.search(r'`systemctl --user stop ([^`]+)`', linux[disable.end():])
+        self.assertIsNotNone(stop)
         for unit in units:
-            if unit.endswith('.timer') or unit.replace('.service', '.timer') not in units:
-                self.assertIn(unit, before[-1500:])
+            timed = unit.endswith('.service') and unit.replace('.service', '.timer') in units
+            self.assertIn(unit, (stop if timed else disable).group(1).split())
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
         jobs = next(t['loop'] for t in main if 'agentd-upkeep.plist.j2' in str(t.get('loop')))
         for job in jobs:
