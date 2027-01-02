@@ -594,6 +594,7 @@ class RestartTests(unittest.TestCase):
                    'huge pid': {'pending': {'session': 's', 'id': OLD, 'pid': 10 ** 30, 'at': 1}},
                    'huge time': {'times': [10 ** 400]}, 'nan time': {'pending': {'session': 's', 'id': OLD, 'pid': 5, 'at': float('nan')}},
                    'pid -1': {'pending': {'session': 's', 'id': OLD, 'pid': -1, 'at': 1}},
+                   'bool pid': {'pending': {'session': 's', 'id': OLD, 'pid': True, 'at': 1}},
                    'NUL in the session': {'pending': {'session': 'bad\0name', 'id': OLD, 'pid': gone, 'at': time.time()}},
                    'NUL in the id': {'pending': {'session': 's', 'id': 'bad\0id', 'pid': gone, 'at': time.time()}},
                    'surrogate in the session': {'pending': {'session': 'bad\ud800name', 'id': OLD, 'pid': gone, 'at': time.time()}}}

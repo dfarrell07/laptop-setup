@@ -255,7 +255,7 @@ def sound(entry):
     if not isinstance(times, list) or not all(number(t) for t in times) or not number(halt):
         return False
     return pending is None or (isinstance(pending, dict) and text(pending.get("session")) and text(pending.get("id"))
-                               and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
+                               and type(pending.get("pid")) is int and 0 < pending["pid"] < 2 ** 31
                                and number(pending.get("at")) and text(pending.get("started", ""))
                                and text(pending.get("generation", "-"))
                                and text(pending.get("started_utc", "")) and isinstance(pending.get("signalled", True), bool))
