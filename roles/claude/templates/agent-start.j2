@@ -2196,6 +2196,27 @@ revive_tries() {
 	echo "$tries"
 }
 
+# Spend one login try under the run lock, including when tmux cannot establish title ownership.
+revive_try() {
+	local tries
+	tries=$(revive_tries "$1")
+	if [ "$tries" -ge "$REVIVE_TRIES" ]; then
+		echo "refused: $1 failed $tries revive tries in a row, so the login revive leaves it (agent-start revive $1 tries it again)" >&2
+		return 1
+	fi
+	printf '%s %s\n' "$RAN_OK" $((tries + 1)) > "$STATE/$1/revive-try"
+}
+
+# A login probe failed before launch. Even after the budget runs out (6), leave older conversations alone.
+revive_timeout() {
+	[ -n "${REVIVE_LOGIN:-}" ] || die "$1" 124
+	echo "agent-start: $1" >&2
+	[ -z "$dry" ] || exit 5
+	if [ -z "$LOCKED" ]; then short_lock_wait; lock; fi
+	kept "$s" && cut_off "$s" && revive_try "$s" || exit 6
+	exit 5
+}
+
 # Only a single dead pane establishes that the session ended. The selected pane may be an auxiliary one.
 dead_pane() {
 	local panes
@@ -2209,9 +2230,7 @@ revive_running() {
 	alive "$1" || return 1
 	dead=$(dead_pane "$1") || {
 		[ "$?" = 124 ] || return 0
-		# Under the login lock, defer the title like a lock timeout. Outside it, stop as load_live does.
-		if [ -n "${REVIVE_LOGIN:-}" ]; then die "cannot list the panes of $1" 5; fi
-		die "cannot list the panes of $1" 124
+		revive_timeout "cannot list the panes of $1"
 	}
 	LIVE=$(printf '%s\n' "$LIVE" | grep -vxF -- "$1")
 	return 1
@@ -2222,7 +2241,7 @@ revive_running() {
 revive_title_taken() {
 	local x dead
 	title_taken "$1" || return 1
-	for x in $LIVE; do revive_running "$x"; done
+	for x in $LIVE; do LIVE=$x title_taken "$1" && revive_running "$x"; done
 	title_taken "$1"
 }
 
@@ -2241,7 +2260,7 @@ resume_refusal() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen mark refusal dead=''
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title before seen mark refusal dead=''
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
@@ -2293,10 +2312,7 @@ resume_session() {
 		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart. It
 		# holds the seconds its harness must run for its end to count as its own, and the tries made (counted afresh when
 		# the last was over 6 hours ago, and from an empty mark an older version left)
-		tries=$(revive_tries "$s")
-		# a session that cannot start (its harness dies at once on every try) must not be tried, and leave a failure note, forever
-		[ "$tries" -lt "$REVIVE_TRIES" ] || { unlock; die "refused: $s failed $tries revive tries in a row, so the login revive leaves it (agent-start revive $s tries it again)" "${REVIVE:+4}"; }
-		printf '%s %s\n' "$RAN_OK" $((tries + 1)) > "$sdir/revive-try"
+		revive_try "$s" || exit 4
 		[ -d "$start" ] && [ ! -L "$start" ] || die "cannot revive $s yet: its folder $start is missing" 7
 	fi
 	# a turn begun since the caller looked (input typed while this waited for the lock) would be lost; a session that ended
@@ -3062,8 +3078,8 @@ revive() {
 		shift
 	done
 	[ -n "$dry" ] || refuse_nested '' # a dry run starts nothing: agent-swarm asks it from inside sessions too
-	load_live
 	if [ -n "$one" ]; then
+		load_live
 		sessions | grep -Fxq -- "$one" && kept "$one" || die "refused: $one is not a session started with --keep"
 		if revive_running "$one"; then echo "running: $one"; return 0; fi
 	fi
@@ -3071,21 +3087,29 @@ revive() {
 	for s in ${one:-$(for t in $(sessions); do echo "$(meta_get "$STATE/$t" started) $t"; done | sort -rn | cut -d ' ' -f 2)}; do
 		if [ -z "$one" ]; then
 			kept "$s" || continue
-			if revive_running "$s"; then continue; fi
 			cut_off "$s" || continue
-			# run refuses a title in use, so revive does too: its replacement, started since, does the same work. The older one is
-			# parked when the replacement is a --keep one, so that it does not come back once that has ended
-			load_live
-			if revive_running "$s"; then continue; fi # revived by hand while the listing was taken: never parked
 			title=$(meta_get "$STATE/$s" title)
-			if [ -n "$title" ] && revive_title_taken "$title"; then
-				[ -n "$dry" ] || supersede_by_running "$s" "$title"
-				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
-				continue
-			fi
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$deferred"; then
 				echo "not revived: $s (a newer session of its title was not tried: run agent-start revive again)"; continue
 			fi
+			# Isolate a failed ownership check just like the under-lock check in resume_session.
+			st=0
+			(
+				REVIVE_LOGIN=1
+				load_live
+				revive_running "$s" && exit 4
+				if [ -n "$title" ] && revive_title_taken "$title"; then
+					[ -n "$dry" ] || supersede_by_running "$s" "$title"
+					echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
+					exit 4
+				fi
+			) || st=$?
+			case $st in
+			0) ;; # available
+			4) continue ;; # already running or held by a running session
+			5 | 6) deferred+="$title"$'\n'; [ "$st" = 6 ] || rc=1; continue ;;
+			*) return "$st" ;;
+			esac
 			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$tried"; then # as run compares titles
 				[ -n "$dry" ] || supersede "$s"
