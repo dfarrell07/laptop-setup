@@ -2552,6 +2552,15 @@ class AgentStartLinkLock(AgentStartBase):
             self.assertEqual(os.readlink(held), pid)
             held.unlink()
 
+    def test_zero_pid_lock_and_breaker_are_reclaimed(self):
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        self.state().mkdir(parents=True, exist_ok=True)
+        for name in ('lock', 'lock.break'):
+            (self.state() / name).symlink_to('0')
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(self.state().glob('lock*')), [])
+
     def test_the_link_lock_elsewhere_breaks_only_stale_locks(self):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
         # slow checks and deletes widening the races, and the lock serialises them.
