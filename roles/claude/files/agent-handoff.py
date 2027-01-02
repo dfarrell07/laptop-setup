@@ -296,7 +296,7 @@ def work_session():
     env = os.environ
     vertex = env.get("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true", "yes", "on")
     homes = (env.get(v) or "" for v in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"))
-    return (vertex or any("work" in Path(h).name for h in homes)
+    return (vertex or env.get("AGENT_ACCOUNT") == "work" or any("work" in Path(h).name for h in homes)
             or env.get("AGENT_DATA_GROUP") == "work" or env.get("AGENT_DATA_CONTENT") == "internal")
 
 

@@ -241,6 +241,7 @@ agy() ( agent_unsigned; command agy "$@" )
 # --- Codex ---
 {% if profile == 'work' %}
 owork() (
+  export AGENT_ACCOUNT=work
   export CODEX_HOME={{ codex_work_config_dir | quote }}
   agent_unsigned
   agent_tmpdir || return 1
