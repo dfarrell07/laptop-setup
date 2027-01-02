@@ -464,6 +464,10 @@ esac
             self.assertIn('would be downloaded and built', out)
             self.assertEqual(re.findall(r'changed=(\d+)', out)[-1], '1')
             self.assertEqual(binary.read_text(), '#!/bin/sh\necho borders-v0.0.1\n')  # check mode changed nothing
+            binary.write_text(f'#!/bin/sh\necho borders-v{entry["version"]}\nexit 1\n')  # matching output but rc != 0
+            out = run(entry, '--check')
+            self.assertIn('would be downloaded and built', out)
+            self.assertEqual(re.findall(r'changed=(\d+)', out)[-1], '1')
             for bad in [{'sha256': 'abc'}, {'repo': 'a/b; rm -rf ~'}, {'version': '1.9'}]:
                 with self.subTest(bad=bad):
                     run({**entry, **bad}, '--check', rc=2)
@@ -483,6 +487,72 @@ esac
                     env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                     capture_output=True, text=True, timeout=max(60, TEST_TIMEOUT))
                 self.assertEqual(result.returncode == 0, ok, result.stdout)
+
+    def test_aerospace_legacy_cli_cleanup_only_removes_our_legacy_install(self):
+        """Legacy /usr/local/bin/aerospace cleanup must keep directories, symlinks, user files and unrelated binaries,
+        and remove only a root-owned regular executable identifying as the AeroSpace CLI."""
+        brew = yaml.safe_load((ROOT / 'roles/packages/tasks/install_brew.yml').read_text())
+        aerospace = next(t for t in brew if str(t.get('name', '')).startswith('AeroSpace window manager'))
+        install = next(t for t in aerospace['block'] if str(t.get('name', '')).startswith('AeroSpace present at'))
+        tasks = install['block']
+        start = next(i for i, t in enumerate(tasks) if t.get('name') == 'Check for the CLI an earlier run put in /usr/local/bin')
+        end = next(i for i, t in enumerate(tasks) if str(t.get('name', '')).startswith('Ensure ~/.local/bin exists'))
+        cleanup = tasks[start:end]
+
+        def run_cleanup(legacy_path, extra_vars=None, skip_stat=False):
+            picked = copy.deepcopy(cleanup[1:] if skip_stat else cleanup)
+            rendered = yaml.safe_load(yaml.safe_dump(picked).replace('/usr/local/bin/aerospace', str(legacy_path)))
+            for t in rendered:
+                t.pop('become', None)
+            with tempfile.TemporaryDirectory() as d:
+                play = Path(d) / 'play.yml'
+                play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                                                 'vars': extra_vars or {}, 'tasks': rendered}]))
+                result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)], cwd=ROOT,
+                                        env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                                        capture_output=True, text=True, timeout=max(60, TEST_TIMEOUT))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            with self.subTest('directory is kept'):
+                legacy = base / 'dir-aerospace'
+                legacy.mkdir()
+                (legacy / 'keep').write_text('data')
+                out = run_cleanup(legacy)
+                self.assertTrue((legacy / 'keep').exists())
+                self.assertIn(str(legacy), out)
+            with self.subTest('symlink is kept'):
+                target = base / 'brew-aerospace'
+                target.write_text('#!/bin/sh\necho "aerospace CLI client version: 0.19.0 abc"\n')
+                target.chmod(0o755)
+                legacy = base / 'link-aerospace'
+                legacy.symlink_to(target)
+                out = run_cleanup(legacy)
+                self.assertTrue(legacy.is_symlink())
+                self.assertIn(str(legacy), out)
+            with self.subTest('user-owned regular file is kept'):
+                legacy = base / 'user-aerospace'
+                legacy.write_text('#!/bin/sh\necho "aerospace CLI client version: 0.19.0 abc"\n')
+                legacy.chmod(0o755)
+                out = run_cleanup(legacy)
+                self.assertTrue(legacy.exists())
+                self.assertIn(str(legacy), out)
+            root_stat = {'stat': {'exists': True, 'isreg': True, 'islnk': False, 'uid': 0, 'executable': True}}
+            with self.subTest('root-owned unrelated binary is kept'):
+                legacy = base / 'other-root-aerospace'
+                legacy.write_text('#!/bin/sh\necho "other tool 1.0"\n')
+                legacy.chmod(0o755)
+                out = run_cleanup(legacy, extra_vars={'_aerospace_legacy_cli': root_stat}, skip_stat=True)
+                self.assertTrue(legacy.exists())
+                self.assertIn(str(legacy), out)
+            with self.subTest('root-owned AeroSpace CLI is removed'):
+                legacy = base / 'our-legacy-aerospace'
+                legacy.write_text('#!/bin/sh\necho "aerospace CLI client version: 0.19.0 abc"\n')
+                legacy.chmod(0o755)
+                run_cleanup(legacy, extra_vars={'_aerospace_legacy_cli': root_stat}, skip_stat=True)
+                self.assertFalse(legacy.exists())
 
     def test_firewall_enabled_and_disabled_output_formats(self):
         production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())

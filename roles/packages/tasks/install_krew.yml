@@ -134,12 +134,29 @@
             state: absent
           when: _krew_bootstrap_tmpdir.path is defined
 
+    - name: Check existing krew launcher
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
+        follow: false
+      register: _krew_launcher_stat
+
+    - name: Warn if krew launcher is not a symlink
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew exists and is not a symlink;
+          leaving it untouched.
+      when:
+        - _krew_launcher_stat.stat.exists
+        - not _krew_launcher_stat.stat.islnk
+
     - name: Ensure krew launcher points to its canonical verified store
       ansible.builtin.file:
         src: "{{ ansible_facts['user_dir'] }}/.krew/store/krew/v{{ packages_krew_bootstrap_version }}/krew"
         dest: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
         state: link
-        force: true
+      when:
+        - not ansible_check_mode or (packages_krew_check.stat.checksum | default('')) == packages_krew_binary_sha256
+        - not _krew_launcher_stat.stat.exists or _krew_launcher_stat.stat.islnk
 
   rescue:
     - name: "SECURITY: Fail on krew checksum mismatch"

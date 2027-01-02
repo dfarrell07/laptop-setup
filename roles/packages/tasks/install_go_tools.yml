@@ -165,9 +165,10 @@
 - name: Read the build info of installed Go tools
   ansible.builtin.command:
     argv:
-      - go
-      - version
-      - -m
+      - /bin/sh
+      - -c
+      - test -f "$1" && test -x "$1" && exec go version -m "$1"
+      - sh
       - >-
         {{ ansible_facts['user_dir'] }}/go/bin/{{ 'subctl' if item in _packages_subctl_go_modules
            else (item.rsplit('@', 1)[0] | regex_replace(_go_major_suffix_re, '') | basename) }}
@@ -199,7 +200,8 @@
   ansible.builtin.set_fact:
     _packages_go_todo: >-
       {{ _packages_go_todo
-         + ([] if (_out is search(_path_re ~ (item.item.rsplit('@', 1)[0] | regex_escape) ~ '$')
+         + ([] if ((item.rc | default(1)) == 0
+                   and _out is search(_path_re ~ (item.item.rsplit('@', 1)[0] | regex_escape) ~ '$')
                    and _out is search(_mod_re ~ (item.item.rsplit('@', 1)[1] | regex_escape) ~ _end_re)
                    and (_current_go == '' or (_built_go != '' and _built_go is version(_current_go, '>='))))
             else [item.item]) }}

@@ -150,7 +150,11 @@
     - name: Download and install the pinned acli tarball (macOS)
       when:
         - not ansible_check_mode  # tempfile does not run in check mode
-        - _acli_have == '' or _acli_have is version(_acli_pin, '<')  # missing or older than the pin
+        # missing, broken or older than the pin
+        - >-
+          (_acli_darwin_version.rc | default(1)) != 0
+          or _acli_have == ''
+          or _acli_have is version(_acli_pin, '<')
       block:
         - name: Create a private directory for the acli tarball
           ansible.builtin.tempfile:
@@ -371,6 +375,21 @@
   changed_when: false
   failed_when: false
   check_mode: false
+
+- name: Fail if existing cosign binary cannot run (refuse silent SHA256-only fallback)
+  when:
+    - is_linux
+    - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+    - profile == 'work'
+    - packages_cosign_install_enabled
+    - _cosign_pre_stat.stat.exists
+    - (_cosign_pre_version.rc | default(1)) != 0
+  ansible.builtin.fail:
+    msg: >-
+      Existing /usr/local/bin/cosign cannot run (rc={{ _cosign_pre_version.rc | default('unknown') }},
+      {{ ((_cosign_pre_version.stderr | default('')) or (_cosign_pre_version.stdout | default(''))) | trim | truncate(120) }}),
+      so it cannot verify a Sigstore bundle upgrade. Refusing to fall back to SHA256-only bootstrap.
+      Inspect and remove /usr/local/bin/cosign (sudo rm /usr/local/bin/cosign), then re-run make packages.
 
 # Runs only when an older cosign is installed and the pin differs. Any failure (network,
 # SHA256, Sigstore) keeps the installed cosign and emits a warning; the play is not failed.

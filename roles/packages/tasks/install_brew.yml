@@ -347,7 +347,24 @@
         - name: Check for the CLI an earlier run put in /usr/local/bin
           ansible.builtin.stat:
             path: /usr/local/bin/aerospace
+            follow: false
           register: _aerospace_legacy_cli
+
+        - name: Identify whether /usr/local/bin/aerospace is our legacy AeroSpace CLI
+          ansible.builtin.command:
+            argv: [/usr/local/bin/aerospace, --version]
+          register: _aerospace_legacy_version
+          timeout: 5
+          changed_when: false
+          failed_when: false
+          ignore_errors: true
+          check_mode: false
+          when:
+            - _aerospace_legacy_cli.stat.exists
+            - _aerospace_legacy_cli.stat.isreg | default(false)
+            - not (_aerospace_legacy_cli.stat.islnk | default(false))
+            - (_aerospace_legacy_cli.stat.uid | default(-1)) == 0
+            - _aerospace_legacy_cli.stat.executable | default(false)
 
         - name: Remove the earlier root-owned /usr/local/bin/aerospace
           ansible.builtin.file:
@@ -355,7 +372,29 @@
             state: absent
           become: true
           tags: [become]
-          when: _aerospace_legacy_cli.stat.exists
+          when:
+            - _aerospace_legacy_cli.stat.exists
+            - _aerospace_legacy_cli.stat.isreg | default(false)
+            - not (_aerospace_legacy_cli.stat.islnk | default(false))
+            - (_aerospace_legacy_cli.stat.uid | default(-1)) == 0
+            - _aerospace_legacy_cli.stat.executable | default(false)
+            - (_aerospace_legacy_version.rc | default(1)) == 0
+            - (_aerospace_legacy_version.stdout | default('')) is search('^aerospace CLI client version:')
+
+        - name: Keep an unrecognized /usr/local/bin/aerospace in place
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: leaving /usr/local/bin/aerospace untouched because it is not positively
+              the legacy root-owned AeroSpace CLI install (may be a symlink, directory, or another file).
+          when:
+            - _aerospace_legacy_cli.stat.exists
+            - >-
+              not (_aerospace_legacy_cli.stat.isreg | default(false)
+                   and not (_aerospace_legacy_cli.stat.islnk | default(false))
+                   and (_aerospace_legacy_cli.stat.uid | default(-1)) == 0
+                   and (_aerospace_legacy_cli.stat.executable | default(false))
+                   and (_aerospace_legacy_version.rc | default(1)) == 0
+                   and ((_aerospace_legacy_version.stdout | default('')) is search('^aerospace CLI client version:')))
 
         # ~/.local/bin is first on PATH (dotfiles), so the CLI needs no root-owned directory
         - name: Ensure ~/.local/bin exists (packages may run before dotfiles)

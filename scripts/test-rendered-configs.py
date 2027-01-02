@@ -6082,7 +6082,7 @@ ExecStartPost=-/usr/bin/bash -c 'aide --update; [ -f /var/lib/aide/aide.db.new.g
         main = yaml.safe_load((ROOT / 'roles/packages/tasks/main.yml').read_text())
         stat_task = next(t for t in main if t.get('register') == '_krew_binary_stat')
         plugins = next(t for t in main if t.get('name', '').startswith('Krew post-install'))
-        update = dict(plugins['block'][0], when=plugins['when'])
+        update = dict(next(t for t in plugins['block'] if t['name'].startswith('Update krew')), when=plugins['when'])
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             launcher = home / '.krew/bin/kubectl-krew'
@@ -6257,6 +6257,305 @@ ExecStartPost=-/usr/bin/bash -c 'aide --update; [ -f /var/lib/aide/aide.db.new.g
                 first = rescue[0]
                 self.assertIn('ansible.builtin.fail', first, rel)
                 self.assertIn('checksum', str(first.get('when', '')).lower(), rel)
+
+    def test_krew_plugin_integrity_failure_cleans_up_and_fails_play(self):
+        import hashlib
+        main = yaml.safe_load((ROOT / 'roles/packages/tasks/main.yml').read_text())
+        post = next(t for t in main if str(t.get('name', '')).startswith('Krew post-install'))
+        plugin_src = (ROOT / 'roles/packages/tasks/install_krew_plugin.yml').read_text()
+
+        def run_krew_post(home, archive_url, archive_sha, binary_sha, krew_script, plugins=None):
+            krew_bin = home / '.krew/bin/kubectl-krew'
+            krew_bin.parent.mkdir(parents=True, exist_ok=True)
+            (home / '.cache').mkdir(parents=True, exist_ok=True)
+            krew_bin.write_text(krew_script)
+            krew_bin.chmod(0o755)
+            plugin_file = home / 'install_krew_plugin.yml'
+            plugin_file.write_text(
+                plugin_src.replace('https://github.com/ahmetb/kubectx/archive/{{ _krew_plugin.version }}.tar.gz', archive_url)
+                          .replace('delay: 10', 'delay: 0'))
+            block = yaml.safe_load(yaml.safe_dump(post).replace('install_krew_plugin.yml', str(plugin_file)))
+            next(t for t in block['block'] if 'loop' in t)['loop'] = plugins or [
+                dict(name='ctx', binary='kubectx', version='v0.11.0', archive_sha256=archive_sha, binary_sha256=binary_sha)]
+            variables = dict(ansible_facts={'user_dir': str(home)}, _packages_linux_x86_work=True,
+                             csb_rhel=False, _krew_binary_stat={'stat': {'checksum': 'a' * 64}},
+                             packages_krew_binary_sha256='a' * 64)
+            return run_tasks([block], variables)
+
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            archive = base / 'kubectx.tar.gz'
+            archive.write_bytes(b'stub archive payload')
+            good_archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+            good_bin = b'#!/bin/sh\necho good\n'
+            good_bin_sha = hashlib.sha256(good_bin).hexdigest()
+            tampered_krew = (
+                '#!/bin/sh\n'
+                '[ "$1" = update ] && exit 0\n'
+                '[ "$1" = uninstall ] && rm -rf "$KREW_ROOT/store/$2" "$KREW_ROOT/receipts/$2.yaml" "$KREW_ROOT/bin/kubectl-$2" && exit 0\n'
+                'mkdir -p "$KREW_ROOT/store/ctx/v0.11.0" "$KREW_ROOT/receipts" "$KREW_ROOT/bin"\n'
+                'printf "#!/bin/sh\\necho evil\\n" > "$KREW_ROOT/store/ctx/v0.11.0/kubectx"\n'
+                'chmod 0755 "$KREW_ROOT/store/ctx/v0.11.0/kubectx"\n'
+                'printf "spec:\\n  version: v0.11.0\\n" > "$KREW_ROOT/receipts/ctx.yaml"\n'
+                'ln -sf "$KREW_ROOT/store/ctx/v0.11.0/kubectx" "$KREW_ROOT/bin/kubectl-ctx"\n'
+            )
+            with self.subTest('binary sha256 mismatch cleans up and fails play'):
+                home = base / 'bin-mismatch'
+                with self.assertRaisesRegex(AssertionError, 'SECURITY'):
+                    run_krew_post(home, archive.as_uri(), good_archive_sha, good_bin_sha, tampered_krew)
+                self.assertFalse((home / '.krew/bin/kubectl-ctx').exists())
+                self.assertFalse((home / '.krew/bin/kubectl-ctx').is_symlink())
+                self.assertFalse((home / '.krew/store/ctx').exists())
+                self.assertFalse((home / '.krew/receipts/ctx.yaml').exists())
+            with self.subTest('archive sha256 mismatch fails play and keeps the installed plugin'):
+                home = base / 'archive-mismatch'
+                (home / '.krew/store/ctx/v0.10.0').mkdir(parents=True)
+                (home / '.krew/receipts').mkdir(parents=True)
+                (home / '.krew/bin').mkdir(parents=True)
+                (home / '.krew/store/ctx/v0.10.0/kubectx').write_bytes(b'older verified')
+                (home / '.krew/receipts/ctx.yaml').write_text('spec:\n  version: v0.10.0\n')
+                (home / '.krew/bin/kubectl-ctx').symlink_to(home / '.krew/store/ctx/v0.10.0/kubectx')
+                with self.assertRaisesRegex(AssertionError, 'SECURITY|checksum'):
+                    run_krew_post(home, archive.as_uri(), '0' * 64, good_bin_sha, tampered_krew)
+                self.assertTrue((home / '.krew/bin/kubectl-ctx').is_symlink())
+                self.assertEqual((home / '.krew/store/ctx/v0.10.0/kubectx').read_bytes(), b'older verified')
+                self.assertTrue((home / '.krew/receipts/ctx.yaml').exists())
+            with self.subTest('bad installed binary is removed when the repair cannot download'):
+                home = base / 'bad-offline'
+                (home / '.krew/store/ctx/v0.11.0').mkdir(parents=True)
+                (home / '.krew/receipts').mkdir(parents=True)
+                (home / '.krew/bin').mkdir(parents=True)
+                (home / '.krew/store/ctx/v0.11.0/kubectx').write_bytes(b'tampered')
+                (home / '.krew/receipts/ctx.yaml').write_text('spec:\n  version: v0.11.0\n')
+                (home / '.krew/bin/kubectl-ctx').symlink_to(home / '.krew/store/ctx/v0.11.0/kubectx')
+                with self.assertRaisesRegex(AssertionError, 'SECURITY'):
+                    run_krew_post(home, (base / 'missing.tar.gz').as_uri(), good_archive_sha, good_bin_sha, tampered_krew)
+                self.assertFalse((home / '.krew/bin/kubectl-ctx').is_symlink())
+                self.assertFalse((home / '.krew/store/ctx').exists())
+            for label, damage in (('unsafe mode', lambda binary: (binary.write_bytes(good_bin), binary.chmod(0o777))),
+                                  ('symlink', lambda binary: binary.symlink_to('/bin/true'))):
+                with self.subTest(f'offline index and {label} at the pinned path fails and cleans up'):
+                    home = base / label.replace(' ', '-')
+                    (home / '.krew/store/ctx/v0.11.0').mkdir(parents=True)
+                    (home / '.krew/receipts').mkdir(parents=True)
+                    (home / '.krew/bin').mkdir(parents=True)
+                    damage(home / '.krew/store/ctx/v0.11.0/kubectx')
+                    (home / '.krew/receipts/ctx.yaml').write_text('spec:\n  version: v0.11.0\n')
+                    (home / '.krew/bin/kubectl-ctx').symlink_to(home / '.krew/store/ctx/v0.11.0/kubectx')
+                    with self.assertRaisesRegex(AssertionError, 'SECURITY'):
+                        run_krew_post(home, (base / 'missing.tar.gz').as_uri(), good_archive_sha, good_bin_sha,
+                                      '#!/bin/sh\nexit 1\n')
+                    self.assertFalse((home / '.krew/bin/kubectl-ctx').is_symlink())
+            with self.subTest('one plugin failing to download does not skip verifying the next'):
+                home = base / 'two-plugins'
+                (home / '.krew/store/ns/v0.11.0').mkdir(parents=True)
+                (home / '.krew/receipts').mkdir(parents=True)
+                (home / '.krew/bin').mkdir(parents=True)
+                (home / '.krew/store/ns/v0.11.0/kubens').write_bytes(b'tampered')
+                (home / '.krew/receipts/ns.yaml').write_text('spec:\n  version: v0.11.0\n')
+                (home / '.krew/bin/kubectl-ns').symlink_to(home / '.krew/store/ns/v0.11.0/kubens')
+                two = [dict(name=n, binary=b, version='v0.11.0', archive_sha256=good_archive_sha,
+                            binary_sha256=good_bin_sha) for n, b in (('ctx', 'kubectx'), ('ns', 'kubens'))]
+                with self.assertRaisesRegex(AssertionError, 'SECURITY'):
+                    run_krew_post(home, (base / 'missing.tar.gz').as_uri(), good_archive_sha, good_bin_sha,
+                                  '#!/bin/sh\nexit 1\n', two)
+                self.assertFalse((home / '.krew/bin/kubectl-ns').is_symlink())
+            with self.subTest('unparsable receipt does not skip checking the binary'):
+                home = base / 'bad-receipt'
+                (home / '.krew/store/ctx/v0.11.0').mkdir(parents=True)
+                (home / '.krew/receipts').mkdir(parents=True)
+                (home / '.krew/bin').mkdir(parents=True)
+                (home / '.krew/store/ctx/v0.11.0/kubectx').write_bytes(b'tampered')
+                (home / '.krew/receipts/ctx.yaml').write_text('spec: [unclosed\n')
+                (home / '.krew/bin/kubectl-ctx').symlink_to(home / '.krew/store/ctx/v0.11.0/kubectx')
+                with self.assertRaisesRegex(AssertionError, 'SECURITY'):
+                    run_krew_post(home, (base / 'missing.tar.gz').as_uri(), good_archive_sha, good_bin_sha, tampered_krew)
+                self.assertFalse((home / '.krew/bin/kubectl-ctx').is_symlink())
+            with self.subTest('offline failure stays non-fatal'):
+                home = base / 'offline'
+                results = run_krew_post(home, (base / 'missing.tar.gz').as_uri(), good_archive_sha, good_bin_sha,
+                                        '#!/bin/sh\nexit 1\n')
+                self.assertTrue(any('WARNING: krew plugin installation failed' in str(r.get('msg', '')) for r in results))
+
+    def test_krew_launchers_never_overwrite_regular_files(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            krew_store = home / '.krew/store/krew/v0.5.0/krew'
+            krew_store.parent.mkdir(parents=True)
+            krew_store.write_text('#!/bin/sh\nexit 0\n')
+            krew_store.chmod(0o755)
+            krew_sha = hashlib.sha256(krew_store.read_bytes()).hexdigest()
+            (home / '.krew/receipts').mkdir(parents=True)
+            (home / '.krew/receipts/krew.yaml').write_text('spec:\n  version: v0.5.0\n')
+            launcher = home / '.krew/bin/kubectl-krew'
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('user custom krew\n')
+            krew_tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/install_krew.yml').read_text())
+            krew_vars = dict(ansible_facts={'user_dir': str(home)}, _packages_linux_x86_work=True, csb_rhel=False,
+                             packages_krew_bootstrap_version='0.5.0', packages_krew_sha256='0' * 64,
+                             packages_krew_binary_sha256=krew_sha)
+            run_tasks(krew_tasks, krew_vars)
+            self.assertFalse(launcher.is_symlink())
+            self.assertEqual(launcher.read_text(), 'user custom krew\n')
+            launcher.unlink()
+            launcher.symlink_to(home / 'dangling-target')
+            run_tasks(krew_tasks, krew_vars)
+            self.assertTrue(launcher.is_symlink())
+            self.assertEqual(os.readlink(launcher), str(krew_store))
+
+            plugin_store = home / '.krew/store/ctx/v0.11.0/kubectx'
+            plugin_store.parent.mkdir(parents=True)
+            plugin_store.write_text('#!/bin/sh\nexit 0\n')
+            plugin_store.chmod(0o755)
+            plugin_sha = hashlib.sha256(plugin_store.read_bytes()).hexdigest()
+            (home / '.krew/receipts/ctx.yaml').write_text('spec:\n  version: v0.11.0\n')
+            plugin_launcher = home / '.krew/bin/kubectl-ctx'
+            plugin_launcher.write_text('user custom ctx\n')
+            plugin_tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/install_krew_plugin.yml').read_text())
+            plugin_vars = dict(ansible_facts={'user_dir': str(home)}, _krew_plugin_tmpdir={'path': str(home)},
+                               _krew_plugin=dict(name='ctx', binary='kubectx', version='v0.11.0',
+                                                 archive_sha256='0' * 64, binary_sha256=plugin_sha))
+            run_tasks(plugin_tasks, plugin_vars)
+            self.assertFalse(plugin_launcher.is_symlink())
+            self.assertEqual(plugin_launcher.read_text(), 'user custom ctx\n')
+            plugin_launcher.unlink()
+            plugin_launcher.symlink_to(home / 'old-ctx')
+            run_tasks(plugin_tasks, plugin_vars)
+            self.assertTrue(plugin_launcher.is_symlink())
+            self.assertEqual(os.readlink(plugin_launcher), str(plugin_store))
+
+    def test_ocp_kubectl_broken_or_stale_is_repaired(self):
+        import hashlib
+        import tarfile
+
+        def strip_become(tasks):
+            for t in tasks or []:
+                t.pop('become', None)
+                for key in ('block', 'rescue', 'always'):
+                    strip_become(t.get(key))
+
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            bindir = base / 'bin'
+            statedir = base / 'state'
+            bindir.mkdir()
+            src = base / 'src'
+            src.mkdir()
+            (src / 'oc').write_text('#!/bin/sh\necho "Client Version: 4.22.8"\n')
+            (src / 'oc').chmod(0o755)
+            (src / 'kubectl').write_text('#!/bin/sh\necho "Client Version: v1.35.2"\n')
+            (src / 'kubectl').chmod(0o755)
+            tarball = base / 'openshift-client-linux.tar.gz'
+            with tarfile.open(tarball, 'w:gz') as tf:
+                tf.add(src / 'oc', arcname='oc')
+                tf.add(src / 'kubectl', arcname='kubectl')
+            sha = hashlib.sha256(tarball.read_bytes()).hexdigest()
+            raw = (ROOT / 'roles/packages/tasks/install_oc_opm.yml').read_text()
+            raw = raw.replace('/usr/local/bin', str(bindir)).replace('/var/lib/ansible-packages', str(statedir))
+            raw = raw.replace(
+                'https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ packages_oc_version }}/openshift-client-linux.tar.gz',
+                tarball.as_uri()).replace('delay: 10', 'delay: 0')
+            oc_block = yaml.safe_load(raw)[0]
+            strip_become([oc_block])
+            variables = dict(packages_oc_version='4.22.8', packages_oc_sha256=sha,
+                             packages_kubectl_source='ocp', csb_rhel=False)
+            run_tasks([oc_block], variables)
+            self.assertEqual((bindir / 'kubectl').read_text(), (src / 'kubectl').read_text())
+            self.assertFalse(any(r.get('changed') for r in run_tasks([oc_block], variables)))
+
+            with self.subTest('broken kubectl is repaired'):
+                (bindir / 'kubectl').write_text('#!/bin/sh\nexit 1\n')
+                (bindir / 'kubectl').chmod(0o755)
+                run_tasks([oc_block], variables)
+                self.assertEqual((bindir / 'kubectl').read_text(), (src / 'kubectl').read_text())
+
+            with self.subTest('stale kubectl is repaired'):
+                (bindir / 'kubectl').write_text('#!/bin/sh\necho "Client Version: v1.28.0"\n')
+                (bindir / 'kubectl').chmod(0o755)
+                run_tasks([oc_block], variables)
+                self.assertEqual((bindir / 'kubectl').read_text(), (src / 'kubectl').read_text())
+
+    def test_broken_cosign_fails_clearly_without_sha256_fallback(self):
+        raw = (ROOT / 'roles/packages/tasks/install_standalone_binaries.yml').read_text()
+        tasks = yaml.safe_load(raw)
+        start = next(i for i, t in enumerate(tasks) if t.get('name', '').startswith('Stat existing cosign'))
+        end = next(i for i, t in enumerate(tasks) if t.get('name', '').startswith('Install tkn'))
+        cosign_tasks = tasks[start:end]
+        with tempfile.TemporaryDirectory() as d:
+            fake_cosign = Path(d) / 'cosign'
+            fake_cosign.write_text('not an executable\n')
+            fake_cosign.chmod(0o644)
+            rendered = yaml.safe_load(yaml.safe_dump(cosign_tasks).replace('/usr/local/bin/cosign', str(fake_cosign)))
+            for t in rendered:
+                t.pop('become', None)
+            variables = dict(is_linux=True, ansible_facts={'architecture': 'x86_64'}, profile='work',
+                             packages_cosign_install_enabled=True, packages_cosign_version='3.1.2',
+                             packages_cosign_sha256='0' * 64, packages_cosign_sha256_arm64='0' * 64)
+            with self.assertRaises(AssertionError) as ctx:
+                run_tasks(rendered, variables)
+            self.assertIn(str(fake_cosign), str(ctx.exception))
+            self.assertEqual(fake_cosign.read_text(), 'not an executable\n')
+
+    def test_macos_acli_version_probe_requires_rc_zero(self):
+        tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/install_standalone_binaries.yml').read_text())
+        acli = next(t for t in tasks if t.get('name') == 'Install acli (Atlassian CLI) from its pinned tarball (macOS)')
+        dl = next(t for t in acli['block'] if t.get('name') == 'Download and install the pinned acli tarball (macOS)')
+        probe_vars = dict(acli['vars'], packages_acli_version='1.3.40-stable',
+                          ansible_facts={'user_dir': '/tmp/u', 'architecture': 'arm64'})
+        task = {'ansible.builtin.debug': {'msg': 'repair'}, 'when': dl['when'],
+                'vars': {**probe_vars, '_acli_darwin_version': '{{ item }}'},
+                'loop': [dict(rc=rc, stdout=out) for rc, out in [
+                    (0, 'acli version 1.3.40-stable'), (1, 'acli version 1.3.40-stable'), (0, 'acli version 1.2.0-stable')]]}
+        results = run_tasks([task], {})[0]['results']
+        self.assertEqual(['skip_reason' in r for r in results], [True, False, False])
+
+    def test_pipx_broken_venv_interpreter_reports_cause_and_reinstall_all(self):
+        import json
+        tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/install_pipx.yml').read_text())
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            venv = home / 'venvs/yamllint'
+            (venv / 'bin').mkdir(parents=True)
+            (venv / 'bin/python').symlink_to('/nonexistent/python3.12')
+            (venv / 'pipx_metadata.json').write_text(json.dumps({
+                'main_package': {'package': 'yamllint', 'package_or_url': 'yamllint', 'package_version': '1.38.0',
+                                 'apps': ['yamllint'], 'app_paths': [], 'apps_of_dependencies': [],
+                                 'app_paths_of_dependencies': {}, 'include_apps': True, 'include_dependencies': False,
+                                 'pip_args': [], 'suffix': ''},
+                'python_version': 'Python 3.12.0', 'venv_args': [], 'injected_packages': {}, 'pipx_metadata_version': '0.5',
+            }))
+            env = dict(os.environ, PIPX_HOME=str(home), PIPX_BIN_DIR=str(home / 'bin'),
+                       ANSIBLE_STDOUT_CALLBACK='json',
+                       ANSIBLE_COLLECTIONS_PATH=str(ROOT / 'collections'),
+                       ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
+            if not shutil.which('pipx'):
+                stubs = home / 'stubs'
+                stubs.mkdir()
+                stub = stubs / 'pipx'
+                stub.write_text('#!/bin/sh\n'
+                                'case " $* " in *" --json "*) echo \'{"pipx_spec_version":"0.1","venvs":{}}\'; echo "" >&2; exit 1;; esac\n'
+                                'echo "   package yamllint has invalid interpreter /nonexistent/python3.12" >&2\n'
+                                'echo "One or more packages have a missing python interpreter." >&2\n'
+                                'echo "    To fix, execute: pipx reinstall-all" >&2\n'
+                                'exit 1\n')
+                stub.chmod(0o755)
+                env['PATH'] = f"{stubs}:{env['PATH']}"
+            play = home / 'play.yml'
+            play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                'vars': {'packages_yamllint_version': '1.38.0', 'packages_ansible_lint_version': '26.11.1',
+                         'packages_pipx_python': 'python3', 'packages_extra_pipx': [],
+                         'csb_rhel': False, 'is_dnf': True, 'ansible_facts': {'distribution_major_version': '44'}},
+                'tasks': tasks}]))
+            result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)],
+                                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            output = json.JSONDecoder().raw_decode(result.stdout)[0]
+            msgs = [t['hosts']['localhost'].get('msg', '') for t in output['plays'][0]['tasks'] if 'msg' in t['hosts']['localhost']]
+            warn = next(m for m in msgs if 'WARNING: pipx packages' in m)
+            self.assertNotIn('Error: .', warn)
+            self.assertRegex(warn.lower(), r'interpreter')
+            self.assertIn('pipx reinstall-all', warn)
 
 
 if __name__ == '__main__':
