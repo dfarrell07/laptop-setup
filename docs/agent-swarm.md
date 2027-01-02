@@ -39,6 +39,10 @@ swarm kind).
 | `agent_swarm_allowed_signers` | `[]` | `sk-ssh-ed25519@openssh.com AAAA... comment` lines: the keys apply accepts |
 | `agent_artifacts_drive_account` | `owner` | the drive-sync account that backs up the owner's personal agents' artifacts ([agent-artifacts.md](agent-artifacts.md)) |
 
+Keep the spec folder separate from both `~/.local/libexec/agent-swarm` and `~/.local/libexec/agent-fleet`.
+The role checks the current path and the paths in both installed settings files before writing or removing either
+installation, including when the tool is disabled.
+
 The spec folder lives outside the checkout, so its project paths and prompts never reach the public repository. The
 role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link at or on the
 way to them or to the state folder) and that every signer is a touch key. Next to the script it installs `settings.json`

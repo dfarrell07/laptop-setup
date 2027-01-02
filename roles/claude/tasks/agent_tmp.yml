@@ -161,5 +161,5 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.chrome-clone-clean
-        _launchd_agent_plist: "{{ _claude_chrome_clone_plist.dest }}"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.chrome-clone-clean.plist"
         _launchd_agent_changed: "{{ _claude_chrome_clone_plist is changed }}"

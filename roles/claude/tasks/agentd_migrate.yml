@@ -145,7 +145,7 @@
       loop: "{{ _am_jobs }}"
       register: _am_loaded
       changed_when: false
-      failed_when: _am_loaded.rc not in [0, 113]  # 0: loaded; 113: launchd does not know the job; any other answer says nothing
+      failed_when: _am_loaded.rc not in [0, 112, 113]  # loaded, no GUI domain, or no such job
 
     - name: Unload the legacy agent-manager LaunchAgents
       ansible.builtin.command:
@@ -164,7 +164,7 @@
       register: _am_boot_check
       changed_when: false
       # loaded now (after bootout, or first seen only now), or not answered: stop before the plist and the folder go
-      failed_when: _am_boot_check.rc != 113
+      failed_when: _am_boot_check.rc not in [112, 113]
 
     - name: Remove the legacy agent-manager plists
       ansible.builtin.file:

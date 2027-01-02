@@ -32,6 +32,16 @@ can still fix faults that narrow permissions, but loosening a limit (adding an a
 relaxing a permission, sandbox, hook exception, guard or posture) always needs the owner, so a prompt fix that adds an allow rule
 waits for the owner: Agent Config prepares the change and recommends it.
 
+The agents chunk records each checkout's previous and managed `permissions.defaultMode` under
+`~/.local/state/laptop-setup/project-modes/`. Excluding a checkout or setting `claude_project_mode_override: false`
+restores that key in checkouts within the configured search roots and depth. Later local edits stay in place.
+For overrides written before this record existed, inspect `.claude/settings.local.json` manually.
+
+Linux privacy rules follow `claude_default_config_dir` and every active instance. Both queue services read
+`queue-repos.conf` from `claude_runtime_config_dir`. When moving this directory, copy any local repo mappings there.
+The settings merge matches hooks by their command and arguments, so the guards registered for a previous runtime
+directory stay: remove them from `settings.json` after moving it.
+
 The personal2 accounts (`cper2`'s `~/.claude-per2`, `oper2`'s `~/.codex-personal2`, `gper2`'s `~/.gemini-per2`) are
 another person's, used with her standing consent: `claude_personal2_instance_enabled`,
 `codex_personal2_enabled` and `antigravity_personal2_enabled` default to `profile == 'personal'`, so a personal
@@ -41,7 +51,8 @@ macOS agy keeps `gper2`'s login in a file in its home, `AGY_CLI_FORCE_FILE_TOKEN
 `gper` uses). `machine.json`'s `personal2_accounts` lists the tools with one here (empty on work) for delegate. On
 `profile: work` pre-flight refuses turning one on, the launchers are not rendered, and the agents chunk deletes the
 three homes and their `.unused` copies (a symlink loses the link only), stopping first at a home that holds
-the owner's data (conversations, history, own skills, commands or agents) until `personal2_remove_with_data: true`
+nonempty files including settings or hooks (except the login and cache files listed in
+[rollout recovery](rollout-recovery.md)) until `personal2_remove_with_data: true`
 ([rollout-recovery](rollout-recovery.md): no undo). A work machine's agent-start
 refuses a personal2 pair, as does a personal machine whose account toggle is off, and a personal2 start takes only
 data `data-group` confirms as personal ([agent-start](agent-start.md) § "Refusals"). The Claude settings policy of every

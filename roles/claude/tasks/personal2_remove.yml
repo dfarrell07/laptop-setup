@@ -4,11 +4,10 @@
 # are deleted here, in the claude role, so the agents chunk converges even with codex_enabled or antigravity_enabled
 # off. The launchers go with the dotfiles chunk (zshrc.j2), agent-getty personal2 pairs with agent_getty.yml (refused
 # on work by pre-flight, so never in agent_getty_pairs there).
-# A home holding the account owner's own data (conversations, sessions, memory, history, own skills, commands or
-# agents: files/personal2-homes.py lists them) stops the run unless personal2_remove_with_data is true; nothing is
-# read to decide, only names and sizes. A home that is a symlink loses the link only, never what it points to, and a
-# home this machine uses that resolves into one stops the run. The paths are fixed (pre_flight_checks refuses
-# claude_personal2_config_dir or codex_personal2_config_dir in config.yml).
+# Nonempty files except the generated files listed in personal2-homes.py stop the run unless
+# personal2_remove_with_data is true. Only names, types and sizes are read.
+# A symlink loses the link only. A home this machine uses that resolves into one stops the run. The paths are fixed.
+# pre_flight_checks refuses claude_personal2_config_dir or codex_personal2_config_dir in config.yml.
 - name: Set the personal2 homes a work machine removes
   ansible.builtin.set_fact:
     _p2_remove_paths: >-

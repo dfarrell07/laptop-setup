@@ -822,8 +822,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   codex_personal2_enabled: <profile == personal>  (group_vars/all/vars.yml) — oper2's ~/.codex-personal2 (another
 #     person's ChatGPT login; personal model and effort); refused on a profile: work machine
 #   personal2_remove_with_data: false            (roles/claude/defaults) — profile: work only. The agents chunk deletes
-#     the personal2 homes and their .unused copies (a symlink: the link only), but stops at one holding conversations,
-#     sessions, memory, history or its own skills, commands or agents (names and sizes, never contents). Copy what is wanted elsewhere
+#     the personal2 homes and their .unused copies (a symlink: the link only), but stops for any nonempty file
+#     except .credentials.json, auth.json and tmp/bin/rg (names and sizes only). Copy what is wanted elsewhere
 #     (cp -a; make backup does not cover these homes in full), set true for one run, then remove it. No undo
 #   claude_extra_config_dirs: []                  (roles/claude/defaults) — more Claude config dirs managed like
 #     the others, e.g. [/Users/<you>/.claude-<name>] (Linux: /home/<you>/...) for a second person's login
@@ -852,7 +852,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   claude_project_mode_override: true          (roles/claude/defaults) — write claude_default_mode into each checkout's
 #                                                  git-ignored .claude/settings.local.json when its committed settings pick
 #                                                  another mode; roots/depth: claude_project_mode_roots, _depth;
-#                                                  claude_project_mode_exclude: [paths] keep their own mode
+#                                                  claude_project_mode_exclude: [paths] keep their own mode.
+#                                                  Excluding a checkout or turning overrides off restores an unchanged
+#                                                  managed key when the role has recorded the previous value.
 #   claude_retired_deny: [...]                    — stale deny rules removed each run; [] before the first run keeps them
 #   claude_deny_bash: [Bash(sudo *), Bash(su *), Bash(keyctl *), ...]  — Bash rules denied in every instance
 #   codex_approval_policy: never / codex_sandbox_mode: danger-full-access  (roles/codex/defaults)

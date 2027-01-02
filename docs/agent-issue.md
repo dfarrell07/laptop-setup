@@ -99,6 +99,9 @@ and a day later upkeep ends the session (`agent-start stop --if-no-typing`, so n
 
 ## The monitor
 
+The agents chunk installs monitor files only when the machine manager and `agent_issue_enabled` are both on.
+A file that differs from the supplied copy is saved beside it before being replaced.
+
 Its folder carries its instructions and permissions (`roles/claude/files/agent-monitor/`). It may run `agentd request` and
 `agent-issue close|import|list|show|status`. Denied outright, in any mode: `agent-issue add`, every `gh` and `git` command (so no
 `git credential` or push alias), `curl`, `wget`, `ssh`, `scp`, and the shell wrappers `bash`, `sh`, `zsh`, `xargs`, `eval` and

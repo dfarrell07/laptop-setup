@@ -178,6 +178,15 @@ class MergeTests(unittest.TestCase):
         for bad in (['--retire', '{}'], ['--retire', 'not-json'], ['--retire', '["x", 1]'], ['--retire']):
             self.assertNotEqual(run(self.path, POLICY, *bad).returncode, 0, bad)
 
+    def test_unrelated_hook_arguments_are_not_ownership(self):
+        user = {'hooks': [{'type': 'command', 'command': 'my-session-log --label agent-review'}]}
+        managed = {'hooks': [{'type': 'command', 'command': "/bin/sh -c 'exec 2>/dev/null; /h/.local/bin/agent-review nudge || true' agent-review"}]}
+        self.path.write_text(json.dumps({'hooks': {'SessionStart': [user]}}))
+        policy = dict(POLICY, hooks={'SessionStart': [managed]})
+        for _ in range(2):
+            self.assertEqual(run(self.path, policy).returncode, 0)
+            self.assertEqual(self.load()['hooks']['SessionStart'], [user, managed])
+
     def test_hooks_keep_user_entries_and_replace_earlier_managed_ones(self):
         guard = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/new.py'}]}
         mine = {'matcher': 'Edit', 'hooks': [{'type': 'command', 'command': 'my-lint "unbalanced'}]}

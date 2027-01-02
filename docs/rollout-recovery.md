@@ -266,7 +266,7 @@ open until you are done. To undo:
   `~/.codex-personal2` and `~/.gemini-per2` (cper2, oper2 and gper2: another person's accounts) and their `.unused`
   copies, logins included, and prints what it removed. A home that is a symlink loses the link only, and a home this
   machine uses that resolves into one (a symlink, nesting or a case-only name difference) stops the run. A home
-  holding conversations, sessions, memory, history, logs, checkpoints, or its own skills, commands or agents stops the
+  with any nonempty file other than `.credentials.json`, `auth.json` or `tmp/bin/rg` stops the
   run before anything is deleted, until `personal2_remove_with_data: true` is in `config.yml` (remove the key
   afterwards). There is no undo: the data is gone unless you copied the home elsewhere first (`cp -a`; `make backup`
   keeps only part of `~/.claude-per2` and none of the other two). The dotfiles chunk drops the `cper2`,

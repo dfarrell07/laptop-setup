@@ -21,9 +21,8 @@ claude_personal2_config_dir: "{{ ansible_facts['user_dir'] }}/.claude-per2"
 # The personal2 home is another person's account: personal machines only (pre_flight_checks refuses it on work).
 claude_personal2_instance_enabled: "{{ profile | default('work') == 'personal' }}"
 # A work machine deletes the personal2 homes (~/.claude-per2, ~/.codex-personal2, ~/.gemini-per2 and their .unused
-# copies; tasks/personal2_remove.yml) in the agents chunk, but stops at one holding user data (conversations,
-# sessions, memory, history, own skills) unless this is true: set it in config.yml after copying what
-# is wanted elsewhere, and remove it afterwards.
+# copies, tasks/personal2_remove.yml). Nonempty files other than known login and cache files stop deletion.
+# Set this in config.yml after copying what is wanted elsewhere, and remove it afterwards.
 personal2_remove_with_data: false
 # More Claude config dirs managed like the ones above (settings policy, CLAUDE.md, privacy), e.g. a second person's
 # login for a shared tool on this machine: a list of absolute paths, each /Users/<you>/.claude-<name> (Linux:

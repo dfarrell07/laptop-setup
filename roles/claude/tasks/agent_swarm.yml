@@ -44,6 +44,41 @@
     _swarm_roots: "{{ agent_swarm_roots | map('regex_replace', '^~', ansible_facts['user_dir'] | realpath)
                       | map('regex_replace', '/+$', '') | list }}"
 
+# Check both settings files before overwriting either record or removing either installation.
+- name: Protect current and previously configured swarm specs
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts.get('python', {}).get('executable', 'python3') }}"
+      - -I
+      - -c
+      - |
+        import json, os, stat, sys
+        from pathlib import Path
+        spec, *trees = map(Path, sys.argv[1:])
+        specs = [spec]
+        for tree in trees:
+            try:
+                fd = os.open(tree / 'settings.json', os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(fd, 'rb') as source:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    sys.exit('cannot read installed settings safely')
+                specs.append(Path(json.loads(source.read(100000))['spec_dir']))
+        for path in specs:
+            if not path.is_absolute():
+                sys.exit('expected an absolute spec directory')
+            for tree in trees:
+                for p, t in ((path, tree), (path.resolve(), tree.resolve())):
+                    if (p == t or t in p.parents or p in t.parents or
+                            (t.exists() and any(q.exists() and q.samefile(t) for q in (p, *p.parents)))):
+                        sys.exit('spec overlaps installation: ' + str(path))
+      - "{{ _swarm_spec }}"
+      - "{{ _swarm_libexec }}"
+      - "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-fleet"
+  changed_when: false
+  check_mode: false
+
 # A link would let whoever controls its target decide where specs are read from or agents may work
 - name: Check agent-swarm's folders for symbolic links
   ansible.builtin.stat:

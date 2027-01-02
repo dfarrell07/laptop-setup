@@ -9,7 +9,7 @@
     fail_msg: Codex paths must be simple, normalized absolute paths within the user home (no . or .. segments).
   loop:
     - "{{ codex_npm_prefix }}"
-    - "{{ codex_legacy_install_dir }}"
+    - "{{ ansible_facts['user_dir'] }}/.local/share/codex-cli"
     - "{{ codex_work_config_dir }}"
     - "{{ codex_personal_config_dir }}"
     - "{{ codex_personal2_config_dir }}"
@@ -35,7 +35,7 @@
             sys.exit('Codex paths must resolve to separate, non-overlapping directories strictly within the user home.')
       - "{{ ansible_facts['user_dir'] }}"
       - "{{ codex_npm_prefix }}"
-      - "{{ codex_legacy_install_dir }}"
+      - "{{ ansible_facts['user_dir'] }}/.local/share/codex-cli"
       - "{{ codex_work_config_dir }}"
       - "{{ codex_personal_config_dir }}"
       - "{{ codex_personal2_config_dir }}"
@@ -145,7 +145,6 @@
     - packages_install_binaries | bool
   vars:
     _codex_pin: "{{ (lookup('file', role_path ~ '/files/package.json') | from_json).dependencies['@openai/codex'] }}"
-    _codex_lock: "{{ (lookup('file', role_path ~ '/files/package-lock.json') | from_json).packages }}"
     _codex_bin: "{{ codex_npm_prefix }}/bin/codex"
   block:
     - name: Read installed Codex version
@@ -167,48 +166,22 @@
         msg: "CHECK MODE: Codex {{ _codex_pin }} would be installed into {{ codex_npm_prefix }}; not simulated."
       when: ansible_check_mode and _codex_needs_install | bool
 
-    - name: Install the pinned Codex after checking the registry against the committed integrity lock
+    - name: Install the pinned Codex from the reviewed lock into the global prefix
       when: _codex_needs_install | bool and not ansible_check_mode
       vars:
         _codex_platform: >-
           {{ {'Linux': 'linux', 'Darwin': 'darwin'}[ansible_facts['system']] }}-{{
           {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}[ansible_facts['architecture']] }}
-      block:
-        # npm verifies each downloaded archive against the registry's dist.integrity. Matching that value to the
-        # committed lock first pins the install to the reviewed archives, which `npm install -g` cannot do itself.
-        - name: Fetch registry metadata for the pinned Codex packages
-          ansible.builtin.uri:
-            url: "https://registry.npmjs.org/@openai/codex/{{ item }}"
-            return_content: true
-          loop:
-            - "{{ _codex_pin }}"
-            - "{{ _codex_pin }}-{{ _codex_platform }}"
-          register: _codex_registry
-
-        - name: SECURITY assert the registry integrity matches the committed lock
-          ansible.builtin.assert:
-            that:
-              - (_codex_registry.results[0].content | from_json).dist.integrity
-                == _codex_lock['node_modules/@openai/codex'].integrity
-              - (_codex_registry.results[1].content | from_json).dist.integrity
-                == _codex_lock['node_modules/@openai/codex-' ~ _codex_platform].integrity
-            fail_msg: The npm registry integrity for Codex {{ _codex_pin }} differs from roles/codex/files/package-lock.json.
-
-        - name: Install Codex into the npm global prefix without lifecycle scripts
-          ansible.builtin.command:
-            argv:
-              - npm
-              - install
-              - --global
-              - --prefix={{ codex_npm_prefix }}
-              - --ignore-scripts
-              - --no-audit
-              - --no-fund
-              - --prefer-offline  # a cached archive installs without asking the registry again; integrity still checked
-              - --registry=https://registry.npmjs.org
-              - "@openai/codex@{{ _codex_pin }}"
-          timeout: 300
-          changed_when: true
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts.get('python', {}).get('executable', 'python3') }}"
+          - -I
+          - "{{ role_path }}/files/install-codex.py"
+          - "{{ role_path }}/files"
+          - "{{ codex_npm_prefix }}"
+          - "{{ _codex_platform }}"
+      timeout: 300
+      changed_when: true
 
     - name: Verify the installed Codex launcher and native binary
       ansible.builtin.command:
@@ -250,25 +223,30 @@
           {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('unknown error'), true) | truncate(300) }}.
           Check that npm is installed (dnf install npm) and re-run: make codex
 
-# Earlier releases of this role installed a second, lock-only copy here and linked it first on PATH, so the update Codex
-# suggests never reached the binary the launchers ran. Remove it; the symlink only if it points into that copy.
-- name: Check for the retired lock-only Codex install
-  ansible.builtin.stat:
-    path: "{{ ansible_facts['user_dir'] }}/.local/bin/codex"
-  register: _codex_legacy_link
-
-- name: Remove the retired Codex symlink
-  ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/.local/bin/codex"
-    state: absent
+# Retire only the exact launcher we linked, and only after successful verification.
+# The old directory may contain other files. It never needs to be removed to switch PATH.
+- name: Retire the legacy Codex launcher after successful migration
   when:
-    - _codex_legacy_link.stat.islnk | default(false)
-    - _codex_legacy_link.stat.lnk_target.startswith(codex_legacy_install_dir ~ '/')
+    - _codex_installed_version is defined
+    - _codex_installed_version is not skipped
+    - _codex_installed_version is succeeded
+  vars:
+    _legacy_link: "{{ ansible_facts['user_dir'] }}/.local/bin/codex"
+    _legacy_target: "{{ ansible_facts['user_dir'] }}/.local/share/codex-cli/node_modules/.bin/codex"
+  block:
+    - name: Check for the retired lock-only Codex install
+      ansible.builtin.stat:
+        path: "{{ _legacy_link }}"
+        get_checksum: false
+      register: _codex_legacy_link
 
-- name: Remove the retired lock-only Codex install
-  ansible.builtin.file:
-    path: "{{ codex_legacy_install_dir }}"
-    state: absent
+    - name: Remove the retired Codex symlink
+      ansible.builtin.file:
+        path: "{{ _legacy_link }}"
+        state: absent
+      when:
+        - _codex_legacy_link.stat.islnk | default(false)
+        - _codex_legacy_link.stat.lnk_target == _legacy_target
 
 # Work profile only: log the work Codex home (owork) in with the vault API key. The personal home (oper) keeps its
 # ChatGPT subscription login and is never touched here. Codex writes the credentials itself, to auth.json or the

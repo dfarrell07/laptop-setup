@@ -5,10 +5,8 @@ Usage: personal2-homes.py PATH... --used USED_HOME...
 
 Prints a JSON list with one object per PATH: {"path", "kind", "data"}. kind is absent, link (a symlink: only the link
 is removed, never what it points to), dir or file. data lists the user data found in it ("projects/: 12 files,
-3.4 MB"): what the account's owner would lose, namely conversations, sessions, memory, plans, prompt history and logs,
-checkpoints, Gemini CLI's per-project tmp/<hash>/ files (not its tmp/bin tool cache), and their own skills, commands
-and agents. Claude's .claude.json is not counted: Claude writes it on first launch, logged in or not, and its project
-history is in projects/ and history.jsonl. Only names, types and sizes are looked at (os.walk and lstat); file contents are never opened. A
+3.4 MB"). Count every nonempty file except known login and cache files. Configuration and instructions
+may contain local edits, even when originally seeded by a role. Only names, types and sizes are looked at. A
 directory that cannot be listed counts as data, so a removal never goes ahead blind.
 
 Exits non-zero, printing nothing on stdout, when a USED_HOME (a Claude, Codex or agy home this machine uses) resolves
@@ -19,30 +17,10 @@ filesystem (APFS: ~/.GEMINI-PER2 is ~/.gemini-per2) is caught too. Nothing is re
 """
 import json
 import os
-import re
 import sys
 
-# Directories (at any depth) whose non-empty files are the account owner's own data, across Claude, Codex and agy.
-DATA_DIRS = {'projects', 'sessions', 'archived_sessions', 'memory', 'memories', 'plans', 'todos', 'history',
-             'brain', 'conversations', 'chats', 'file-history'}
-# Directories at the top of a home with content the user wrote (Claude skills, slash commands and subagents).
-USER_DIRS = {'skills', 'commands', 'agents'}
-# Prompt history and logs (Claude and Codex history.jsonl, Gemini CLI logs.json) and saved checkpoints, at any depth.
-DATA_FILE = re.compile(r'^(history[^/]*\.jsonl?|logs\.json|checkpoint-[^/]*\.json)$')
-# Gemini CLI's per-project directories under tmp/ are named by a hash of the project path (tmp/bin holds its rg cache).
-PROJECT_HASH = re.compile(r'^[0-9a-f]{16,}$')
-
-
-def marker_for(parts, name):
-    """The data category of a file at <home>/<parts>/<name>, or None."""
-    marker = next((p for p in parts if p in DATA_DIRS), None)
-    if marker is None and parts and parts[0] in USER_DIRS:
-        marker = parts[0]
-    if marker is None and len(parts) >= 2 and parts[0] == 'tmp' and PROJECT_HASH.match(parts[1]):
-        marker = 'tmp'
-    if marker is None and DATA_FILE.match(name):
-        marker = name
-    return marker
+# Exact paths relative to a home. An unknown file requires explicit consent to delete.
+GENERATED = {'.credentials.json', 'auth.json', 'tmp/bin/rg'}
 
 
 def describe(path):
@@ -57,11 +35,11 @@ def describe(path):
     found, errors = {}, []
     for top, dirs, files in os.walk(path, onerror=errors.append, followlinks=False):
         rel = os.path.relpath(top, path)
-        parts = [] if rel == '.' else rel.split(os.sep)
         for name in files + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
-            marker = marker_for(parts, name)
-            if marker is None:
+            relative = name if rel == '.' else os.path.join(rel, name)
+            if relative in GENERATED and not os.path.islink(os.path.join(top, name)):
                 continue
+            marker = relative.split(os.sep, 1)[0] + ('/' if rel != '.' else '')
             try:
                 size = os.lstat(os.path.join(top, name)).st_size
             except OSError as error:
@@ -70,7 +48,7 @@ def describe(path):
             if size:
                 count, total = found.get(marker, (0, 0))
                 found[marker] = (count + 1, total + size)
-    data = [f'{m}{"/" if m in DATA_DIRS | USER_DIRS | {"tmp"} else ""}: {c} file{"s" if c != 1 else ""}, '
+    data = [f'{m}: {c} file{"s" if c != 1 else ""}, '
             f'{t / 1e6:.1f} MB' for m, (c, t) in sorted(found.items())]
     data += [f'unreadable: {os.path.relpath(getattr(e, "filename", "") or path, path)}' for e in errors[:3]]
     return {'path': path, 'kind': 'dir', 'data': data}

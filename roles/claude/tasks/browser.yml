@@ -47,6 +47,31 @@
     path: "{{ _pwcli_chrome_path }}"
   register: _pwcli_chrome
 
+# Check before the first possible removal, including the interrupted-install path.
+- name: Check that the playwright-cli launcher belongs to this role
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts.get('python', {}).get('executable', 'python3') }}"
+      - -I
+      - -c
+      - |
+        import os, stat, sys
+        path = sys.argv[1]
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            sys.exit(0)
+        if stat.S_ISREG(mode):
+            with open(path, 'rb') as file:
+                if file.read(128).startswith(b'#!/bin/sh\n# Managed by laptop-setup (roles/claude/tasks/browser.yml);'):
+                    sys.exit(0)
+        sys.exit('Refusing to replace an unmanaged launcher: ' + path)
+      - "{{ _pwcli_wrapper }}"
+  register: _pwcli_owner
+  changed_when: false
+  failed_when: false  # checked where the file would be removed or replaced
+  check_mode: false
+
 - name: Warn that playwright-cli needs Google Chrome
   ansible.builtin.debug:
     msg: >-
@@ -125,6 +150,12 @@
         _pwcli_packages: >-
           {{ _pwcli_lock | dict2items | rejectattr('key', 'equalto', '') | list }}
       block:
+        - name: Keep a launcher this role did not write, before the install
+          ansible.builtin.assert:
+            that: _pwcli_owner.rc | default(1) == 0
+            quiet: true
+            fail_msg: "{{ _pwcli_owner.stderr | default('cannot check ' ~ _pwcli_wrapper) }}"
+
         - name: Mark the playwright-cli install incomplete
           ansible.builtin.copy:
             dest: "{{ _pwcli_marker }}"
@@ -246,6 +277,13 @@
          and not _pwcli_incomplete.stat.exists and _pwcli_version.rc | default(1) == 0
          and _pwcli_version.stdout | default('') | trim == _pwcli_pin }}
 
+- name: Keep a launcher this role did not write
+  ansible.builtin.assert:
+    that: _pwcli_owner.rc | default(1) == 0
+    quiet: true
+    fail_msg: "{{ _pwcli_owner.stderr | default('cannot check ' ~ _pwcli_wrapper) }}"
+  when: _pwcli_ready | bool
+
 - name: Warn that an installed playwright-cli is not used
   ansible.builtin.debug:
     msg: >-
@@ -327,7 +365,7 @@
   ansible.builtin.file:
     path: "{{ _pwcli_wrapper }}"
     state: absent
-  when: not _pwcli_ready | bool
+  when: not _pwcli_ready | bool and _pwcli_owner.rc | default(1) == 0
 
 - name: Remove the private playwright-cli install when the tool is off
   ansible.builtin.file:

@@ -24,6 +24,8 @@
     <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ dotfiles_homebrew_prefix | e }}/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>CLAUDE_QUEUE_REPO</key>
     <string>{{ claude_queue_repo | e }}</string>
+    <key>CLAUDE_QUEUE_REPO_CONFIG</key>
+    <string>{{ claude_runtime_config_dir | e }}/queue-repos.conf</string>
     <key>CLAUDE_BIN</key>
     <string>{{ claude_bin_path | e }}</string>
     <key>CLAUDE_CONFIG_DIR</key>

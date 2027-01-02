@@ -13,13 +13,16 @@ macOS LaunchAgents) that passes no mode flag and whose working directory resolve
 
 Checkouts listed in the exclude file (default ~/.config/claude/project-mode-exclude, written by the agents chunk
 from claude_project_mode_exclude: one path per line, ~ expanded, # comments; a path covers everything below it) keep
-their own mode, and units starting there are not reported.
+their own mode, and units starting there are not reported. --disabled releases all overrides in the search roots.
+Only restore a recorded local key if it still has the value this helper wrote.
 
 Output: one JSON object {"changed": [...], "problems": [...]}. Exit 1 with --check when there are problems, or
 with --apply when a problem remains.
 """
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import plistlib
@@ -29,6 +32,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+MODE_RECORDS = Path.home() / ".local/state/laptop-setup/project-modes"
 SKIP_DIRS = {"node_modules", "vendor", "venv", "__pycache__", "Library", "Applications", "snap", "go", "Downloads"}
 # macOS asks for consent before a process outside the user's terminal (a launchd job: the auto-apply timer, make
 # state under it) opens these folders of the home directory, and the open blocks until someone answers the dialog.
@@ -125,9 +129,12 @@ def tracked(checkout, rel):
         return False
 
 
-def set_local_mode(checkout, mode):
+def set_local_mode(checkout, mode, record, prior):
     claude_dir = checkout / ".claude"
     path = claude_dir / "settings.local.json"
+    if mode is None and not os.path.lexists(claude_dir):
+        record.unlink()  # nothing left to restore
+        return False
     if claude_dir.is_symlink() or not claude_dir.is_dir():
         raise ValueError(f"{claude_dir} is a symlink or not a directory")
     if path.is_symlink():
@@ -138,8 +145,42 @@ def set_local_mode(checkout, mode):
     data.setdefault("permissions", {})
     if not isinstance(data["permissions"], dict):
         raise ValueError(f"{path} permissions is not an object")
-    data["permissions"]["defaultMode"] = mode
-    fd, tmp_name = tempfile.mkstemp(dir=claude_dir, prefix=".settings.local.", suffix=".tmp")
+    perms = data["permissions"]
+    previous = perms.get("defaultMode")
+    # A record holds "replacing" only while a switch is pending (an apply killed between the two writes):
+    # the file may still have the old value, which is ours too.
+    ours = bool(prior) and previous in (prior["managed"], prior.get("replacing", prior["managed"]))
+    if mode is None:
+        if not ours:
+            record.unlink()  # the user has taken over this key
+            return False
+        if prior["previous"] is None:
+            perms.pop("defaultMode")
+        else:
+            perms["defaultMode"] = prior["previous"]
+    else:
+        record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        original = prior["previous"] if ours else previous
+        write_json(record, {"previous": original, "managed": mode, **({"replacing": previous} if ours else {})})
+        perms["defaultMode"] = mode
+    try:
+        write_json(path, data)
+    except OSError:  # not an interrupt, which can arrive after the rename
+        if mode is not None:  # the settings are unchanged, so the record must be too
+            if prior:
+                write_json(record, prior)
+            else:
+                record.unlink()
+        raise
+    if mode is None:
+        record.unlink()
+    else:
+        write_json(record, {"previous": original, "managed": mode})
+    return True
+
+
+def write_json(path, data):
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".settings.local.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(json.dumps(data, indent=2) + "\n")
@@ -167,14 +208,32 @@ def excluded(path, excludes):
     return any(path == ex or ex in path.parents for ex in excludes)
 
 
-def check_checkouts(checkouts, mode, apply, excludes=()):
+def check_checkouts(checkouts, mode, apply, excludes=(), disabled=False):
     changed, problems = [], []
     for co in checkouts:
-        if excluded(co, excludes):
+        # Store ownership outside the checkout so a repository cannot supply restoration instructions.
+        record = MODE_RECORDS / hashlib.sha256(os.fsencode(co.resolve())).hexdigest()
+        releasing = disabled or excluded(co, excludes)
+        if releasing and not apply:
             continue
-        got, source = project_mode(co)
-        if got is None or got == mode:
+        prior = None
+        if record.exists():
+            prior = read_json(record)
+            if not prior or not {"previous", "managed"} <= prior.keys():
+                problems.append(f"{co}: invalid project mode record {record}")
+                continue
+        elif releasing:
             continue
+        if releasing:
+            got, source = prior["managed"], co / ".claude/settings.local.json"
+        else:
+            got, source = project_mode(co)
+            if got is None or got == mode:
+                # A retry that finds the wanted value in place ends a pending switch.
+                if (apply and prior and "replacing" in prior and source.name == "settings.local.json"
+                        and got in (prior["managed"], prior["replacing"])):
+                    write_json(record, {"previous": prior["previous"], "managed": got})
+                continue
         if not apply:
             problems.append(f"{co}: {source.name} sets defaultMode {got}, outranking {mode}")
             continue
@@ -182,16 +241,18 @@ def check_checkouts(checkouts, mode, apply, excludes=()):
             problems.append(f"{co}: {source.name} sets defaultMode {got}; .claude/settings.local.json is tracked by git, "
                             "so it was not written (untrack it with git rm --cached; a defaultMode must not be committed)")
             continue
-        if not ignored(co, ".claude/settings.local.json"):
+        if not releasing and not ignored(co, ".claude/settings.local.json"):
             problems.append(f"{co}: {source.name} sets defaultMode {got}; .claude/settings.local.json is not "
                             "git-ignored there, so it was not written (add it to the global gitignore: make dotfiles)")
             continue
         try:
-            set_local_mode(co, mode)
+            if not set_local_mode(co, None if releasing else mode, record, prior):
+                continue
         except (OSError, ValueError) as exc:
             problems.append(f"{co}: {exc}")
             continue
-        changed.append(f"{co}: settings.local.json defaultMode {got} -> {mode}")
+        target = (prior["previous"] or "inherited") if releasing else mode
+        changed.append(f"{co}: settings.local.json defaultMode {got} -> {target}")
     return changed, problems
 
 
@@ -285,6 +346,7 @@ def main():
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--apply", action="store_true")
     group.add_argument("--check", action="store_true")
+    ap.add_argument("--disabled", action="store_true")
     ap.add_argument("--mode", default="bypassPermissions")
     ap.add_argument("--root", action="append", default=[], help="directory to search for checkouts (repeatable)")
     ap.add_argument("--depth", type=int, default=4)
@@ -295,10 +357,20 @@ def main():
     args = ap.parse_args()
     roots = args.root or [os.path.expanduser("~")]
     excludes = read_excludes(args.exclude_file)
-    changed, problems = check_checkouts(find_checkouts(roots, args.depth), args.mode, args.apply, excludes)
-    agent_dirs = args.agent_dir or ["~/Library/LaunchAgents", "~/.local/share/laptop-setup/launchd"]
-    problems += check_launches(args.mode, os.path.expanduser(args.unit_dir),
-                               [os.path.expanduser(d) for d in agent_dirs], excludes)
+    lock = None
+    if args.apply:
+        # One apply at a time, locked before it looks for records: held until the process exits.
+        MODE_RECORDS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = open(MODE_RECORDS.parent / "project-modes.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    checkouts = [] if args.disabled and not MODE_RECORDS.exists() else find_checkouts(roots, args.depth)
+    changed, problems = check_checkouts(checkouts, args.mode, args.apply, excludes, args.disabled)
+    if lock:
+        lock.close()
+    if not args.disabled:
+        agent_dirs = args.agent_dir or ["~/Library/LaunchAgents", "~/.local/share/laptop-setup/launchd"]
+        problems += check_launches(args.mode, os.path.expanduser(args.unit_dir),
+                                   [os.path.expanduser(d) for d in agent_dirs], excludes)
     print(json.dumps({"changed": changed, "problems": problems}, indent=1))
     return 1 if problems else 0
 

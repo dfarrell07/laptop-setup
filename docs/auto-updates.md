@@ -175,7 +175,12 @@ Dependabot opens the version bumps. Review the lock's URLs and the release notes
 
 Codex has one install, the user's npm global prefix `~/.npm-global` (set in `~/.npmrc` by dotfiles, on `PATH`), so the `npm install -g
 @openai/codex` that Codex suggests updates the binary the launchers run. The codex role installs the committed pin only when Codex is
-missing or older, after matching the registry integrity to the committed lock, with lifecycle scripts disabled;
+missing or older. It stages `npm ci --ignore-scripts` with the committed lock, requires the native package for this OS
+and architecture, and checks the staged CLI version before installing it in the global prefix. Upgrades save the previous
+package under `~/.npm-global/codex-previous-*/codex`. Review those directories before reclaiming the space. A failed or skipped install
+keeps the legacy launcher. After verification the role unlinks `~/.local/bin/codex` only if it points to the original
+`~/.local/share/codex-cli/node_modules/.bin/codex`. The retired directory stays intact.
+
 `packages_install_binaries: false` skips the download and `codex_enabled: false` skips the role. `config.toml` is
 seed-only except `approval_policy` and `sandbox_mode`. To bump the pin, edit `roles/codex/files/package.json`,
 run `npm install --package-lock-only --ignore-scripts --prefix roles/codex/files`,

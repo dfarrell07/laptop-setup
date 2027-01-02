@@ -4886,6 +4886,28 @@ class Role(unittest.TestCase):
         self.assertIn("{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet", removed['ansible.builtin.file']['loop']
                       if 'loop' in removed['ansible.builtin.file'] else removed['loop'])
 
+    def test_spec_survives_disabled_cleanup_of_both_installations(self):
+        end = next(i for i, t in enumerate(self.tasks) if t['name'] == 'Remove agent-swarm when it is off')
+        for case in ('agent-swarm', 'agent-fleet', 'alias', 'previous', 'previous-fleet'):
+            with self.subTest(case=case):
+                home = self.out / ('collision-' + case)
+                tree = home / '.local/libexec' / ('agent-fleet' if case.endswith('fleet') else 'agent-swarm')
+                spec = tree / 'mine'
+                spec.mkdir(parents=True)
+                (spec / 'swarm.yml').write_text('mine')
+                if case == 'alias':
+                    (home / 'link').symlink_to(tree)
+                    spec = home / 'link/mine'
+                if case.startswith('previous'):
+                    (tree / 'settings.json').write_text(json.dumps({'spec_dir': str(spec)}))
+                variables = dict(self.GOOD, agent_swarm_enabled=False, ansible_facts={'user_dir': str(home)})
+                if not case.startswith('previous'):
+                    variables['agent_swarm_dir'] = str(spec)
+                result = play(self.out, self.tasks[:end + 1], variables)
+                self.assertEqual((spec / 'swarm.yml').read_text(), 'mine')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('overlaps installation', result.stdout)
+
     def test_old_agent_fleet_files_are_named_in_one_warning_and_the_old_libexec_goes(self):
         tasks = copy.deepcopy(self.tasks)
         names = [t.get('name', '') for t in tasks]

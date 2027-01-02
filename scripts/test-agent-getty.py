@@ -102,6 +102,23 @@ class AgentGettyTests(unittest.TestCase):
         tasks.append({'ansible.builtin.debug': {'msg': 'ENABLED={{ _getty_enabled | join(",") }}'}})
         return play(self.out, tasks, dict({'agent_getty_pairs': pairs, 'profile': 'personal'}, **extra))
 
+    def test_disabling_personal2_stops_the_listed_pair_on_both_platforms(self):
+        mac = next(t for t in yaml.safe_load((TASKS.parent / 'main.yml').read_text())
+                   if t['name'].startswith('Add agent-getty pairs'))
+        for enabled in [True, False]:
+            with self.subTest(enabled=enabled):
+                tasks = yaml.safe_load(TASKS.read_text())[:3] + [
+                    {'ansible.builtin.set_fact': {'_claude_launchd_agents': []}}, mac,
+                    {'ansible.builtin.assert': {'that': [
+                        "'claude-personal2' in _getty_all",
+                        "('claude-personal2' in _getty_enabled) == claude_personal2_instance_enabled",
+                        "(_claude_launchd_agents | selectattr('label', 'equalto', 'getty-claude-personal2') "
+                        "| first).enabled == claude_personal2_instance_enabled"]}}]
+                result = play(self.out, tasks, {'profile': 'personal', 'is_macos': True, 'dotfiles_github_user': 'u',
+                                                'agent_getty_pairs': ['claude/personal2'],
+                                                'claude_personal2_instance_enabled': enabled})
+                self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+
     def test_agy_daemon_tasks_run_agy_only_when_used_and_with_no_display_or_browser(self):
         # A signed-out agy opens a browser sign-in on every call, and macOS's `open` ignores the display variables:
         # agy runs only for a listed agy/personal or a daemon agent-getty started (the marker), never otherwise.
