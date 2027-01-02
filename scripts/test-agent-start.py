@@ -6856,6 +6856,22 @@ esac
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.calls(), [first])
 
+    def test_a_failed_identity_write_on_resume_leaves_no_harness_exit(self):
+        first, _ = self.kept()
+        self.reboot()
+        state = self.state() / S
+        script = self.out / 'agent-start-write-error'
+        text = (self.out / 'agent-start').read_text()
+        script.write_text(text.replace('os.replace(tmp.name, path)', 'os.replace(tmp.name, path / "missing")'))
+        result = self.start('resume', S, '--session-id', self.ID, script=script.name)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('cannot confirm harness identity', (state / 'error').read_text())
+        self.assertTrue(wait_for(lambda: not self.sessions()))
+        self.assertEqual(self.calls(), [first])
+        self.assertFalse((state / 'launched').exists())
+        self.assertFalse((state / 'exited').exists())
+        self.assertFalse((self.state() / f'results/{S}.failed').exists())
+
     @unittest.skipIf(os.geteuid() == 0, 'root can overwrite a read-only backup')
     def test_a_failed_backup_leaves_the_current_conversation_and_starts_no_harness(self):
         first, sid = self.kept()
