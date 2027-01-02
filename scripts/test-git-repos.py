@@ -67,6 +67,36 @@ class GitReposSkipTests(unittest.TestCase):
     def local_repo(self):
         return {'url': f'file://{self.bare}', 'dest': 'local/repo', 'category': 't'}
 
+    def run_update(self, path, register='git_repos_pull_results'):
+        tasks = yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())
+        task = next(t for t in tasks if t.get('register') == register)
+        command = task.get('ansible.builtin.shell') or task['ansible.builtin.command']
+        return subprocess.run(command['cmd'], shell=True, cwd=path, text=True, capture_output=True,
+                              env=dict(os.environ, HOME=str(self.home), GIT_CONFIG_NOSYSTEM='1'))
+
+    def advance_upstream(self, name):
+        work = self.home / 'work'
+        (work / name).write_text('upstream')
+        git('add', '-f', name, cwd=work)
+        git('commit', '-qm', 'update', cwd=work)
+        git('push', '-q', str(self.bare), 'HEAD:refs/heads/main', cwd=work)
+
+    def test_pull_preserves_ignored_files_and_updates_clean_clones(self):
+        local = self.home / 'src/local/repo'
+        clean = self.home / 'src/clean'
+        for path in (local, clean):
+            git('clone', '-q', str(self.bare), str(path))
+        (local / '.git/info/exclude').write_text('.env.local\n')
+        (local / '.env.local').write_text('local')
+        self.advance_upstream('.env.local')
+        result = self.run_update(local)
+        self.assertEqual((local / '.env.local').read_text(), 'local')
+        self.assertNotEqual(result.returncode, 0)  # Report failed pulls includes stderr
+        self.assertIn('.env.local', result.stderr)
+        result = self.run_update(clean)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((clean / '.env.local').read_text(), 'upstream')
+
     def test_repo_recovery_checks_detached_head_ignored_files_and_worktrees(self):
         undo = (ROOT / 'docs/rollout-recovery.md').read_text().split('## repos\n')[1].split('## containers\n')[0]
         commands = dict(re.findall(r'`git -C <dir> (log|status|worktree) ([a-zA-Z =-]+)`', undo))
