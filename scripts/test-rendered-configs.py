@@ -3897,6 +3897,11 @@ class ShippedFileTests(unittest.TestCase):
             self.assertIn(rule, defaults['claude_deny_sensitive'])
             self.assertNotIn(f'~/{swarm}/**', defaults['claude_deny_sensitive'])
 
+    def test_grok_home_is_denied_and_external_telemetry_off(self):
+        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        self.assertIn('~/.grok-personal/**', defaults['claude_deny_sensitive'])
+        self.assertRegex((ROOT / 'roles/grok/templates/grok.sh.j2').read_text(), r'(?m)^export [^#]*\bGROK_EXTERNAL_OTEL=0\b')
+
     def test_swarm_gh_token_file_is_written_private_or_reported_pending(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/swarm_gh_token.yml').read_text())
         token = 'github_pat_EXAMPLE0123456789abcdefghij_KLMNOP'

@@ -1901,6 +1901,18 @@ sys.exit(1 if os.environ.get('FAIL_REG') == sys.argv[-1] else 0)
         (self.bin / 'oc').rename(self.bin / 'oc-disabled')
         self.assertIn('oc not installed: make packages', run().stderr)
 
+    def test_grok_fix_runs_as_written(self):
+        # relogin hands the fix to a shell: prose after the command broke it once
+        catalog = yaml.safe_load((ROOT / 'group_vars/all/logins.yml').read_text())['_logins_catalog']
+        fix = next(e for e in catalog if e['name'] == 'grok-personal')['fix']
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / 'grok'
+            stub.write_text('#!/bin/sh\necho "$GROK_HOME $*"\n')
+            stub.chmod(0o755)
+            result = subprocess.run(['sh', '-c', fix], capture_output=True, text=True,
+                                    env={'HOME': directory, 'PATH': f'{directory}:/usr/bin:/bin'})
+        self.assertEqual((result.returncode, result.stdout), (0, f'{directory}/.grok-personal login\n'), result.stderr)
+
 
 class RenderingTests(unittest.TestCase):
     def setUp(self):

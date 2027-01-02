@@ -63,6 +63,7 @@ CROSS_ROLE_MIRROR_KEYS = {
         REPO_ROOT / "roles/claude/defaults/main.yml",
         REPO_ROOT / "roles/codex/defaults/main.yml",
         REPO_ROOT / "roles/distrobox/defaults/main.yml",
+        REPO_ROOT / "roles/grok/defaults/main.yml",
         REPO_ROOT / "roles/packages/defaults/main.yml",
     ],
     # The macOS bar and borders: the desktop role runs them, the packages role builds them only when on

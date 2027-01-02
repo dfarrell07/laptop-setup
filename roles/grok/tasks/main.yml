@@ -48,6 +48,7 @@
       ansible.builtin.command:
         argv: [npm, ci, --ignore-scripts, --no-bin-links, --no-audit, --no-fund]
         chdir: "{{ _grok_dir }}"
+      timeout: 600
       changed_when: true
 
     - name: Unpack the Grok binary
@@ -57,11 +58,23 @@
           - "{{ role_path }}/files/unpack-grok.js"
           - "{{ _grok_dir }}"
       changed_when: true
+  rescue:
+    - name: Warn that the Grok install failed
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: grok was not installed ({{ ansible_failed_result.msg | default('unknown error') }}). Re-run
+          `make apply CHUNK=agents` when registry.npmjs.org is reachable.
 
-    - name: Remove the downloaded Grok packages
-      ansible.builtin.file:
-        path: "{{ _grok_dir }}/node_modules"
-        state: absent
+- name: Report a pending Grok install in check mode
+  ansible.builtin.debug:
+    msg: "CHECK MODE: Grok {{ _grok_version }} would be installed; not simulated."
+  when: packages_install_binaries | bool and not _grok_binary.stat.exists and ansible_check_mode
+
+# Outside the install block, so a run interrupted after the unpack still cleans up next time
+- name: Remove the downloaded Grok packages
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/lib/grok/{{ _grok_version }}/node_modules"
+    state: absent
 
 - name: Check the Grok binary after the install
   ansible.builtin.stat:
