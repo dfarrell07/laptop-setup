@@ -569,8 +569,9 @@ more often.
 - **Mirror.** Where this machine has the shared notes store ([agent-notes.md](agent-notes.md)), writing a restart-ready
   marker also appends the handoff to area `handoff` (id `<machine>:<handoff file name>`, which holds the session name and
   launch folder), and a confirmed read check appends `{"ack": <rev>}` under that id plus `:ack`. The hook starts the copy
-  and does not wait. Best effort: the local file stays authoritative. A handoff any work session (including Vertex and `owork`) has had is
-  marked `.work` and never mirrored to the personal store. If marking fails, the helper refuses the path and warns against updates.
+  and does not wait. The local file stays authoritative. Work sessions (Vertex, `owork` and Codex Remote Control for work)
+  mark their handoffs `.work`. The helper never mirrors a marked handoff to the personal store, even from a later personal
+  session. If marking fails, the helper refuses the path and warns against updates.
 - Restart and acknowledgement state is separate for each Claude configuration directory and conversation ID.
 - **Restart before compaction.** A clean restart from the handoff beats auto-compaction (a fresh start is about 38k
   tokens, a compaction leaves about 68k and loses detail). At Stop, a named session whose context reaches 70% of its
