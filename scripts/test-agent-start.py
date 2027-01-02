@@ -2515,6 +2515,26 @@ class AgentStartLinkLock(AgentStartBase):
         while self.sock().exists() and time.monotonic() < end:
             time.sleep(0.05)
 
+    def test_a_live_link_lock_survives_a_failed_start_time_query(self):
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        self.state().mkdir(parents=True, exist_ok=True)
+        lock = self.state() / 'lock'
+        pid = str(os.getpid())
+        ps = shutil.which('ps', path=SYSTEM_PATH)
+        since = subprocess.check_output([ps, '-o', 'lstart=', '-p', pid], text=True,
+                                        env=dict(os.environ, LC_ALL='C', TZ='UTC0')).rstrip('\n')
+        lock.with_name(f'lock.{pid}').symlink_to(since)
+        (self.bin / 'ps').write_text(f'#!/bin/sh\n[ "$4" != {pid} ] || exit 1\nexec {ps} "$@"\n')
+        (self.bin / 'ps').chmod(0o755)
+        for held in (lock, self.state() / 'lock.break'):
+            if held != lock:
+                lock.symlink_to('99999999')  # a stale lock with a live breaker
+            held.symlink_to(pid)
+            result = self.start(*self.run_args(), AGENT_START_LOCK_WAIT='3')
+            self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+            self.assertEqual(os.readlink(held), pid)
+            held.unlink()
+
     def test_the_link_lock_elsewhere_breaks_only_stale_locks(self):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
         # slow checks and deletes widening the races, and the lock serialises them.

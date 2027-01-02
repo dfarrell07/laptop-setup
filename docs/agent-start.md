@@ -589,7 +589,8 @@ on the name as launching instead of failing it (a newer start of the name is nev
 - **Requests:** a missing `--dir`; a `--dir` inside or holding an agent home (`~/.claude*`, `~/.codex*`, `~/.gemini*`,
   each pair's configured home), `~/.config/laptop-setup` or agent-start's state, so also `$HOME` itself; a name in use
   (running, or not yet stopped); parallel runs are serialised by a lock (Linux: `flock`; elsewhere a symbolic link naming the
-  holder's pid, broken when that process is gone, or after 2 s when it names none); and an unknown mode. A command waits 300 s for that lock
+  holder's pid, broken when that process is gone or its pid reused, or after 2 s when it names none); and an unknown mode.
+  A live holder keeps the lock if its start time cannot be read. A command waits 300 s for that lock
   (`AGENT_START_LOCK_WAIT`, in seconds, default 300, and a smaller or non-numeric value is raised to 3 or falls back to the
   default; a wait that runs out exits 5), since a run holds it across `git worktree add` and the trust
   checks; `stop`, `reap` and the cleanup after a failed or stuck start wait 30 s at most (a start that cannot get it
