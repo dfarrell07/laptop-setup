@@ -1030,7 +1030,7 @@ def restart_pending(hook):
         return False
 
 
-def restart_monitor(hook, p):
+def restart_monitor(hook, p, automatic):
     """A named session near its compact window (or old) saves its handoff and says it is ready to be restarted fresh,
     so a clean restart comes before auto-compaction. Asks (a block) for the handoff at most RESTART_ASKS times, 10
     minutes apart; once the handoff changed and nothing runs in the background, writes the restart-ready marker.
@@ -1075,7 +1075,7 @@ def restart_monitor(hook, p):
     asks, now = int(state.get("asks") or 0), time.time()
     mtime = p.stat().st_mtime if p.is_file() else 0
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    if asks and mtime > state.get("handoff_mtime", 0):  # saved since we asked
+    if automatic and asks and mtime > state.get("handoff_mtime", 0):  # saved since we asked
         if not nothing_running(hook):
             return None  # work is running (or this Claude Code does not say): its end wakes the session, then we look again
         rev = restart_marker(hook, owner, p, reason, context, pid)
@@ -1084,12 +1084,14 @@ def restart_monitor(hook, p):
         state.update(done=True, marked_mtime=mtime)
         state_file.write_text(json.dumps(state))
         mirror("item", p, rev)
-        return {"systemMessage": f"Handoff saved at {context // 1000}k tokens ({reason}): a fresh session takes over at the next "
-                                 f"safe point. Without a supervisor, /clear starts it from the handoff."}
+        return {"systemMessage": f"Handoff saved at {context // 1000}k tokens ({reason}): the executor will check whether a fresh session "
+                                 "can take over."}
     if hook.get("stop_hook_active") or asks >= RESTART_ASKS or now - float(state.get("asked_at") or 0) < RESTART_ASK_EVERY:
         return None
     state.update(asks=asks + 1, asked_at=now, handoff_mtime=mtime)
     state_file.write_text(json.dumps(state))
+    if not automatic:
+        return {"systemMessage": f"Save your handoff at {p} before compaction. No automatic restart is configured."}
     return {"decision": "block", "reason": (
         f"This session has reached {context // 1000}k tokens of context ({reason}); a clean restart beats auto-compaction. "
         f"Save your handoff now at {p}: goal, decisions and why, done, next, branches/PRs/paths, held items, what waits on "
@@ -1174,11 +1176,14 @@ def stop_failure(hook):
 
 def stop_output(hook, p):
     """What the Stop hook answers apart from the read check, or None. p: this session's handoff path."""
-    out = restart_monitor(hook, p)
-    if out:
+    launch = started_by_agent_start()
+    automatic = (launch is not None and os.environ.get("AGENT_HARNESS") == "claude"
+                 and launch == named(hook.get("session_id")) and os.access(HOME / ".local/bin/agentd-restart", os.X_OK))
+    out = restart_monitor(hook, p, automatic)
+    if automatic and out:
         return out
     reason = None
-    if not restart_pending(hook):
+    if not automatic or not restart_pending(hook):
         try:
             owner = owner_hold(hook, p)
         except OSError:
@@ -1187,9 +1192,11 @@ def stop_output(hook, p):
         reason = " ".join(r for r in (owner, standing_hold(hook, p) or idle_hold(hook)) if r) or None
     if reason:
         # on "claimed" each check that fired has set its marker though nothing is sent: harmless, the session restarts
-        if restart_cancel(hook.get("session_id")) == "claimed":
+        if restart_cancel(hook.get("session_id")) == "claimed" and automatic:
             return None  # an executor took the marker and is restarting this session: no hold, let it go idle
-        return {"decision": "block", "reason": reason}
+        return dict(out or {}, decision="block", reason=reason)
+    if out:
+        return out
     stale = stale_settings_candidate(hook)
     done, shown = None, None
     if p and finished(p):

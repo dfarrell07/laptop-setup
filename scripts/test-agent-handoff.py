@@ -806,8 +806,16 @@ class AgentHandoffTests(unittest.TestCase):
         out = self.stop(str(t))
         self.assertIn('250k', json.loads(out)['systemMessage'])
 
-    def restart_stop(self, session, context, **fields):
+    def restart_setup(self):
+        executor = self.home / '.local/bin/agentd-restart'
+        executor.parent.mkdir(parents=True, exist_ok=True)
+        executor.touch(mode=0o755)
+        self.env.update(AGENT_START_SESSION='claude-personal-proj-reviews', AGENT_HARNESS='claude',
+                        AGENT_NAME='Reviews', AGENT_START_DIR=str(self.repo))
         self.env['LAPTOP_SETUP_TEST_CLAUDE_PID'] = '4242'
+
+    def restart_stop(self, session, context, **fields):
+        self.restart_setup()
         self.env['LAPTOP_SETUP_TEST_CLAUDE_START_TIME'] = fields.pop('started', '2099-01-01T00:00:00Z')
         return self.stop_standing(session, transcript_path=self.transcript(context, '2000-01-01T00:00:00Z'), **fields)
 
@@ -1032,6 +1040,27 @@ class AgentHandoffTests(unittest.TestCase):
         path.with_suffix('.work').unlink()
         self.run_it('mirror', 'item', str(path), rev)
         self.assertEqual(notes(4)[3][:2], ['m1:named-x', 'item'])
+
+    def test_restart_without_launcher_keeps_standing_hold(self):
+        self.restart_setup()
+        del self.env['AGENT_START_SESSION']
+        self.check_manual_restart()
+
+    def test_restart_without_executor_keeps_standing_hold(self):
+        self.restart_setup()
+        (self.home / '.local/bin/agentd-restart').unlink()
+        self.check_manual_restart()
+
+    def check_manual_restart(self):
+        session, path = self.standing_session()
+        tp = self.transcript(150_000, '2000-01-01T00:00:00Z')
+        held = self.stop_standing(session, transcript_path=tp)
+        self.assertIn('standing work', held['reason'])
+        self.assertNotIn('end your turn', held['reason'])
+        self.assertIn('No automatic restart', held['systemMessage'])
+        path.touch()
+        self.stop_standing(session, transcript_path=tp)
+        self.assertFalse(self.markers())
 
     def test_restart_asks_for_the_handoff_at_70_percent_of_the_window(self):
         session, path = self.standing_session(text='Goal: x\n')
