@@ -291,7 +291,7 @@
       ansible.builtin.assert:
         that:
           - system_tmout | string is match('^[0-9]+\\Z')
-          - system_tmout | int <= 900
+          - system_tmout | int(default=901) <= 900
         fail_msg: 'system_tmout must be an integer from 0 (disabled) through 900 seconds.'
 
     - name: Assert system_umask and system_keymap contain only safe characters (login.defs/vconsole injection guard)

@@ -1177,7 +1177,7 @@ class SessionTimeoutTests(unittest.TestCase):
         for task in (preflight, self.edits[0]):
             for value, valid in (('', False), (False, False), (True, False), (-1, False), (901, False),
                                  ('901', False), ('1\n', False), (1.5, False), (0, True), ('0', True),
-                                 ('0600', True), (900, True)):
+                                 ('9' * 5000, False), ('0600', True), ('0900', True), (900, True)):
                 with self.subTest(task=task['name'], value=value):
                     renderer = Templar(variables={'system_tmout': value})
                     checks = task['ansible.builtin.assert']['that']
