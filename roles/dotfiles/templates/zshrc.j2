@@ -490,6 +490,10 @@ kenv() {
         already_allowed=1
       fi
     fi
+    if [[ -L "$envrc" ]] && (( ! already_allowed )); then
+      echo "kenv: $envrc is a symlink direnv has not allowed; not writing through it" >&2
+      return 1
+    fi
     local -a out=()
     local raw replaced=0
     while IFS= read -r raw || [[ -n "$raw" ]]; do
@@ -503,8 +507,15 @@ kenv() {
       fi
     done < "$envrc" || return 1
     (( replaced )) || out+=("$line")
-    # Written in place: a symlinked .envrc stays a link and the file keeps its mode.
-    printf '%s\n' "${out[@]}" >| "$envrc" || return 1
+    # Replace atomically: a failed or invalid write keeps the original. ${envrc:A} keeps an allowed link a link.
+    local target="${envrc:A}" tmp
+    tmp=$(mktemp "${target}.XXXXXX") || return 1
+    if ! { cp -p -- "$target" "$tmp" && ( trap '' XFSZ; printf '%s\n' "${out[@]}" >| "$tmp" ) &&
+           bash -n "$tmp" && mv -f -- "$tmp" "$target"; }; then
+      rm -f -- "$tmp"
+      echo "kenv: $envrc left unchanged" >&2
+      return 1
+    fi
   fi
   if (( created || already_allowed )); then
     direnv allow .

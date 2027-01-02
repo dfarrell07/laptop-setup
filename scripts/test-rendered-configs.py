@@ -605,11 +605,40 @@ class RenderedConfigTests(unittest.TestCase):
             shared.write_text('export KUBECONFIG=old\n')
             shared.chmod(0o640)
             (proj4 / '.envrc').symlink_to(shared)
+            status_file.write_text(f'Found RC path {proj4.resolve() / ".envrc"}\nFound RC allowed 0\n')
             res = run_kenv(proj4, '/tmp/k4')
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertTrue((proj4 / '.envrc').is_symlink())
             self.assertEqual(shared.stat().st_mode & 0o777, 0o640)
             self.assertEqual(eval_envrc(shared), '/tmp/k4')
+
+            # An unapproved symlinked .envrc is refused: neither the link nor its target changes.
+            status_file.write_text('No .envrc or .env found\n')
+            shared.write_text('export KUBECONFIG=old\n')
+            proj5 = root / 'proj5'
+            proj5.mkdir()
+            (proj5 / '.envrc').symlink_to(shared)
+            res = run_kenv(proj5, '/tmp/k5')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(shared.read_text(), 'export KUBECONFIG=old\n')
+            self.assertTrue((proj5 / '.envrc').is_symlink())
+
+            # A failed write or an invalid result leaves the original bytes.
+            proj6 = root / 'proj6'
+            proj6.mkdir()
+            big = 'export KUBECONFIG=old\n' + '# filler\n' * 700
+            (proj6 / '.envrc').write_text(big)
+            fn_limited = 'ulimit -f 1\n' + fn
+            res = subprocess.run(['zsh', '-f', '-c', fn_limited + '\nkenv "$1"', 'zsh', '/tmp/k6'], cwd=proj6,
+                                 env=base_env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual((proj6 / '.envrc').read_text(), big)
+            self.assertEqual([p.name for p in proj6.iterdir()], ['.envrc'])
+            two_line = "export KUBECONFIG='/a\n:/b'\n"
+            (proj6 / '.envrc').write_text(two_line)
+            res = run_kenv(proj6, '/tmp/k6')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual((proj6 / '.envrc').read_text(), two_line)
 
             # 5. Exercise real direnv (in throwaway HOME/XDG) when installed.
             if shutil.which('direnv'):
@@ -6192,12 +6221,19 @@ ExecStartPost=-/usr/bin/bash -c 'aide --update; [ -f /var/lib/aide/aide.db.new.g
             (envd_dir / '99-link.conf').symlink_to(envd_target)
             (envd_dir / '99-broken.conf').symlink_to(outside / 'missing-env')
             (envd_dir / 'subdir').mkdir()
+            # A managed name is no exemption for a link, and a '$' name is moved literally.
+            (envd_dir / 'containers.conf').symlink_to(envd_target)
+            (envd_dir / 'terminal.conf').write_text('TERM=managed\n')
+            (envd_dir / '$MYAPP.conf').symlink_to(envd_target)
+            os.environ['MYAPP'] = 'terminal'
+            self.addCleanup(os.environ.pop, 'MYAPP', None)
 
             run_tasks(envd_tasks, {'ansible_facts': {'user_dir': str(home)}})
 
             self.assertTrue((envd_dir / 'ssh-agent.conf').is_file())
             self.assertTrue((envd_dir / 'subdir').is_dir())
-            for gone in ('99-extra.conf', '99-link.conf', '99-broken.conf'):
+            self.assertEqual((envd_dir / 'terminal.conf').read_text(), 'TERM=managed\n')
+            for gone in ('99-extra.conf', '99-link.conf', '99-broken.conf', 'containers.conf', '$MYAPP.conf'):
                 self.assertFalse((envd_dir / gone).exists() or (envd_dir / gone).is_symlink(), gone)
             q_envd = home / '.local/state/laptop-setup/quarantine/environment.d'
             moved_link = list(q_envd.glob('99-link.conf.*'))

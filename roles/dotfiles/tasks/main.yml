@@ -321,11 +321,10 @@
     state: directory
     mode: "0700"
   when: >-
-    ((_git_hooks_found.files | selectattr('isreg') | list)
-     + (_git_hooks_found.files | selectattr('islnk') | list))
-    | map(attribute='path') | map('basename')
-    | reject('in', ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push'])
-    | list | length > 0
+    ((_git_hooks_found.files | selectattr('isreg')
+      | map(attribute='path') | map('basename')
+      | reject('in', ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push']) | list)
+     + (_git_hooks_found.files | selectattr('islnk') | list)) | length > 0
 
 - name: Quarantine unmanaged files from git hooks directory
   ansible.builtin.command:
@@ -334,6 +333,7 @@
       - --
       - "{{ item.path }}"
       - "{{ _quarantine }}/{{ item.path | basename }}.{{ now(utc=true, fmt='%Y%m%dT%H%M%S') }}"
+    expand_argument_vars: false
   vars:
     _quarantine: "{{ ansible_facts['user_dir'] }}/.local/state/laptop-setup/quarantine/git-template-hooks"
   changed_when: true
@@ -342,7 +342,7 @@
     label: "{{ item.path | basename }}"
   when:
     - item.isreg or item.islnk
-    - item.path | basename not in ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push']
+    - item.islnk or item.path | basename not in ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push']
 
 - name: Deploy git template hooks
   ansible.builtin.copy:
@@ -608,11 +608,10 @@
         state: directory
         mode: "0700"
       when: >-
-        ((_dotfiles_envd_files.files | selectattr('isreg') | list)
-         + (_dotfiles_envd_files.files | selectattr('islnk') | list))
-        | map(attribute='path') | map('basename')
-        | reject('in', ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf'])
-        | list | length > 0
+        ((_dotfiles_envd_files.files | selectattr('isreg')
+          | map(attribute='path') | map('basename')
+          | reject('in', ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf']) | list)
+         + (_dotfiles_envd_files.files | selectattr('islnk') | list)) | length > 0
 
     - name: Quarantine unmanaged files from ~/.config/environment.d (security remediation)
       ansible.builtin.command:
@@ -621,6 +620,7 @@
           - --
           - "{{ item.path }}"
           - "{{ _quarantine }}/{{ item.path | basename }}.{{ now(utc=true, fmt='%Y%m%dT%H%M%S') }}"
+        expand_argument_vars: false
       vars:
         _quarantine: "{{ ansible_facts['user_dir'] }}/.local/state/laptop-setup/quarantine/environment.d"
       changed_when: true
@@ -629,7 +629,7 @@
         label: "{{ item.path | basename }}"
       when:
         - item.isreg or item.islnk
-        - item.path | basename not in ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf']
+        - item.islnk or item.path | basename not in ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf']
       register: _dotfiles_envd_removed
 
     - name: Warn on removed unmanaged files in ~/.config/environment.d  # noqa: no-handler — advisory must appear immediately after cleanup
