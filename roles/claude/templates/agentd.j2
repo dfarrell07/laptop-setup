@@ -306,7 +306,7 @@ dispatch() {
 	while IFS=$'\t' read -r id dir name <&3; do
 		[ -n "$id" ] || continue
 		# a worktree holds the whole repository: its top folder must be inside the roots too
-		dir=$(abspath "$dir") && { top=$(repo_top "$dir") || top=$dir; } && inside_roots "$dir" && inside_roots "$top" ||
+		dir=$(abspath "$dir") && top=$(repo_top "$dir") && inside_roots "$dir" && inside_roots "$top" ||
 			{ echo "agentd: claim $id: its repository folder is missing or outside agentd_roots" >&2; issue failed "$id"; continue; }
 		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") ||
 			{ rm -f -- "$prompt"; issue requeue "$id"; continue; }

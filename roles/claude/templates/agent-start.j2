@@ -1453,7 +1453,7 @@ check_where() {
 			die "refused: $(trust_declined_why "$STATE/worktrees/$SESSION.swarm0")"
 		return 0
 	fi
-	[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
+	[ "$VIA" != manager ] && [ "${AGENT_START_CALLER:-}" != agentd ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
 	real=$(cd -P "$1" && pwd) || die "refused: cannot enter $1"
 	project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) || project=$real
 	case $(trust_state "$real") in
@@ -1848,7 +1848,7 @@ EOF4
 			die "refused: $TRUST_WHY"
 		}
 	else
-		[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $dir)"
+		[ "$VIA" != manager ] && [ "${AGENT_START_CALLER:-}" != agentd ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $dir)"
 		top=''
 		local real project repo=''
 		real=$(cd -P "$dir" && pwd) || die "refused: cannot enter $dir"
