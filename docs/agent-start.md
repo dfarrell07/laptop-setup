@@ -190,8 +190,8 @@ screen (the phrases are one list, `STUCK_SCREENS` at the top of the script, and 
 is ignored, and the phrase must still be on screen a second later) is ended, its worktree and trust given back (when
 the lock stays taken or tmux does not confirm the end, the session is left in place and the last line says `; left in
 place: NAME`), its screen printed and `run` exits 3, so a caller such as delegate can use another pair; the check sees what
-rendered within that wait. `stop` ends
-the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
+rendered within that wait. If the pane or process listing fails, `stop` leaves the live session in place.
+Otherwise it ends the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as `__pycache__`,
 and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash is none)
 and it has no merge, rebase, cherry-pick, revert or bisect under way and no commit on no branch that a checkout left behind;
@@ -317,7 +317,9 @@ in an attached one within the hour (an older window alone does not hold it; a co
 releases it.
 
 The launch names the conversation itself (`--session-id`) in `conversation` in the session's state directory, and
-agent-handoff's SessionStart hook rewrites that file on `/clear`. `/resume` typed inside the session, which switches
+agent-handoff's SessionStart hook rewrites that file on `/clear`. Before switching IDs the launcher saves the current
+ID in `conversation.prev`. If the backup fails, the current ID stays in place and the new harness does not start.
+`/resume` typed inside the session, which switches
 conversations, is not followed. On a resume the hook tells the session to refresh its pull request before answering.
 
 `agent-start revive S` continues kept session S, as `resume` does, whenever asked; it says `running` when S already is.
