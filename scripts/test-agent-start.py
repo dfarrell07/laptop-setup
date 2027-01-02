@@ -4228,7 +4228,7 @@ exec {real} "$@"
         self.assertEqual(self.sessions(), [S])
         self.assertTrue((self.state() / S / 'meta').exists())
 
-    def test_stop_keeps_the_worktree_when_ps_cannot_list_children(self):
+    def test_stop_keeps_the_worktree_when_ps_cannot_identify_the_harness(self):
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\necho $$ > "$HOME/harness.pid"\nexec sleep 300\n')
         self.started(dir=self.repo())
         session = 'claude-personal-src-t1'
@@ -4237,12 +4237,26 @@ exec {real} "$@"
         self.assertTrue(wait_for(lambda: pid.exists() and pid.read_text().strip()))
         self.addCleanup(subprocess.run, ['kill', '-KILL', pid.read_text().strip()], capture_output=True)
         ps = self.bin / 'ps'
-        ps.write_text(f'#!/bin/sh\n[ "$1" != -A ] || exit 1\nexec {shutil.which("ps", path=SYSTEM_PATH)} "$@"\n')
-        ps.chmod(0o755)
+        for query in ('-A', '-ww', '-o lstart='):
+            with self.subTest(query=query):
+                ps.write_text(f'#!/bin/sh\ncase "$*" in "{query} "*) exit 1 ;; esac\n'
+                              f'exec {shutil.which("ps", path=SYSTEM_PATH)} "$@"\n')
+                ps.chmod(0o755)
+                result = self.start('stop', session)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('kept', result.stderr)
+                self.assertEqual(self.sessions(), [session])
+                self.assertTrue((self.state() / session / 'meta').exists())
+                self.assertTrue(tree.is_dir())
+
+        # Once the pane is gone, a failed recheck still cannot release the worktree.
+        tmux = self.bin / 'tmux'
+        tmux.write_text(tmux.read_text().replace(
+            '\n', '\ncase "$*" in *kill-session*) touch "$HOME/ending" ;; esac\n', 1))
+        ps.write_text(f'#!/bin/sh\n[ ! -e "$HOME/ending" ] || exit 1\nexec {shutil.which("ps", path=SYSTEM_PATH)} "$@"\n')
         result = self.start('stop', session)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('kept', result.stderr)
-        self.assertEqual(self.sessions(), [session])
         self.assertTrue((self.state() / session / 'meta').exists())
         self.assertTrue(tree.is_dir())
 
