@@ -177,9 +177,10 @@ def agent_start_session(record, state):
     return found[0]
 
 
-def recover(record, state, agent_start, claude, homes, wait=60, home=None):
+def recover(record, state, agent_start, claude, wait=60, home=None):
     """Resume RECORD's conversation through agent-start; report the two outcomes separately."""
     session = agent_start_session(record, state)
+    homes = [record["config_dir"]]
     # still the same idle session just before the stop (the plan was made earlier)
     now = [r for r in load_records(homes, claude, home) if r["id"] == record["id"] and r["account"] == record["account"]]
     if len(now) != 1 or now[0]["pid"] != record["pid"] or now[0]["status"] != "idle":
@@ -262,7 +263,7 @@ def main(argv):
             print(json.dumps(planned, indent=2))
             return 0
         out = recover(record, state, os.environ.get("AGENTD_AGENT_START", os.path.expanduser("~/.local/bin/agent-start")),
-                      os.environ.get("AGENTD_CLAUDE", "claude"), default_homes())
+                      os.environ.get("AGENTD_CLAUDE", "claude"))
         print(json.dumps(out))
         return 0 if out["conversation_resumed"] else 1
     except Refused as why:
