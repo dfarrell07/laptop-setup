@@ -825,6 +825,26 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.claims()[0]['attempts'], 1)
         self.assertTrue(self.no_calls())
 
+    def test_developer_dispatch_requires_a_repository(self):
+        repo, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        (repo / '.git').rename(repo / 'saved')
+        executable(self.home / '.local/bin/agent-start', '#!/bin/sh\n[ "$1" != run ] || touch "$HOME/launched"\n')
+        done = self.manager('upkeep')
+        self.assertFalse((self.home / 'launched').exists())
+        self.assertIn('repository folder is missing', done.stderr)
+
+    def test_developer_requires_a_worktree_after_dispatch(self):
+        repo, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        # Lose the repository after dispatch has checked it, during the launcher's classification.
+        self.data_group_says(f'mv {shlex.quote(str(repo / ".git"))} "$HOME/saved"\necho personal\n')
+        executable(self.bin / 'tmux', '#!/bin/sh\ncase "$*" in *new-session*) touch "$HOME/launched"; exit 1 ;; esac\n')
+        done = self.manager('upkeep')
+        self.assertTrue((self.home / 'saved').exists(), done.stderr)
+        self.assertFalse((self.home / 'launched').exists(), done.stderr)
+        self.assertIn('agentd sessions need a git repository', done.stderr)
+
     def test_a_developer_is_not_started_in_a_repository_that_reaches_above_the_roots(self):
         self.issue_setup()
         git('init', '-q', '-b', 'main', str(self.roots), cwd=self.work)
