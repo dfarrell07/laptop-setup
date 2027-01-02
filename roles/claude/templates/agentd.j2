@@ -1475,7 +1475,7 @@ upkeep() {
 	touch "$STATE/fresh-start" || die "cannot write $STATE/fresh-start" # agent-getty: a new conversation, not --continue
 	restart_manager || { rm -f "$STATE/fresh-start"; die "the restart failed"; }
 	tmp=$(mktemp "$STATE/.last-restart.XXXXXX") || die "the manager was restarted, but $STATE is not writable: the next run restarts it again"
-	{ printf '%s\n' "$now" > "$tmp" && mv -f "$tmp" "$STATE/last-restart"; } ||
+	{ date +%s > "$tmp" && mv -f "$tmp" "$STATE/last-restart"; } ||
 		{ rm -f "$tmp"; die "the manager was restarted, but the time could not be kept in $STATE/last-restart: the next run restarts it again"; }
 	echo "manager restarted"
 }
