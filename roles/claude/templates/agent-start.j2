@@ -3287,9 +3287,9 @@ wait) # one blocking call for any harness: run it as a background job, as agent-
 	known "$2"
 	end=$((SECONDS + secs))
 	while :; do
+		# Check before asking tmux and again for a result written while it answered.
+		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
 		left=$((end - SECONDS)); [ "$left" -ge 1 ] || left=1
-		# first: a harness that wrote its result and exited meanwhile is seen as done, not as gone; a tmux that does not answer
-		# in time is the deadline passing
 		late=''
 		live_within "$left" || late=1
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }

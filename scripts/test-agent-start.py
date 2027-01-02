@@ -1964,9 +1964,11 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual((out.returncode, out.stdout), (124, f'{S} wrote no result in 1 s\n'), out.stderr)
         self.assertLess(time.time() - t0, 8)
         result = self.state() / f'results/{S}.md'
-        result.write_text('ok\n')  # written, tmux still silent: done
+        result.write_text('ok\n')  # written: even an unreachable server cannot hide it
+        (self.bin / 'tmux').write_text('#!/bin/sh\ntouch "$HOME/wait-query"\nexit 1\n')
         out = self.start('wait', S, '--timeout', '1')
         self.assertEqual((out.returncode, out.stdout), (0, f'result: {result}\n'), out.stderr)
+        self.assertFalse((self.home / 'wait-query').exists())
         result.unlink()
         # a server that cannot be reached is an error, not "ended"
         (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase $* in *list-sessions*) echo "error connecting to x (Permission denied)" >&2; exit 1 ;; esac\n', 1))
