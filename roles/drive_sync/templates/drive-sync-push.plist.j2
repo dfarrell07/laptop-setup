@@ -13,7 +13,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>/usr/bin/tail -n 2000 "$1" &gt; "$1.tmp" 2&gt;/dev/null &amp;&amp; /bin/mv -f "$1.tmp" "$1"; /bin/rm -f "$1.tmp"; exec "$2" push --timer &gt;&gt; "$1" 2&gt;&amp;1</string>
+    <string>umask 077; /usr/bin/tail -n 2000 "$1" &gt; "$1.tmp" 2&gt;/dev/null &amp;&amp; /bin/mv -f "$1.tmp" "$1"; /bin/rm -f "$1.tmp"; exec "$2" push --timer &gt;&gt; "$1" 2&gt;&amp;1</string>
     <string>drive-sync-push</string>
     <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/drive-sync-push.log</string>
     <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/drive-sync</string>
