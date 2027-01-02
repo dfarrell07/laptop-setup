@@ -2410,6 +2410,16 @@ esac
         self.assertNotIn('with no agent files is trusted', flat)
         self.assertEqual(self.start('bogus').returncode, 2)
 
+    def test_a_subcommand_given_a_help_flag_prints_the_usage(self):
+        # before the command's own argument checks, and from inside a session too (reap and run refuse one)
+        for command in ('run', 'check', 'revive', 'restart', 'resume', 'stalled', 'wait', 'list', 'status', 'attach', 'stop', 'reap'):
+            for flag in ('-h', '--help'):
+                for env in ({}, {'AGENT_START_DEPTH': '1'}):
+                    result = self.start(command, flag, **env)
+                    self.assertEqual(result.returncode, 0, f'{command} {flag} {env}: {result.stderr}')
+                    self.assertTrue(result.stdout.startswith('usage: agent-start run --pair'), command)
+        self.assertEqual(self.start('reap', '--dry-run', '-h').returncode, 2)  # only a flag straight after the command
+
     @unittest.skipUnless(shutil.which('shellcheck'), 'shellcheck not installed')
     def test_rendered_script_passes_shellcheck(self):
         result = subprocess.run(['shellcheck', '-S', 'warning', str(self.out / 'agent-start')], capture_output=True,

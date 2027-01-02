@@ -3451,6 +3451,11 @@ reap() {
 	sweep_worktrees "$dry"
 }
 
+# A command followed by -h or --help prints the usage, ahead of its own argument checks and of the refusal inside a session
+case ${2:-} in
+-h | --help) case $1 in run | check | revive | restart | resume | stalled | wait | list | status | attach | stop | reap) usage; exit 0 ;; esac ;;
+esac
+
 # agentd-restart pins both the stop and any recovery to the run it checked. A dash names a legacy record.
 expected_generation=''
 case ${1:-}:$# in
