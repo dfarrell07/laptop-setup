@@ -6353,16 +6353,32 @@ esac
         self.assertNotIn('parked', result.stdout)
         self.assertFalse((self.state() / S / 'parked').exists())
 
-    def test_revive_replaces_a_sole_dead_pane(self):
-        self.kept()
+    def leave_dead_pane(self):
         self.tmux('set-window-option', '-t', f'={S}:', 'remain-on-exit', 'on')
         self.assertEqual(self.tmux('respawn-pane', '-k', '-t', f'={S}:', 'true').returncode, 0)
         self.assertTrue(wait_for(lambda: self.tmux('display-message', '-p', '-t', f'={S}:',
                                                    '#{pane_dead}').stdout.strip() == '1'))
         (self.state() / S / 'exited').write_text('137\n')
+
+    def test_revive_replaces_a_sole_dead_pane(self):
+        self.kept()
+        self.leave_dead_pane()
         self.assertEqual(self.start('revive', '--dry-run').stdout, f'would revive {S}\n')
         result = self.start('revive', S)
         self.assertIn(f'resumed: {S}', result.stdout, result.stderr)
+
+    def test_a_dead_pane_does_not_take_the_title_from_a_newer_session(self):
+        self.started(extra=['--keep', '--title', 'Fix CI'])
+        self.leave_dead_pane()
+        newer = self.forge(S, started=str(int(time.time()) + 1))
+        (newer / 'conversation').write_text(self.ID + '\n')
+        preview = self.start('revive', '--dry-run')
+        self.assertIn('would revive forged', preview.stdout, preview.stderr)
+        self.assertNotIn(f'would revive {S}', preview.stdout)
+        result = self.start('revive')
+        self.assertIn('resumed: forged', result.stdout, result.stderr)
+        self.assertFalse((newer / 'parked').exists())
+        self.assertTrue((self.state() / S / 'parked').exists())
 
     def test_revive_by_name_refuses_a_session_without_keep(self):
         self.started()
