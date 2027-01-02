@@ -97,6 +97,17 @@ class GitReposSkipTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((clean / '.env.local').read_text(), 'upstream')
 
+    def test_pull_fails_where_there_is_no_upstream(self):
+        local = self.home / 'src/local/repo'
+        git('clone', '-q', str(self.bare), str(local))
+        self.advance_upstream('other')
+        for name, command in (('detached', ['checkout', '-q', '--detach']), ('untracked', ['checkout', '-q', '-b', 'topic'])):
+            with self.subTest(name):
+                git(*command, cwd=local)
+                result = self.run_update(local)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((local / 'other').exists())
+
     def test_pull_reports_and_preserves_staged_and_unstaged_work(self):
         local = self.home / 'src/local/repo'
         git('clone', '-q', str(self.bare), str(local))

@@ -529,7 +529,7 @@
         exit 0
       fi
       git -c core.hooksPath=/dev/null fetch --quiet &&
-      git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --no-autostash FETCH_HEAD
+      git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --no-autostash '@{upstream}'
     chdir: "{{ git_repos_base_dir }}/{{ item.dest }}"
   environment:
     LC_ALL: C  # ensure 'Already up to date' string is stable regardless of system locale
