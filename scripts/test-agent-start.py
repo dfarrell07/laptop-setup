@@ -2136,6 +2136,23 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [])
         self.assertLess(time.monotonic() - begun, 40)
 
+    def test_a_slow_failed_probe_leaves_only_the_remaining_launch_time_for_confirmation(self):
+        self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || sleep 30\necho personal\n')
+        # Record each allowance instead of timing cleanup, which has its own deadline.
+        script = (self.out / 'agent-start').read_text()
+        slow = """case "$*" in
+*has-session*) echo "has $PROBE_SECS" >> "$HOME/probes"; sleep 1.2; return 1 ;;
+*list-sessions*) echo "list $PROBE_SECS" >> "$HOME/probes"; sleep "$PROBE_SECS"; return 124 ;;
+esac
+"""
+        (self.work / 'slow').write_text(script.replace('probe() {\n', 'probe() {\n' + slow, 1))
+        result = self.start(*self.run_args(content='personal', extra=['--no-worktree']),
+                            script=self.work / 'slow', AGENT_START_LAUNCH_WAIT='6')
+        self.refused(result, 'it did not start within 6 s')
+        probes = [line.split() for line in (self.home / 'probes').read_text().splitlines()]
+        self.assertEqual([kind for kind, _ in probes], ['has', 'list'])
+        self.assertLess(int(probes[1][1]), int(probes[0][1]))
+
     def test_a_start_does_not_wait_past_its_limit_for_a_tmux_that_stops_answering(self):
         hung = self.home / 'hung'
         self.data_group.write_text(f'#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || {{ touch {hung}; sleep 30; }}\necho personal\n')
