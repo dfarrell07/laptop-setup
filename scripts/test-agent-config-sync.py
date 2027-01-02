@@ -63,7 +63,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         for part in PARTS:
             (self.src / part).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / part, self.src / part)
-        for role in ['claude', 'codex', 'antigravity']:
+        for role in ['claude', 'codex', 'antigravity', 'grok']:
             (self.src / f'roles/{role}/tasks').mkdir(parents=True)
             (self.src / f'roles/{role}/tasks/main.yml').write_text('---\n')
         git('init', '-q', '-b', 'main', cwd=self.src)
@@ -93,15 +93,16 @@ class AgentConfigSyncTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
-    def plays(self, codex=True, antigravity=True, run_sync=True):
+    def plays(self, codex=True, antigravity=True, run_sync=True, grok=True):
         home = str(self.home)
         sync = [SYNC_TASK] if run_sync else []  # without it, only what the templates render
         common = {'ansible_facts': {'user_dir': home, 'system': 'Linux', 'user_uid': 'none'}, 'is_macos': False,
                   'ansible_managed': 'Ansible managed — do not edit', 'dotfiles_github_user': 'fixture-owner',
                   'agent_config_sync_url': 'file://' + str(self.origin), 'codex_enabled': codex,
-                  'antigravity_enabled': antigravity}
+                  'antigravity_enabled': antigravity, 'grok_enabled': grok}
         self.homes = {'claude': [home + '/.claude', home + '/.claude-work'],
-                      'codex': [home + '/.codex', home + '/.codex-personal'], 'antigravity': [home + '/.gemini']}
+                      'codex': [home + '/.codex', home + '/.codex-personal'], 'antigravity': [home + '/.gemini'],
+                      'grok': [home + '/.grok-personal']}
         for paths in self.homes.values():
             for path in paths:
                 Path(path).mkdir(mode=0o700, exist_ok=True)
@@ -120,13 +121,17 @@ class AgentConfigSyncTests(unittest.TestCase):
                           'vars': dict(common, role_path=str(ROOT / 'roles/antigravity'),
                                        antigravity_gemini_homes=self.homes['antigravity']),
                           'tasks': tasks_named('antigravity', ['Deploy global Antigravity working agreements'] + sync)})
+        if grok:
+            plays.append({'hosts': 'localhost', 'gather_facts': False,
+                          'vars': dict(common, role_path=str(ROOT / 'roles/grok')),
+                          'tasks': tasks_named('grok', ['Deploy global Grok working agreements'] + sync)})
         return plays
 
     def apply(self, **kwargs):
         run_play(self.dir, self.plays(**kwargs))
         return {path: path.read_bytes() for path in [self.home / '.claude/CLAUDE.md', self.home / '.claude-work/CLAUDE.md',
                                                      self.home / '.codex/AGENTS.md', self.home / '.codex-personal/AGENTS.md',
-                                                     self.home / '.gemini/GEMINI.md']}
+                                                     self.home / '.gemini/GEMINI.md', self.home / '.grok-personal/AGENTS.md']}
 
     def fingerprint(self, watch):
         listing = git('ls-tree', '--full-tree', '-r', 'HEAD', '--', *watch, cwd=self.src).splitlines()
@@ -192,7 +197,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        self.assertEqual(len(copies), 7)
         for name, text in copies.items():
             flat = ' '.join(text.split())
             for rule in rules:
@@ -203,7 +208,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        self.assertEqual(len(copies), 7)
         for name, text in copies.items():
             flat = ' '.join(text.split())
             for rule in (*inline, f'`agent-guide show {guide}`'):
@@ -239,7 +244,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        self.assertEqual(len(copies), 7)
         for name, text in copies.items():
             flat = ' '.join(text.split())
             for rule in rules:
@@ -267,7 +272,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        self.assertEqual(len(copies), 7)
         for name, text in copies.items():
             flat = ' '.join(text.split())
             for rule in rules:
@@ -281,7 +286,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        self.assertEqual(len(copies), 7)
         for name, text in copies.items():
             flat = ' '.join(text.split())
             for rule in rules:
@@ -309,7 +314,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        self.assertEqual(len(copies), 7)
         for name, text in copies.items():
             flat = ' '.join(text.split())
             for rule in rules:
@@ -419,7 +424,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         applied = self.apply()
         # The apply ran the sync once, so the status describes this apply rather than the last hourly run. It applied
         # the real checkout, not the stand-in main, so that run flagged it stale; before the note it is the templates'
-        self.assertRegex(self.status(), r'^stale [0-9a-f]{40} 5 targets')
+        self.assertRegex(self.status(), r'^stale [0-9a-f]{40} 6 targets')
         note = b'\n\n## Machine state\n'
         for path, content in applied.items():
             self.assertIn(note, content, path)
@@ -486,7 +491,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         units = self.home / '.config/systemd/user'
         units.mkdir(parents=True)
         (units / 'laptop-agent-config-sync.timer').write_text('[Timer]\n')
-        plays = self.plays(codex=False, antigravity=False, run_sync=True)
+        plays = self.plays(codex=False, antigravity=False, grok=False, run_sync=True)
         plays[0]['vars']['agent_config_sync_enabled'] = False
         plays[0]['vars']['ansible_facts'] = dict(plays[0]['vars']['ansible_facts'], user_uid=user_uid)
         nowhere = {'PATH': f'{stubs}:{os.environ["PATH"]}', 'XDG_RUNTIME_DIR': str(self.dir / 'no-runtime'),
@@ -506,7 +511,7 @@ class AgentConfigSyncTests(unittest.TestCase):
     def test_agents_turned_off_are_no_longer_synced(self):
         self.apply()
         self.assertTrue((self.sync_dir / 'targets.d/codex').exists())
-        run_play(self.dir, self.plays(codex=False, antigravity=False))
+        run_play(self.dir, self.plays(codex=False, antigravity=False, grok=False))
         self.assertEqual(sorted(path.name for path in (self.sync_dir / 'targets.d').iterdir()), ['claude'])
 
     def test_sync_refuses_symlinks_and_foreign_targets(self):

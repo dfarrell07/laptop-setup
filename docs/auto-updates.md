@@ -159,6 +159,16 @@ The dnf update set is `system_dnf_automatic_upgrade_type` (`default`: all update
 | Cloned git repos | Not software; pulling could disturb work in progress | `make update` |
 | IT's agents (Fleet `orbit`, Falcon, Splunk forwarder, CSB playbooks) | IT-managed | IT's own update channels |
 
+## Grok install and pin
+
+The grok role installs the version in `roles/grok/files/package-lock.json` to `~/.local/lib/grok/<version>/`: `npm ci` checks
+each archive against the lock, with package scripts off, and the role unpacks the binary. `~/.local/bin/grok` starts it with
+the auto-updater, telemetry, trace upload, crash reports, feedback, remote session storage and the Claude Code, Codex and Cursor
+compatibility scans off, so neither `config.toml` nor xAI's remote settings turn them on. The home is `~/.grok-personal`, for
+personal content only; `grok_enabled: false` skips the role and `packages_install_binaries: false` skips the download.
+Dependabot opens the version bumps. Review the lock's URLs and the release notes, and check that the variables in
+`roles/grok/templates/grok.sh.j2` still exist in that version.
+
 ## Codex install and pin
 
 Codex has one install, the user's npm global prefix `~/.npm-global` (set in `~/.npmrc` by dotfiles, on `PATH`), so the `npm install -g

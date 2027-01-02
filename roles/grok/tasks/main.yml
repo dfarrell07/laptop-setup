@@ -1,0 +1,111 @@
+---
+# One account, personal, in its own GROK_HOME (delegate's grok:personal). The owner logs in:
+#   GROK_HOME=~/.grok-personal grok login
+- name: Read the pinned Grok version
+  ansible.builtin.set_fact:
+    _grok_version: >-
+      {{ (lookup('ansible.builtin.file', role_path ~ '/files/package-lock.json') | from_json)
+         .packages['node_modules/@xai-official/grok'].version }}
+
+- name: Create the private Grok home
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.grok-personal"
+    state: directory
+    mode: "0700"
+
+- name: Deploy global Grok working agreements (managed by Ansible; edits are overwritten each run)
+  ansible.builtin.template:
+    src: "{{ role_path }}/../common/templates/agent-baseline.md.j2"
+    dest: "{{ ansible_facts['user_dir'] }}/.grok-personal/AGENTS.md"
+    mode: "0600"
+
+- name: Check for the pinned Grok binary
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['user_dir'] }}/.local/lib/grok/{{ _grok_version }}/grok"
+  register: _grok_binary
+
+# npm checks each archive against the lock's integrity value and picks this platform's. No package scripts run: the
+# package's own bootstrap would copy itself into GROK_HOME and update itself there.
+- name: Install the pinned Grok binary
+  when: packages_install_binaries | bool and not _grok_binary.stat.exists and not ansible_check_mode
+  vars:
+    _grok_dir: "{{ ansible_facts['user_dir'] }}/.local/lib/grok/{{ _grok_version }}"
+  block:
+    - name: Create the Grok install directory
+      ansible.builtin.file:
+        path: "{{ _grok_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the Grok package pin
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ _grok_dir }}/{{ item }}"
+        mode: "0644"
+      loop: [package.json, package-lock.json]
+
+    - name: Download the pinned Grok packages
+      ansible.builtin.command:
+        argv: [npm, ci, --ignore-scripts, --no-bin-links, --no-audit, --no-fund]
+        chdir: "{{ _grok_dir }}"
+      changed_when: true
+
+    - name: Unpack the Grok binary
+      ansible.builtin.command:
+        argv:
+          - node
+          - "{{ role_path }}/files/unpack-grok.js"
+          - "{{ _grok_dir }}"
+      changed_when: true
+
+    - name: Remove the downloaded Grok packages
+      ansible.builtin.file:
+        path: "{{ _grok_dir }}/node_modules"
+        state: absent
+
+- name: Check the Grok binary after the install
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['user_dir'] }}/.local/lib/grok/{{ _grok_version }}/grok"
+  register: _grok_installed
+
+- name: Point the grok command at the pinned binary
+  when: _grok_installed.stat.exists
+  block:
+    - name: Create ~/.local/bin
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+        state: directory
+        mode: "0755"
+
+    - name: Install the grok command
+      ansible.builtin.template:
+        src: grok.sh.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/grok"
+        mode: "0755"
+
+    - name: Find other Grok versions
+      ansible.builtin.find:
+        paths: "{{ ansible_facts['user_dir'] }}/.local/lib/grok"
+        file_type: directory
+      register: _grok_versions
+
+    - name: Remove other Grok versions
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ _grok_versions.files | map(attribute='path') | reject('search', '/' ~ (_grok_version | regex_escape) ~ '$') | list }}"
+
+- name: Keep Grok AGENTS.md on laptop-setup main between applies, recording what this run applied
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/agent_config_sync.yml"
+  vars:
+    _agent_sync_role: grok
+    _agent_sync_watch:
+      - roles/grok
+      - roles/common/files/agent-config-sync.sh
+      - roles/common/tasks/agent_config_sync.yml
+      - roles/common/templates/laptop-agent-config-sync.service.j2
+      - roles/common/templates/laptop-agent-config-sync.timer.j2
+      - roles/common/templates/laptop-agent-config-sync.plist.j2
+    _agent_sync_targets:
+      - dest: "{{ ansible_facts['user_dir'] }}/.grok-personal/AGENTS.md"
+        parts: [roles/common/files/agent-baseline.md]

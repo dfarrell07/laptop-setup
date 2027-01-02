@@ -7,7 +7,7 @@
 
 # roles/common/tasks/agent_config_sync.yml — keeps the managed agent instruction files on laptop-setup's main between
 # applies (roles/common/files/agent-config-sync.sh). Each agents role includes it as its last task with:
-#   _agent_sync_role: claude | codex | antigravity
+#   _agent_sync_role: claude | codex | antigravity | grok
 #   _agent_sync_watch: repo paths holding that role's code and settings; their fingerprint as applied now is recorded,
 #     and the sync notes in every instruction file when main's differs (an apply is due)
 #   _agent_sync_targets: [{dest: <absolute file>, parts: [<repo path>, ...]}], the same parts its template renders
@@ -24,7 +24,7 @@
     # but is not synced
     _agent_sync_dest_re: >-
       {{ '^' ~ (ansible_facts['user_dir'] | regex_escape)
-         ~ '/\.(claude|codex|gemini)(-[a-z0-9][a-z0-9-]*)?/(CLAUDE|AGENTS|GEMINI)\.md\Z' }}
+         ~ '/\.(claude|codex|gemini|grok)(-[a-z0-9][a-z0-9-]*)?/(CLAUDE|AGENTS|GEMINI)\.md\Z' }}
     _agent_sync_synced: "{{ _agent_sync_targets | selectattr('dest', 'match', _agent_sync_dest_re) | list }}"
   # Without a GitHub user (a standalone role run) there is no source to follow: skipped, and the agent-config-sync
   # smoke check reports it
@@ -35,7 +35,7 @@
     - name: Validate agent instruction sync settings
       ansible.builtin.assert:
         that:
-          - _agent_sync_role in ['claude', 'codex', 'antigravity']
+          - _agent_sync_role in ['claude', 'codex', 'antigravity', 'grok']
           - _agent_sync_url is match('^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|file:///[A-Za-z0-9_./-]+)\Z')
           - _agent_sync_branch is match('^[A-Za-z0-9][A-Za-z0-9_./-]*\Z')
           - ansible_managed is match('^[^#\n][^\n]*\Z')
@@ -119,14 +119,15 @@
           {{ target.dest }}	{{ target.parts | join(' ') }}
           {% endfor %}
 
-    # codex and antigravity can be turned off (site.yml then skips their roles); the claude role always runs
+    # codex, antigravity and grok can be turned off (site.yml then skips their roles); the claude role always runs
     - name: Drop instruction targets of agents turned off
       ansible.builtin.file:
         path: "{{ _agent_sync_dir }}/targets.d/{{ item }}"
         state: absent
       loop: >-
         {{ ([] if codex_enabled | default(true) | bool else ['codex'])
-           + ([] if antigravity_enabled | default(true) | bool else ['antigravity']) }}
+           + ([] if antigravity_enabled | default(true) | bool else ['antigravity'])
+           + ([] if grok_enabled | default(true) | bool else ['grok']) }}
       when: _agent_sync_role == 'claude'
 
     - name: Create user bin, log and unit directories for the agent instruction sync

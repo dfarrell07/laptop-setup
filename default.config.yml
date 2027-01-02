@@ -800,6 +800,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 
 # Old-laptop migration additions:
 #   codex_enabled: true                          (roles/codex/defaults)
+#   grok_enabled: true                           (roles/grok/defaults) — xAI Grok CLI, pinned, home ~/.grok-personal
 #   antigravity_enabled: true                    (roles/antigravity/defaults) — agy for gper/gper2; installed when missing,
 #     then self-updating; packages_install_binaries: false skips it
 #   antigravity_personal2_enabled: <profile == personal>  (group_vars/all/vars.yml) — gper2 and its ~/.gemini-per2

@@ -136,6 +136,8 @@ DOTFILES=(
   .codex/AGENTS.md
   .codex-personal/config.toml
   .codex-personal/AGENTS.md
+  .grok-personal/config.toml
+  .grok-personal/AGENTS.md
   .claude/plugins/known_marketplaces.json
   .claude/plugins/installed_plugins.json
   .claude-per2/plugins/known_marketplaces.json
@@ -212,6 +214,7 @@ OPTIONAL_FILES=(
   .claude-per2/.claude.json
   .codex/auth.json
   .codex-personal/auth.json
+  .grok-personal/auth.json
   .gemini/oauth_creds.json
   .gemini/google_accounts.json
   .gemini/antigravity-cli/antigravity-oauth-token
