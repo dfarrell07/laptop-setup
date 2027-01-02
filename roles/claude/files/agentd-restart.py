@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -392,6 +393,11 @@ def restart(session, marker, record, size, opts):
         else "the old conversation is resumed")
 
 
+def manual_resume(was):
+    """The command an owner can paste to bring a stopped session back; ledger values are quoted, they are not validated."""
+    return "agent-start resume %s --session-id %s" % (shlex.quote(was["session"]), shlex.quote(was["id"]))
+
+
 def reconcile(ledger, opts, only=None):
     """Restarts with no known outcome (a slow stop, a failed resume, a run that died): once the old harness is gone and
     nothing runs in its place, resume it; a resume that fails is tried again by the next run. A run for one session
@@ -404,10 +410,9 @@ def reconcile(ledger, opts, only=None):
         if was.get("signalled") is not True:
             said = "cancelled unfinished restart without a confirmed stop"
             if "signalled" not in was:
-                said += "; if stopped, recover manually: agent-start resume %s --session-id %s" % (was["session"], was["id"])
+                said += "; if stopped, recover manually: " + manual_resume(was)
         elif not -handoffs.MARKER_SKEW <= time.time() - was["at"] < PENDING_FOR:
-            said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
-                was["session"], was["id"])
+            said = "given up on an unfinished restart; if it is stopped: " + manual_resume(was)
         elif alive(was["pid"]) and (not was.get("started_utc") or started(was["pid"]) in ("", was["started_utc"])):
             continue
         else:
