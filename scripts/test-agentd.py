@@ -1677,15 +1677,18 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn("Daniel's Health", self.listing().stdout.partition('Other agent sessions')[2])
 
     def test_a_hand_named_entry_equal_to_an_ended_sessions_title_is_still_listed(self):
-        src = self.repo()
-        self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
-                     '--prompt-file', str(self.prompt), '--title', "Daniel's Health")
         s = 'claude-personal-proj-t1'
-        self.call('claude')
-        self.assertEqual(self.manager('stop', s).returncode, 0)  # its recorded title stays, the session is gone
+        # An ended session still has metadata. A successful stop would remove it.
+        record = self.home / '.local/state/agent-start' / s
+        record.mkdir(parents=True, mode=0o700)
+        (record / 'meta').write_text(f"pair=claude/personal\nstarted={int(time.time())}\nstart=/w\ntitle=Daniel's Health\n")
+        status = self.manager('status', s)
+        self.assertIn('state: ended\n', status.stdout, status.stderr)
+        self.assertIn("title=Daniel's Health\n", status.stdout)
         self.other_home('.claude', [{'pid': 8, 'cwd': '/w2', 'kind': 'interactive', 'startedAt': 1000,
                                      'name': "Daniel's Health", 'status': 'idle'}], running=False)
-        second = self.listing().stdout.partition('Other agent sessions')[2]
+        first, _, second = self.listing().stdout.partition('Other agent sessions')
+        self.assertRegex(first, rf"{s} +ended .*Daniel's Health")
         self.assertRegex(second, r"Daniel's Health +idle ")  # a live session by hand, not the ended one
 
     def test_start_needs_a_kind_and_only_interactive_starts(self):
