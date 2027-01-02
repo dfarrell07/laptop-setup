@@ -683,10 +683,37 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(ET.tostring(root), ET.tostring(self.picture(life=life)))
         self.assertIsNotNone(root.find(f".//*[@data-icon='bird']/{SVG}path"))  # flying silhouette
 
-    def test_osprey_hunts_only_before_full_dark(self):
-        for altitude, visible in ((45, True), (-5, True), (-30, False)):
-            root = self.picture(sun=dict(BODY, up=altitude, below=altitude < 0), life=[dict(icon="osprey", chance=50)])
-            self.assertEqual(root.find(".//*[@data-icon='osprey']") is not None, visible)
+    def test_daytime_sightings(self):
+        birds = {"osprey", "gannet", "pelican", "royaltern"}
+        daytime = birds | {"monarch", "butterfly"}
+        life = [dict(icon=name, chance=30) for name in sorted(daytime | {"seal"})]
+        for up, kind, visible in ((-5, "", daytime), (-12, "", set()), (45, "storm", set()),
+                                  (45, "rain", birds), (45, "snow", birds)):
+            with self.subTest(up=up, kind=kind):
+                root = self.picture(sun=dict(BODY, up=up, below=up < 0), air=dict(kind=kind), life=life)
+                self.assertEqual({g.get("data-icon") for g in root.findall(".//*[@data-icon]")}, visible | {"seal"})
+
+    def test_relative_sizes_even_at_opposite_sighting_chances(self):
+        def size(icon, chance):
+            root = self.picture(life=[dict(icon=icon, chance=chance)])
+            group = root.find(f".//*[@data-icon='{icon}']")
+            return float(group.get("transform").split("scale(")[1].rstrip(")"))
+
+        self.assertGreater(size("horseshoe", 5), size("sanderling", 40))
+        large = min(size(name, 5) for name in ("sanderling", "osprey", "whale", "seal"))
+        for name in ("monarch", "butterfly", "shell", "coquina", "molecrab", "ghostcrab", "combjelly"):
+            with self.subTest(icon=name):
+                self.assertLess(size(name, 40), large * .8)
+        drum = min(size(name, 5) for name in ("reddrum", "blackdrum"))
+        for name in ("spot", "whiting", "croaker", "pompano", "puffer", "mullet"):
+            with self.subTest(icon=name):
+                self.assertLess(size(name, 40), drum)
+
+    def test_laughing_gull_plumage_follows_render_time(self):
+        for month in (3, 4, 9, 10):
+            data = scene.read_scene(dict(life=[dict(icon="laughinggull", chance=30)]), datetime(2026, month, 15).timestamp())
+            gull = ET.fromstring(scene.Beach(data, 420, 600, "b").draw("Beach")).find(".//*[@data-icon]")
+            self.assertEqual(gull.find(".//*[@fill='#ee4340']") is not None, 4 <= month <= 9)
 
     def test_bottom_fish_follow_the_bed_or_stay_in_the_list(self):
         for icon in ("flounder", "whiting"):
@@ -716,14 +743,20 @@ class RenderTests(unittest.TestCase):
         self.assertLess(len(birds), len(life))
 
     def test_bodies_and_bearings(self):
-        root = self.picture(sun=dict(BODY, bearing=110), moon=dict(BODY, below=True, lit=0.25, limb=35,
-                                                                  rise=-45, text="moonrise 2h"), faces=0)
+        root = self.picture(sun=dict(BODY, bearing=110), moon=dict(BODY, below=True, limb=35,
+                                                                  rise=-45, text="moonrise 2h"), faces=0, shore_faces=0)
         words = [node.text for node in root.iter(SVG + "text")]
         for word in ("sunset 4h, behind you", "moonrise 2h", "NW", "N", "NE"):
             self.assertIn(word, words)
         self.assertNotIn("E", words)
-        self.assertIsNotNone(root.find(".//*[@transform='rotate(-55)']"))
+        self.assertIsNone(root.find(".//*[@transform='rotate(-55)']"))
+        self.assertIsNotNone(root.find(f".//{SVG}circle[@stroke='#dfe3f5'][@fill='none'][@r='4']"))
         self.assertNotIn("sunset 4h", "".join(self.picture(sun=dict(BODY, below=True)).itertext()))
+
+    def test_default_sky_view_does_not_imply_a_shore_direction(self):
+        root = self.picture(sun=dict(BODY, bearing=110), faces=180, shore_faces=None)
+        self.assertIn("sunset 4h", list(root.itertext()))
+        self.assertTrue({"SE", "S", "SW"}.isdisjoint(root.itertext()))
 
     def test_reflections_and_stars(self):
         for up, cloud, expected in [(54, .74, True), (55, .74, False), (54, .75, False)]:
@@ -747,6 +780,9 @@ class RenderTests(unittest.TestCase):
                     self.assertIsNone(root.find(".//*[@class='reflection']"))
 
     def test_moonlight_follows_illumination_but_the_countdown_remains(self):
+        for lit in (.1, .9):
+            root = self.picture(moon=dict(BODY, below=True, rise=-45, text="moonrise 2h", lit=lit))
+            self.assertIn(f"moonrise 2h, {lit:.0%} lit", list(root.itertext()))
         for lit in (0, .019, .02, .25, 1):
             moon = dict(BODY, text="moonset 2h", lit=lit, limb=35)
             root = self.picture(moon=moon, air=dict(cloud=.2))
@@ -785,6 +821,12 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(calm.find(".//*[@class='windsock']"))
         self.assertIsNone(calm.find(".//*[@class='midges']"))
         self.assertIsNotNone(calm.find(".//*[@class='snow']"))
+
+    def test_sandy_bed_and_unmarked_wave_orbits(self):
+        root = self.picture(waves=WAVES)
+        self.assertIsNotNone(root.find(f".//{SVG}ellipse[@stroke='#bfeaf5']"))
+        self.assertIsNone(root.find(f".//{SVG}ellipse[@fill='#bfeaf5'][@rx='1.50']"))
+        self.assertIsNone(root.find(".//*[@stroke='#5f8f6a']"))
 
     def test_only_visible_wave_heights_break(self):
         for height in (0, 0.04, 0.1):
