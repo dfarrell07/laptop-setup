@@ -4454,6 +4454,22 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertFalse(plist.exists())
             self.assertEqual((home / '.local/share/agentd/old.txt').read_text(), 'old\n')
 
+    def test_rollback_covers_manager_jobs_before_launcher_cleanup(self):
+        guide = (ROOT / 'docs/rollout-recovery.md').read_text()
+        before = guide.split('delete `~/.local/bin/agent-start`', 1)[0]
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agentd.yml').read_text())
+        units = next(t['ansible.builtin.set_fact']['_manager_units'] for t in tasks
+                     if '_manager_units' in t.get('ansible.builtin.set_fact', {}))
+        for unit in units:
+            if unit.endswith('.timer') or unit.replace('.service', '.timer') not in units:
+                self.assertIn(unit, before[-1500:])
+        main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        jobs = next(t['loop'] for t in main if 'agentd-upkeep.plist.j2' in str(t.get('loop')))
+        for job in jobs:
+            self.assertIn('com.<user>.claude-' + job['label'], before[-1500:])
+        for command in ('agentd-restart', 'agentd-recover'):
+            self.assertIn(f'~/.local/bin/{command}', guide)
+
     def test_the_manager_home_is_prepared_before_its_pair_starts(self):
         main = (ROOT / 'roles/claude/tasks/main.yml').read_text()
         self.assertLess(main.index('include_tasks: agentd.yml'), main.index('include_tasks: agent_getty.yml'))
