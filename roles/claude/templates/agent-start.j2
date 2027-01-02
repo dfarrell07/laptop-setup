@@ -1171,7 +1171,7 @@ use_flock() { [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; }
 started() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null; }
 holds() {
 	local since
-	since=$(started "$1") || return 1
+	since=$(started "$1") && [ -n "$since" ] || { kill -0 "$1" 2>/dev/null; return; }
 	[ ! -L "$LOCK.$1" ] || [ "$(readlink "$LOCK.$1" 2>/dev/null)" = "$since" ]
 }
 # $1 set (soft): give up after the wait with status 1, not dying, so a cleanup that cannot get the lock leaves the rest to reap
