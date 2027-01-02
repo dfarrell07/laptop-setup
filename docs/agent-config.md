@@ -571,6 +571,7 @@ more often.
   launch folder), and a confirmed read check appends `{"ack": <rev>}` under that id plus `:ack`. The hook starts the copy
   and does not wait. Best effort: the local file stays authoritative. A handoff any work (Vertex) session has had is
   marked `.work` and never mirrored to the personal store. If marking fails, the helper refuses the path and warns against updates.
+- Restart and acknowledgement state is separate for each Claude configuration directory and conversation ID.
 - **Restart before compaction.** A clean restart from the handoff beats auto-compaction (a fresh start is about 38k
   tokens, a compaction leaves about 68k and loses detail). At Stop, a named session whose context reaches 70% of its
   compact window (140k of 200k; 70k of the manager's 100k), or that is over 6 hours old with at least 60k tokens, is

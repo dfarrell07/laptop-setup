@@ -373,8 +373,14 @@ def mirror_run(kind, path, rev="", session=""):
         pass
 
 
+def session_key(session):
+    """A conversation id can be live in more than one Claude home."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude").resolve()
+    return hashlib.sha256(f"{home}\0{session}".encode()).hexdigest()
+
+
 def ack_path(session):
-    return DIR / f"ack-{hashlib.sha256(session.encode()).hexdigest()}.json"
+    return DIR / f"ack-{session_key(session)}.json"
 
 
 def ack_expect(session, p):
@@ -690,7 +696,7 @@ def claude_start_time(session=None):
         return utc_seconds(fake)
     cache = None
     if isinstance(session, str) and SESSION_ID.fullmatch(session):
-        cache = DIR / f"claude-start-{hashlib.sha256(session.encode()).hexdigest()}"
+        cache = DIR / f"claude-start-{session_key(session)}"
         try:
             pid, start = json.loads(cache.read_text())
             now = process_start(pid)
@@ -724,7 +730,7 @@ def stale_settings_candidate(hook):
     if started is None or started >= applied_at:
         return None
     # Once per process, however many applies follow; a restart under the same id (--continue) can be told again.
-    ident = session + "\0" + str(started)
+    ident = session_key(session) + "\0" + str(started)
     marker = DIR / f"stale-settings-{hashlib.sha256(ident.encode()).hexdigest()}.shown"
     return None if marker.exists() else (text, marker)
 
@@ -863,7 +869,7 @@ def idle_hold(hook):
         if not reply or reply.endswith("?") or not WAIT_PROMISE.search(reply[-700:]):
             return None
         what = "your last message promises to continue, and nothing is running that would wake you"
-    held = DIR / f"wait-held-{hashlib.sha256(str(session).encode()).hexdigest()}"
+    held = DIR / f"wait-held-{session_key(session)}"
     try:
         if marker_fresh(held, WAIT_HOLD_EVERY):
             return None  # asked a moment ago: never trap a session
@@ -982,7 +988,7 @@ def restart_cancel(session):
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session) or MARKERS.is_symlink():
         return None
     marker = restart_marker_path(session)
-    state_file = DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"
+    state_file = DIR / f"restart-{session_key(session)}.json"
     try:
         marker.unlink()
     except FileNotFoundError:
@@ -1009,7 +1015,7 @@ def restart_cancel(session):
 
 
 def restart_marker_path(session):
-    return MARKERS / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
+    return MARKERS / f"{session_key(session)[:16]}.json"
 
 
 def restart_pending(hook):
@@ -1046,7 +1052,7 @@ def restart_monitor(hook, p):
     reason = restart_reason(context, hook)
     if reason is None:
         return None
-    state_file = DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"
+    state_file = DIR / f"restart-{session_key(session)}.json"
     try:
         state = json.loads(state_file.read_text())
     except (OSError, ValueError):
@@ -1132,7 +1138,7 @@ def stop_failure(hook):
         os.chmod(FAILURES, 0o700)
     except OSError:
         return
-    path = FAILURES / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
+    path = FAILURES / f"{session_key(session)[:16]}.json"
     # `at` is the latest failure; `mirrored_at` the last time the store was told, and the same failure (as failure_digest
     # says) is mirrored again only an hour after that, so an ongoing outage shows up hourly with a current `at`
     mirrored_at = 0

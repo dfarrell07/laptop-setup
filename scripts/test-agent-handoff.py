@@ -1109,6 +1109,24 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(body['transcript_mtime_ns'], os.stat(body['transcript']).st_mtime_ns)
         return session, marker
 
+    def test_same_id_in_two_accounts_has_independent_restart_and_ack(self):
+        session, marker = self.issued_marker()
+        token = self.shown(session)
+        other = self.home / '.claude-per2'
+        self.env['CLAUDE_CONFIG_DIR'] = str(other)
+        (other / 'sessions').mkdir(parents=True)
+        (other / 'sessions/2.json').write_text(json.dumps(
+            {'sessionId': session, 'name': 'Other', 'nameSource': 'user', 'cwd': str(self.repo)}))
+        self.path_of(session).write_text('Standing: check other work\n')
+        held = self.stop_standing(session)
+        self.assertIn('standing work', held['reason'])
+        os.utime(marker, (1, 1))
+        self.stop_standing(session)
+        self.assertTrue(marker.exists())
+        self.assertNotEqual(self.shown(session), token)
+        del self.env['CLAUDE_CONFIG_DIR']
+        self.assertIn(token, self.stop_standing(session)['reason'])
+
     def test_restart_a_claimed_marker_is_not_sent_back_to_work(self):
         session, marker = self.issued_marker()
         marker.rename(marker.with_suffix('.claimed'))  # the executor took it
