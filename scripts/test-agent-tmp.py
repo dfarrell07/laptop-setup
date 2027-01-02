@@ -400,6 +400,23 @@ class CleanupScriptTests(unittest.TestCase):
 
 
 class CleanupWiringTests(unittest.TestCase):
+    def test_fresh_chrome_clone_check_does_not_rescue_missing_plist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks = [task_named('roles/claude/tasks/agent_tmp.yml', name) for name in (
+                'Deploy the Chrome clone cleanup LaunchAgent (macOS)', 'Load the Chrome clone cleanup LaunchAgent (macOS)')]
+            role = ROOT / 'roles/claude'
+            tasks[0]['ansible.builtin.template']['src'] = str(role / 'templates/chrome-clone-clean.plist.j2')
+            play = Path(tmp) / 'play.yml'
+            play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'tasks': tasks, 'vars': {
+                **DEFAULTS, 'role_path': str(role), 'ansible_facts': {'user_dir': tmp, 'user_uid': 4242},
+                '_launchd_agent_launchctl': '/usr/bin/true'}}]))
+            result = subprocess.run([ANSIBLE.with_name('ansible-playbook'), '-i', 'localhost,', '-c', 'local',
+                                     '--check', play], cwd=tmp, capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, 'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('rescued=0', result.stdout)
+            self.assertIn('would be bootstrapped', result.stdout)
+
     def test_tmpfiles_rule_only_creates_the_root(self):
         task = task_named('roles/claude/tasks/agent_tmp.yml', 'Deploy the agent temp tmpfiles config (Linux)')
         self.assertEqual(task['ansible.builtin.copy']['dest'],

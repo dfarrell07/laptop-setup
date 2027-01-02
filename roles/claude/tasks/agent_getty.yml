@@ -28,7 +28,7 @@
     # agy runs its own remote-control daemon under its own service; agent-getty supervises the others
     _getty_enabled: >-
       {{ agent_getty_pairs | select('in', _getty_supported) | map('replace', '/', '-') | reject('equalto', 'agy-personal')
-         | list }}
+         | reject('in', [] if claude_personal2_instance_enabled | bool else ['claude-personal2']) | list }}
     _getty_all: "{{ _getty_supported | map('replace', '/', '-') | reject('equalto', 'agy-personal') | list }}"
 
 - name: Check for an earlier agent-getty

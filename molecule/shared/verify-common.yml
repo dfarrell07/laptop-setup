@@ -359,9 +359,10 @@
 
 - name: Assert claude-privacy.conf deploys 0700 tmpfiles rule
   ansible.builtin.assert:
-    that: (verify_claude_tmpfiles_content.content | b64decode) is search('^d %h/\.claude 0700', multiline=True)
-    fail_msg: "claude-privacy.conf missing 'd %h/.claude 0700' line (actual={{ (verify_claude_tmpfiles_content.content | b64decode)[:120]
-    }})"
+    that: >-
+      (verify_claude_tmpfiles_content.content | b64decode)
+      is search('^d ' ~ ((ansible_user_dir ~ '/.claude') | regex_escape) ~ ' 0700', multiline=True)
+    fail_msg: "claude-privacy.conf has no 0700 rule for ~/.claude (actual={{ verify_claude_tmpfiles_content.content | b64decode }})"
   when: ansible_system == 'Linux'
 
 - name: Verify Claude CLAUDE.md deployed

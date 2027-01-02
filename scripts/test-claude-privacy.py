@@ -42,7 +42,8 @@ class ClaudePrivacyTests(unittest.TestCase):
             template = Environment(undefined=StrictUndefined).from_string(
                 (ROOT / 'roles/claude/templates/claude-privacy.conf.j2').read_text())
             config = home / 'privacy.conf'
-            config.write_text(template.render(_claude_instances=[str(default), str(personal)],
+            config.write_text(template.render(ansible_facts={'user_dir': str(home)},
+                                              _claude_instances=[str(default), str(personal)],
                                               claude_default_config_dir=str(default)).replace('%h', str(home)))
             for _ in range(2):
                 result = subprocess.run(['systemd-tmpfiles', '--user', '--create', str(config)],
@@ -54,6 +55,15 @@ class ClaudePrivacyTests(unittest.TestCase):
                     expected = 0o700 if path.name == 'run.sh' else 0o600
                     self.assertEqual(path.stat().st_mode & 0o777, expected, str(path))
                 self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
+
+    def test_tmpfiles_covers_configured_default_once(self):
+        template = Environment(undefined=StrictUndefined).from_string(
+            (ROOT / 'roles/claude/templates/claude-privacy.conf.j2').read_text())
+        for default in ['/home/u/.claude', '/home/u/.claude-alt']:
+            text = template.render(ansible_facts={'user_dir': '/home/u'},
+                                   _claude_instances=[default, '/home/u/.claude-work'], claude_default_config_dir=default)
+            self.assertEqual([line.split()[1] for line in text.splitlines() if line.startswith('Z ')],
+                             list(dict.fromkeys(['/home/u/.claude', default, '/home/u/.claude-work'])))
 
     def test_resolved_instance_directories_must_not_overlap(self):
         tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())

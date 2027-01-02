@@ -249,6 +249,8 @@ dedicated test or low-value accounts, never the owner's real accounts.
   a network or npm error only warns. Either way the wrapper is removed first and
   `~/.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE` stays until an install succeeds, so an older install is
   never left wired, and `browser-cli` fails until then; the next apply installs again while the marker is there.
+- The role checks the managed header before replacing or removing `~/.local/bin/playwright-cli`. A different
+  launcher stays in place. Move it aside before enabling the managed tool.
 - **The wrapper**, `~/.local/bin/playwright-cli`, is the only one on `PATH` (`roles/claude/templates/playwright-cli-wrapper.js.j2`):
   - It parses the arguments once with the package's own parser, checks and rewrites the parsed result, and hands it to
     the package's `program()`, so nothing is parsed twice; `--` is refused. Since it calls those internals, it runs

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Exercise account isolation, preservation, backup and migration metadata."""
-import json
+import base64
+import hashlib
 import importlib.util
+import json
 import os
 import platform
 import runpy
@@ -10,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import re
 import tomllib
@@ -416,17 +419,15 @@ class MigrationTests(unittest.TestCase):
                                  extra_args=['--check'] if check else []).split())
 
     def test_work_machine_removes_personal2_homes_without_user_data(self):
-        """Tool-seeded or logged-in homes go; a symlinked home loses the link only; check mode removes nothing."""
+        """Login-only homes go, a symlinked home loses the link only and check mode removes nothing."""
         with tempfile.TemporaryDirectory() as name, tempfile.TemporaryDirectory() as elsewhere:
             directory = Path(name)
             self.assertNotIn('Removed', self._personal2_remove(directory))
             claude = directory / '.claude-per2'
             (claude / 'projects').mkdir(parents=True)  # empty: no conversation
-            (claude / 'CLAUDE.md').write_text('managed baseline\n')  # the role's own file
-            (claude / 'settings.json').write_text('{}')
             (claude / '.credentials.json').write_text('login')  # a login alone is not user data
             (directory / '.codex-personal2.unused').mkdir()
-            (directory / '.codex-personal2.unused/config.toml').write_text('model = "x"\n')
+            (directory / '.codex-personal2.unused/auth.json').write_text('login')
             (directory / '.codex-personal2.unused/sessions').mkdir()
             (directory / '.codex-personal2.unused/sessions/empty.jsonl').write_text('')  # empty file: no data
             target = Path(elsewhere) / 'agy'
@@ -448,7 +449,9 @@ class MigrationTests(unittest.TestCase):
 
     def test_work_machine_stops_before_deleting_personal2_user_data(self):
         """Conversations, sessions, memory or history stop the run, nothing removed, until the override is set."""
-        for home, data in [('.claude-per2', 'projects/-home-u/session.jsonl'), ('.claude-per2', 'history.jsonl'),
+        for home, data in [('.claude-per2', 'hooks/custom.sh'), ('.claude-per2', 'settings.json'),
+                           ('.codex-personal2', 'config.toml'), ('.gemini-per2', 'unknown.txt'),
+                           ('.claude-per2', 'projects/-home-u/session.jsonl'), ('.claude-per2', 'history.jsonl'),
                            ('.claude-per2.unused', 'projects/-home-u/memory/MEMORY.md'),
                            ('.codex-personal2', 'sessions/2026/12/01/rollout.jsonl'),
                            ('.codex-personal2', 'history.jsonl'), ('.gemini-per2', 'antigravity/brain/x/task.md'),
@@ -506,10 +509,9 @@ class MigrationTests(unittest.TestCase):
                 project + '/chats/c.json', project + '/shell_history', 'checkpoint-1.json', 'x/checkpoint-tag.json',
                 'skills/mine/SKILL.md', 'commands/c.md', 'agents/a.md', 'antigravity/brain/t.md',
                 'archived_sessions/a.jsonl', 'memories/m.md']
-        # .claude.json: Claude writes it on first launch, logged in or not; tmp/bin: Gemini CLI's ripgrep cache
-        none = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'settings.json', '.credentials.json', 'config.toml',
-                'antigravity-cli/settings.json', 'tmp/loose-file', 'tmp/bin/rg', 'tmp/0abc/x', '.claude.json',
-                'sub/.claude.json', 'projects/empty.jsonl']
+        data += ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'settings.json', 'config.toml', 'hooks/custom.sh',
+                 'antigravity-cli/settings.json', 'tmp/loose-file', 'tmp/0abc/x', '.claude.json', 'sub/.claude.json', 'unknown.txt']
+        none = ['.credentials.json', 'auth.json', 'tmp/bin/rg', 'projects/empty.jsonl']
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / '.gemini-per2'
             for rel in data + none:
@@ -519,7 +521,7 @@ class MigrationTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, '-I', str(script), str(home), '--used', name + '/.gemini'],
                                         capture_output=True, text=True, check=True)
                 return json.loads(result.stdout)[0]['data']
-            self.assertEqual(len(found()), 13)  # per category; tmp/0abc/chats counts as chats, a checkpoint by its name
+            self.assertEqual(len(found()), len({rel.split('/')[0] for rel in data}))
             for rel in data:
                 (home / rel).unlink()
             self.assertEqual(found(), [])
@@ -591,23 +593,95 @@ class MigrationTests(unittest.TestCase):
         self.assertIn('agents', claude['tags'])
         self.assertNotIn('when', claude)  # runs even with codex_enabled or antigravity_enabled off
 
-    def test_codex_removes_only_the_retired_lock_install(self):
-        for target in ['legacy', 'other']:
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as name:
-                directory = Path(name)
-                legacy = directory / '.local/share/codex-cli/node_modules/.bin'
-                legacy.mkdir(parents=True)
-                (legacy / 'codex').write_text('#!/bin/sh\n')
-                other = directory / 'elsewhere/codex'
-                other.parent.mkdir()
-                other.write_text('#!/bin/sh\n')
-                link = directory / '.local/bin/codex'
+    def test_codex_cleanup_never_recursively_removes_user_files(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            notes = directory / 'Documents/notes.txt'
+            notes.parent.mkdir()
+            notes.write_text('mine')
+            run_play(directory, variables={'ansible_facts': {'user_dir': name}, 'packages_install_binaries': False,
+                                           'codex_legacy_install_dir': str(notes.parent)}, roles=['codex'])
+            self.assertEqual(notes.read_text(), 'mine')
+
+    def test_codex_retires_only_exact_link_after_successful_verification(self):
+        for case in ['skipped', 'failed', 'interrupted', 'verified', 'foreign']:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                legacy = home / '.local/share/codex-cli/node_modules/.bin/codex'
+                legacy.parent.mkdir(parents=True)
+                legacy.write_text('#!/bin/sh\necho codex-cli 0.1.0\n')
+                legacy.chmod(0o755)
+                notes = home / '.local/share/codex-cli/notes'
+                notes.write_text('mine')
+                link = home / '.local/bin/codex'
                 link.parent.mkdir(parents=True)
-                link.symlink_to(legacy / 'codex' if target == 'legacy' else other)
-                run_play(directory, variables={'ansible_facts': {'user_dir': name},
-                                               'packages_install_binaries': False}, roles=['codex'])
-                self.assertFalse((directory / '.local/share/codex-cli').exists())
-                self.assertEqual(link.is_symlink(), target == 'other')
+                link.symlink_to(notes if case == 'foreign' else legacy)
+                npm = link.with_name('npm')
+                npm.write_text('#!/bin/sh\nexit 1\n')
+                npm.chmod(0o755)
+                replacement = home / '.npm-global/bin/codex'
+                if case in ('interrupted', 'verified', 'foreign'):
+                    replacement.parent.mkdir(parents=True)
+                    replacement.write_text('#!/bin/sh\n' + ('exit 1\n' if case == 'interrupted' else 'echo codex-cli 999.0.0\n'))
+                    replacement.chmod(0o755)
+                with mock.patch.dict(os.environ, PATH=f'{link.parent}:{os.environ["PATH"]}', HOME=name):
+                    output = run_play(home, variables={'ansible_facts': {'user_dir': name, 'system': 'Linux',
+                                                                         'architecture': 'x86_64'},
+                                                       'packages_install_binaries': case != 'skipped'}, roles=['codex'])
+                self.assertEqual('WARNING: Codex CLI install failed' in output, case in ('failed', 'interrupted'))
+                self.assertEqual(link.is_symlink(), case != 'verified')
+                self.assertTrue(legacy.exists())
+                self.assertEqual(notes.read_text(), 'mine')
+
+    @unittest.skipUnless(shutil.which('npm'), 'npm required')
+    def test_codex_installs_only_archives_from_lock_offline(self):
+        # Local tarballs with a matching version, one launcher and one optional native package.
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            pin = '1.0.0'
+            launcher = '@openai/codex'
+            native = launcher + '-linux-x64'
+            root = {'name': 'fixture', 'version': pin, 'dependencies': {launcher: pin}}
+            (home / 'package.json').write_text(json.dumps(root))
+            entries = {'': root}
+            for package in (launcher, native):
+                # The lock aliases a second @openai/codex archive under the platform name.
+                meta = {'name': launcher, 'version': pin + '-linux-x64'}
+                if package == launcher:
+                    meta.update(version=pin, bin={'codex': 'cli.js'},
+                                optionalDependencies={native: 'npm:' + launcher + '@' + pin + '-linux-x64'})
+                (home / 'meta').write_text(json.dumps(meta))
+                (home / 'cli').write_text('#!/usr/bin/env node\nrequire("@openai/codex-linux-x64/package.json")\n'
+                                          'console.log("codex-cli " + require("./package.json").version)\n')
+                archive = home / (package.split('/')[1] + '.tgz')
+                with tarfile.open(archive, 'w:gz') as tar:
+                    tar.add(home / 'meta', arcname='package/package.json')
+                    tar.add(home / 'cli', arcname='package/cli.js')
+                digest = base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode()
+                entries['node_modules/' + package] = dict(meta, resolved=archive.as_uri(), optional=package == native,
+                                                         integrity='sha512-' + digest)
+            prefix = home / 'prefix'
+            env = dict(os.environ, HOME=name, npm_config_offline='true', npm_config_cache=name + '/cache',
+                       npm_config_prefix=str(prefix))
+            for bad in (launcher, native, None):
+                with self.subTest(bad=bad):
+                    packages = json.loads(json.dumps(entries))
+                    if bad:
+                        packages['node_modules/' + bad]['integrity'] = 'sha512-' + base64.b64encode(bytes(64)).decode()
+                    (home / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': packages}))
+                    result = subprocess.run([sys.executable, '-I', ROOT / 'roles/codex/files/install-codex.py',
+                                             home, prefix, 'linux-x64'], env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode == 0, bad is None, result.stderr)
+                    self.assertEqual((prefix / 'bin/codex').exists(), bad is None)
+                    if bad:
+                        self.assertIn('npm', result.stderr)
+                    else:
+                        self.assertEqual(subprocess.check_output([prefix / 'bin/codex', '--version'], env=env,
+                                                                 text=True).strip(), 'codex-cli ' + pin)
+                        installed = prefix / 'lib/node_modules/@openai/codex'
+                        (installed / 'notes').write_text('mine')
+                        subprocess.run(result.args, env=env, check=True, capture_output=True, timeout=60)
+                        self.assertEqual([p.read_text() for p in prefix.rglob('notes')], ['mine'])
 
     def test_codex_keeps_a_newer_user_update_and_the_install_matches_codex_update_hint(self):
         pin = json.loads((ROOT / 'roles/codex/files/package.json').read_text())['dependencies']['@openai/codex']
@@ -634,9 +708,8 @@ class MigrationTests(unittest.TestCase):
             self.assertNotIn('install', calls.read_text())
             self.assertNotIn('WARNING', result)
         tasks = (ROOT / 'roles/codex/tasks/main.yml').read_text()
-        self.assertIn('"@openai/codex@{{ _codex_pin }}"', tasks)
-        self.assertIn('--global', tasks)
-        self.assertIn('--ignore-scripts', tasks)
+        self.assertIn('install-codex.py', tasks)
+        self.assertIn('--ignore-scripts', (ROOT / 'roles/codex/files/install-codex.py').read_text())
         self.assertIn("codex_npm_prefix: \"{{ ansible_facts['user_dir'] }}/.npm-global\"",
                       (ROOT / 'roles/codex/defaults/main.yml').read_text())
         self.assertIn('prefix=${HOME}/.npm-global', (ROOT / 'roles/dotfiles/tasks/main.yml').read_text())

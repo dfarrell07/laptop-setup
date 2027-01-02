@@ -589,6 +589,39 @@ class RoleTaskTests(unittest.TestCase):
         self.assertNotIn('WARNING', self.run_play(self.variables()))
         self.assertTrue(self.wrapper.exists())
 
+    def test_foreign_launcher_survives_cleanup_and_reinstall(self):
+        self.wrapper.parent.mkdir(parents=True, exist_ok=True)
+        for case in ('off', 'missing', 'interrupted'):
+            with self.subTest(case=case):
+                self.wrapper.write_text('#!/bin/sh\necho mine\n')
+                self.wrapper.chmod(0o755)
+                if case == 'interrupted':
+                    self.prefix.mkdir(parents=True, exist_ok=True)
+                    (self.prefix / 'INSTALL-INCOMPLETE').touch()
+                variables = self.variables(agents_browser_cli_enabled=case != 'off')
+                if case == 'missing':
+                    variables['_browser_cli_chrome'] += '-missing'
+                output = self.run_play(variables, ok=case != 'interrupted')
+                if case == 'interrupted':
+                    self.assertIn('Refusing to replace an unmanaged launcher', output)
+                self.assertEqual(self.wrapper.read_text(), '#!/bin/sh\necho mine\n')
+
+    def test_foreign_launcher_does_not_stop_a_run_that_installs_nothing(self):
+        self.wrapper.parent.mkdir(parents=True, exist_ok=True)
+        self.wrapper.write_text('#!/bin/sh\necho mine\n')
+        self.run_play(self.variables(packages_install_binaries=False))
+        self.assertEqual(self.wrapper.read_text(), '#!/bin/sh\necho mine\n')
+
+    def test_foreign_launcher_is_not_replaced_over_an_existing_install(self):
+        self.run_play(self.variables())
+        self.wrapper.write_text('#!/bin/sh\necho mine\n')
+        output = self.run_play(self.variables(packages_install_binaries=False), ok=False)
+        self.assertIn('Refusing to replace an unmanaged launcher', output)
+        self.assertEqual(self.wrapper.read_text(), '#!/bin/sh\necho mine\n')
+        (self.prefix / 'INSTALL-INCOMPLETE').touch()  # half an install: nothing would replace the launcher
+        self.run_play(self.variables(packages_install_binaries=False))
+        self.assertEqual(self.wrapper.read_text(), '#!/bin/sh\necho mine\n')
+
     def test_without_chrome_nothing_is_installed_and_the_wrapper_goes(self):
         self.run_play(self.variables())
         self.chrome.unlink()

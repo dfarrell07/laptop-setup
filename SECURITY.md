@@ -475,8 +475,8 @@ gpg --verify collections-dist/SHA256SUMS.asc collections-dist/SHA256SUMS
 - **Antigravity CLI (agy)** — the tarball is checked against the SHA-512 in the vendor's release manifest, fetched over TLS in the
   same run; nothing in this repo pins the version or hash, so integrity rests on the vendor's manifest host and storage bucket
   (the role only requires the URL to be in that bucket).
-- **Codex CLI updates** — the role installs the committed pin (`roles/codex/files/package.json`, registry integrity checked
-  against the committed lock) only when Codex is missing or older; a newer copy from `npm install -g @openai/codex` (Codex's own
+- **Codex CLI updates** — the role installs the committed pin (`roles/codex/files/package.json`, launcher and native archives checked
+  by `npm ci` against the committed lock) only when Codex is missing or older; a newer copy from `npm install -g @openai/codex` (Codex's own
   update prompt) is kept and is not pinned.
 - **SHA256-only release binaries** — tkn, ec, operator-sdk, sops, actionlint and zizmor use pinned SHA256 checksums without signature or
   attestation checks (tkn and ec upstreams publish no Sigstore attestations; see the TODOs in

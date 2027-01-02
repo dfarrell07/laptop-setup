@@ -2693,7 +2693,7 @@ if command -v zsh &>/dev/null && [[ -f "$HOME/.zshrc" ]]; then
 fi
 if (( ${#_rc_bad[@]} == 0 )); then record "claude-remote-control" "PASS"
 else record "claude-remote-control" "WARN" "$(IFS=';'; echo "${_rc_bad[*]}")"; fi
-unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude_home2 _claude_home2_off
+unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude_home2
 # agent-getty (docs/agent-getty.md): each pair agent_getty_pairs lists runs in its tmux server, and a Claude pair's
 # daemon's status line shows Connected to Remote Control. agy runs its own daemon, and the pairs not possible yet are
 # skipped. On Linux the unit keeps tmux's sockets in $XDG_RUNTIME_DIR/tmux (agent-getty@.service), which only
@@ -2714,12 +2714,16 @@ while IFS= read -r _gp; do
   _getty_n=$((_getty_n + 1))
   if ! command -v tmux &>/dev/null; then _getty_bad+=("$_gp: tmux not installed"); _getty_other=1; continue; fi
   if ! "${_getty_tmux[@]}" tmux -L "agent-getty-$_gp" -f /dev/null has-session -t "=getty-$_gp" 2>/dev/null; then
+    if [[ $_gp == claude-personal2 ]] && $_claude_home2_off; then continue; fi
     if [[ -n $(find "$_getty_logs/agent-getty-$_gp.unavailable" -mmin -121 2>/dev/null) ]]; then
       _getty_off+=("$_gp unavailable: $(head -n 1 "$_getty_logs/agent-getty-$_gp.unavailable" 2>/dev/null || true)")
     else
       _getty_bad+=("$_gp not running (its service restarts it every 30 s; see agent-getty-$_gp.log)")
       _getty_other=1
     fi
+  elif [[ $_gp == claude-personal2 ]] && $_claude_home2_off; then
+    _getty_bad+=("$_gp still running with claude_personal2_instance_enabled off")
+    _getty_other=1
   elif [[ $_gp == claude-* ]]; then
     # agent-getty's daemon_status program, verbatim (its comment has the screens), then signin, the owner's step: a
     # login screen, or the consent question still waiting on the last line, with no error on the pane (an expired
@@ -2808,7 +2812,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   unset _mgr_bad _mgr_tmux _mgr_sums _mgr_badge _mgr_screen _mgr_born _mgr_seen
 fi
-unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs _getty_st _getty_off _getty_logs
+unset _getty_bad _getty_n _gp _getty_tmux _getty_pairs _getty_st _getty_off _getty_logs _claude_home2_off
 # agent-start (docs/agent-start.md; the baseline names it): deployed and runs. User scope on this host only, and only
 # ever WARN: a --container run does not see the host's home.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then

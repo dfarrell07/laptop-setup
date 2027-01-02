@@ -9,15 +9,36 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-issue"
     mode: "0755"
 
-- name: Ensure the folders for agent-issue's files
+- name: Ensure the folder for agent-issue's configuration
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup"
     state: directory
     mode: "0700"
-  loop:
-    - "{{ ansible_facts['user_dir'] }}/.config/laptop-setup"
-    - "{{ agent_monitor_dir }}"
-    - "{{ agent_monitor_dir }}/.claude"
+
+# A file that differs (an older shipped copy, or a local edit) is saved beside the new one.
+- name: Install the agent monitor for an enabled manager
+  when: agent_issue_enabled | bool and _manager_on
+  vars:
+    _monitor_files:
+      - {src: agent-monitor/CLAUDE.md, dest: "{{ agent_monitor_dir }}/CLAUDE.md"}
+      - {src: agent-monitor/settings.local.json, dest: "{{ agent_monitor_dir }}/.claude/settings.local.json"}
+  block:
+    - name: Ensure the monitor folders exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ agent_monitor_dir }}"
+        - "{{ agent_monitor_dir }}/.claude"
+
+    - name: Deploy the monitor instructions and permissions
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0600"
+        backup: true
+      loop: "{{ _monitor_files }}"
 
 - name: Write agent-issue's configuration
   ansible.builtin.copy:
@@ -28,14 +49,8 @@
     dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-issue.json"
     mode: "0600"
 
-- name: Deploy the developer agents' posture and the monitor's folder
+- name: Deploy the developer agents' posture
   ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ item.dest }}"
+    src: agent-issue-posture.json
+    dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-issue-posture.json"
     mode: "0600"
-  loop:
-    - {src: agent-issue-posture.json, dest: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/agent-issue-posture.json"}
-    - {src: agent-monitor/CLAUDE.md, dest: "{{ agent_monitor_dir }}/CLAUDE.md"}
-    - {src: agent-monitor/settings.local.json, dest: "{{ agent_monitor_dir }}/.claude/settings.local.json"}
-  loop_control:
-    label: "{{ item.dest | basename }}"

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for roles/claude/files/claude-project-modes.py (temp dirs and temp git repos only)."""
+import fcntl
 import json
 import os
+import shutil
 from pathlib import Path
 import plistlib
 import subprocess
@@ -47,15 +49,54 @@ class ProjectModeTests(unittest.TestCase):
         self.git(repo, 'commit', '-qm', 'init')
         return repo
 
-    def run_helper(self, action, *extra):
+    def run_helper(self, action, *extra, timeout=60):
         result = subprocess.run([sys.executable, '-I', str(HELPER), action, '--root', str(self.root),
                                  '--unit-dir', str(self.units), '--agent-dir', str(self.agents),
                                  '--exclude-file', str(self.home / 'exclude'), *extra],
-                                capture_output=True, text=True, env=self.env, timeout=60)
+                                capture_output=True, text=True, env=self.env, timeout=timeout)
         return result.returncode, json.loads(result.stdout)
 
     def local(self, repo):
         return json.loads((repo / '.claude/settings.local.json').read_text())
+
+    def test_failed_write_keeps_the_original_and_a_deleted_folder_ends_the_record(self):
+        repo = self.repo('retry', local={'permissions': {'defaultMode': 'plan'}})
+        self.run_helper('--apply', '--mode', 'bypassPermissions')
+        record = next((self.home / '.local/state/laptop-setup/project-modes').iterdir())
+        (repo / '.claude').chmod(0o500)  # the settings write of the next switch fails
+        self.addCleanup(lambda: (repo / '.claude').is_dir() and (repo / '.claude').chmod(0o700))
+        self.assertNotEqual(self.run_helper('--apply', '--mode', 'default')[0], 0)
+        self.assertEqual(json.loads(record.read_text()), {'previous': 'plan', 'managed': 'bypassPermissions'})
+        (repo / '.claude').chmod(0o700)
+        # Killed between the two writes: the record is pending, the settings unchanged.
+        record.write_text(json.dumps({'previous': 'plan', 'managed': 'default', 'replacing': 'bypassPermissions'}))
+        self.run_helper('--apply', '--disabled')
+        self.assertEqual(self.local(repo)['permissions']['defaultMode'], 'plan')
+        # Killed after the settings write: the retry ends the switch, so a later choice of the old mode is the user's.
+        self.run_helper('--apply', '--mode', 'bypassPermissions')
+        record.write_text(json.dumps({'previous': 'plan', 'managed': 'bypassPermissions', 'replacing': 'default'}))
+        self.run_helper('--apply', '--mode', 'bypassPermissions')
+        self.assertEqual(json.loads(record.read_text()), {'previous': 'plan', 'managed': 'bypassPermissions'})
+        # Killed during a first override: there was no key, and nothing to restore.
+        record.write_text(json.dumps({'previous': None, 'managed': 'bypassPermissions'}))
+        (repo / '.claude/settings.local.json').unlink()
+        self.assertEqual(self.run_helper('--apply', '--disabled')[0], 0)
+        self.assertFalse(record.exists())
+        self.run_helper('--apply', '--mode', 'bypassPermissions')
+        shutil.rmtree(repo / '.claude')
+        self.assertEqual(self.run_helper('--apply', '--disabled')[0], 0)
+        self.assertFalse(record.exists())
+
+    def test_an_apply_waits_for_the_one_running(self):
+        repo = self.repo('r', local={'permissions': {'defaultMode': 'plan'}})
+        state = self.home / '.local/state/laptop-setup'
+        state.mkdir(parents=True)
+        with open(state / 'project-modes.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.run_helper('--apply', timeout=3)
+            self.assertEqual(self.local(repo)['permissions']['defaultMode'], 'plan')
+        self.assertEqual(self.run_helper('--apply')[0], 0)
 
     def test_clean_machine_passes(self):
         self.repo('plain')
@@ -81,6 +122,36 @@ class ProjectModeTests(unittest.TestCase):
         self.assertEqual(self.run_helper('--check'), (0, {'changed': [], 'problems': []}))
         self.assertEqual(self.run_helper('--apply'), (0, {'changed': [], 'problems': []}))  # idempotent
 
+    def test_release_only_unchanged_managed_modes(self):
+        for action in ('exclude', 'disable'):
+            with self.subTest(action=action):
+                repo = self.repo(action, mode='plan')
+                prior = self.repo(action + '-prior', local={'permissions': {'defaultMode': 'acceptEdits'}})
+                edited = self.repo(action + '-edited', mode='plan')
+                self.assertEqual(self.run_helper('--apply')[0], 0)
+                self.assertEqual(self.local(repo)['permissions']['defaultMode'], 'bypassPermissions')
+                (edited / '.claude/settings.local.json').write_text('{"permissions":{"defaultMode":"plan"}}')
+                args = []
+                if action == 'exclude':
+                    (self.home / 'exclude').write_text('\n'.join(map(str, (repo, prior, edited))))
+                else:
+                    args = ['--disabled']
+                self.assertEqual(self.run_helper('--apply', '--mode', 'default', *args)[0], 0)
+                self.assertNotIn('defaultMode', self.local(repo).get('permissions', {}))
+                self.assertEqual(self.local(prior)['permissions']['defaultMode'], 'acceptEdits')
+                self.assertEqual(self.local(edited)['permissions']['defaultMode'], 'plan')
+
+    def test_release_survives_unreadable_settings_and_preserves_other_keys(self):
+        repo = self.repo('damaged', mode='plan')
+        self.assertEqual(self.run_helper('--apply')[0], 0)
+        path = repo / '.claude/settings.local.json'
+        data = self.local(repo)
+        path.write_text('{')
+        self.assertEqual(self.run_helper('--apply', '--disabled')[0], 1)
+        path.write_text(json.dumps(dict(data, custom=True)))
+        self.assertEqual(self.run_helper('--apply', '--disabled')[0], 0)
+        self.assertEqual(self.local(repo), {'permissions': {}, 'custom': True})
+
     def test_local_mode_alone_is_overridden(self):
         repo = self.repo('r', local={'permissions': {'defaultMode': 'plan'}})
         rc, _ = self.run_helper('--apply')
@@ -93,6 +164,13 @@ class ProjectModeTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('not git-ignored', out['problems'][0])
         self.assertFalse((repo / '.claude/settings.local.json').exists())
+
+    def test_release_restores_without_an_ignore_rule(self):
+        repo = self.repo('r', local={'permissions': {'defaultMode': 'plan'}})
+        self.run_helper('--apply', '--mode', 'bypassPermissions')
+        (repo / '.gitignore').write_text('')
+        self.run_helper('--apply', '--disabled')
+        self.assertEqual(self.local(repo)['permissions']['defaultMode'], 'plan')
 
     def test_worktrees_are_covered(self):
         repo = self.repo('r', mode='acceptEdits')

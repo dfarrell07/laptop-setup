@@ -58,7 +58,8 @@ manager.
 - Config per machine, `agent_getty_pairs` in `config.yml` (default `[]`, off). Linux work laptop: `[claude/personal,
   codex/work, codex/personal, agy/personal]`. Mac: `[claude/personal, claude/personal2, codex/personal,
   agy/personal]`. A pair from "Not possible yet" below is skipped with a warning; anything else fails provisioning,
-  and so does a personal2 pair on a `profile: work` machine.
+  and so does a personal2 pair on a `profile: work` machine. On personal machines, setting
+  `claude_personal2_instance_enabled: false` stops the `claude/personal2` daemon on both platforms even if the pair remains listed.
 - The status bar's agent field counts these daemons with every other running agent, split by provider, each with its number
   (`Claude 2 Codex 1 Gemini 1`, shortened to `CLD 2 CDX 1 AGY 1` or `2/1/1` on a narrow bar; `AI 0` when there are none): right
   after boot it shows one Claude for the machine manager, one more for each `claude/*` pair, a Codex for each `codex/*` pair

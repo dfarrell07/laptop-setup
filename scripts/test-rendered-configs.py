@@ -4793,6 +4793,34 @@ class MacTaskTests(unittest.TestCase):
                                      'Contents/MacOS/AeroSpace': 0o755, 'Contents/Info.plist': 0o644})
             self.assertEqual(outside.stat().st_mode & 0o777, 0o600)  # the link's target is untouched
 
+    def test_queue_units_pass_custom_map_to_poller(self):
+        import plistlib
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.filters['regex_replace'] = lambda value, pattern, repl='': re.sub(pattern, repl, value)
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            runtime = home / '.claude-alt'
+            runtime.mkdir()
+            (runtime / 'queue-repos.conf').touch()
+            for tool in ('gh', 'gitleaks', 'flock', 'timeout'):
+                (home / tool).write_text('#!/bin/sh\nexit 0\n')
+                (home / tool).chmod(0o700)
+            variables = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+            variables.update(ansible_facts={'user_dir': name}, ansible_managed='test', claude_queue_repo='u/tasks',
+                             claude_queue_host_label='host', claude_queue_allowed_authors=['u'], dotfiles_github_user='u',
+                             dotfiles_homebrew_prefix='/opt/homebrew', claude_runtime_config_dir=str(runtime))
+            for kind in ('service', 'plist'):
+                with self.subTest(kind=kind):
+                    text = env.from_string((ROOT / f'roles/claude/templates/claude-queue.{kind}.j2').read_text()).render(variables)
+                    values = (plistlib.loads(text.encode())['EnvironmentVariables'] if kind == 'plist' else
+                              dict(line[12:].strip('"').split('=', 1) for line in text.splitlines() if line.startswith('Environment=')))
+                    poller = ROOT / 'roles/claude/files/claude-queue-poller.sh'
+                    result = subprocess.run(['bash', poller], env={**values, 'HOME': name, 'XDG_RUNTIME_DIR': name,
+                                            'CLAUDE_QUEUE_LOG_DIR': name, 'PATH': name + ':' + os.environ['PATH']},
+                                            cwd=name, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(values['CLAUDE_QUEUE_REPO_CONFIG'], str(runtime / 'queue-repos.conf'))
+
     def test_claude_queue_job_is_not_throttled_as_background(self):
         """The queue poller runs real agent work under a timeout: launchd's Background type would throttle it."""
         import plistlib
@@ -4802,6 +4830,7 @@ class MacTaskTests(unittest.TestCase):
             ansible_facts={'user_dir': '/Users/u'}, ansible_managed='test', claude_bin_path='/Users/u/.local/bin/claude',
             claude_log_dir='/Users/u/.local/state/claude/logs', claude_queue_allowed_authors=['u'],
             claude_queue_config_dir='/Users/u/.config/claude', claude_queue_host_label='mac',
+            claude_runtime_config_dir='/Users/u/.claude-alt',
             claude_queue_max_issues_per_run=5, claude_queue_max_turns=50, claude_queue_poll_interval_sec=120,
             claude_queue_poller_path='/Users/u/.local/bin/claude-queue-poller', claude_queue_repo='u/tasks',
             claude_queue_timeout=1800, dotfiles_github_user='u', dotfiles_homebrew_prefix='/opt/homebrew')
@@ -4832,7 +4861,7 @@ class MacTaskTests(unittest.TestCase):
             'roles/claude/templates/claude-queue.plist.j2': {**common, 'dotfiles_github_user': 'u',
                 'dotfiles_homebrew_prefix': '/opt/homebrew', 'claude_queue_poller_path': '/a&b',
                 'claude_queue_poll_interval_sec': 60, 'claude_queue_repo': 'u/tasks', 'claude_bin_path': '/claude',
-                'claude_queue_config_dir': '/config', 'claude_queue_max_turns': 5, 'claude_queue_timeout': 60,
+                'claude_runtime_config_dir': '/runtime&dir', 'claude_queue_config_dir': '/config', 'claude_queue_max_turns': 5, 'claude_queue_timeout': 60,
                 'claude_queue_host_label': 'h', 'claude_queue_max_issues_per_run': 1, 'claude_log_dir': '/logs',
                 'claude_queue_allowed_authors': []},
             'roles/common/templates/launchd-launcher.plist.j2': common,

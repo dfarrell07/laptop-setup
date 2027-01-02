@@ -3927,6 +3927,26 @@ class RoleAndSmokeTests(unittest.TestCase):
                                 cwd=folder, env=env, capture_output=True, text=True, check=True)
         return result.stdout.strip()
 
+    def test_monitor_files_are_backed_up_before_replacement(self):
+        role = {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': 'agent_issue'}}
+        for enabled, manager in [(False, False), (True, False), (False, True), (True, True)]:
+            with self.subTest(enabled=enabled, manager=manager), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                (home / '.local/bin').mkdir(parents=True)
+                monitor = home / 'src/agent-monitor'
+                (monitor / '.claude').mkdir(parents=True)
+                files = [monitor / 'CLAUDE.md', monitor / '.claude/settings.local.json']
+                for path in files:
+                    path.write_text('mine')
+                result = play(home, [role], {'ansible_facts': {'user_dir': name}, '_manager_on': manager,
+                                             'agent_issue_enabled': enabled})
+                self.assertEqual(result.returncode, 0, result.stdout[-1500:])
+                installed = enabled and manager
+                self.assertEqual([p.read_text() == 'mine' for p in files], [not installed] * 2)
+                for path in files:
+                    backups = [p.read_text() for p in path.parent.glob(path.name + '.*~')]
+                    self.assertEqual(backups, ['mine'] if installed else [])
+
     def test_the_role_installs_agent_issue_its_configuration_the_posture_and_the_monitors_folder(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
@@ -4342,6 +4362,15 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertFalse((home / '.local/share/agent-manager').is_symlink())
             self.assertFalse((home / '.local/share/agentd').exists())
 
+    def test_headless_macos_migration_has_no_gui_jobs(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/bin').mkdir(parents=True)
+            stubs = self.stub_service_managers(name, 'exit 1', 'exit 112')
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
+            self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+            self.assertNotIn('bootout', (Path(name) / 'launchctl.log').read_text())
+
     def test_macos_unloads_the_old_jobs_and_stops_when_one_stays_loaded(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
@@ -4359,7 +4388,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
 
     def test_macos_moves_nothing_when_launchd_cannot_say_whether_a_job_is_loaded(self):
-        """Only `could not find service` (113) is an absent job: a failed query (no such domain, a busy launchd) says nothing."""
+        """An absent domain or job is safe. Other query failures leave the job state unknown."""
         for look in ('first', 'after the unload'):
             with self.subTest(look), tempfile.TemporaryDirectory() as name:
                 home = Path(name) / 'home'

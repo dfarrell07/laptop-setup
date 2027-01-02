@@ -9,7 +9,7 @@ the existing file or the policy is not a JSON object.
 
 Merge rules: user keys are kept; permissions.deny is the de-duplicated union
 (policy entries first, retired policy entries dropped); permissions.allow/ask stay the user's; hooks keep the user's
-entries and replace earlier managed ones (a hook running the same script as a policy hook); every other policy
+entries and replace earlier managed commands with matching event and matcher. Every other policy
 key (sandbox, enableAllProjectMcpServers, crossSessionInbound, env keys) overrides
 the user's value, merging dictionaries recursively. --defaults (plugin declarations, remoteControlAtStartup)
 only adds absent keys, absent marketplace or plugin entries and an entry's absent keys (autoUpdate), so a
@@ -18,6 +18,7 @@ user's value, including a disabled plugin or a marketplace's own source, is neve
 """
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -66,26 +67,33 @@ def fill_missing(base, defaults, depth=3):
     return result
 
 
-def hook_script(hook):
-    """The script a hook command runs (its last word), or None (not a dict, empty, unbalanced quotes: the user's)."""
-    try:
-        return shlex.split(hook.get('command', ''))[-1]
-    except (AttributeError, IndexError, ValueError):
+def hook_command(hook):
+    """Match whole commands, including older python3 invocations of the very same script."""
+    if not isinstance(hook, dict) or hook.get('type') != 'command' or not isinstance(hook.get('command'), str):
         return None
+    try:
+        words = shlex.split(hook['command'])
+    except ValueError:
+        return None
+    if words[:-1] in (['python3'], ['python3', '-I'], ['/usr/bin/python3'], ['/usr/bin/python3', '-I']):
+        return ('python3', words[-1])
+    return tuple(words) or None
 
 
 def merge_hooks(current, policy_hooks):
-    """Per event: the user's matcher groups without earlier copies of the policy's hooks (same script), then the
-    policy's groups. A group left with no hooks is dropped; anything else is kept as it is."""
+    """Keep user groups, replace matching policy commands, and drop groups emptied by the replacement."""
     result = dict(current) if isinstance(current, dict) else {}
     for event, groups in policy_hooks.items():
-        managed = {hook_script(h) for g in groups for h in g.get('hooks', [])} - {None}
+        managed = {(g.get('matcher'), hook_command(h)) for g in groups for h in g.get('hooks', [])}
         existing = result.get(event)
         existing = [existing] if isinstance(existing, dict) else existing  # one group written without its list
+        existing = existing if isinstance(existing, list) else []
         kept = []
-        for group in existing if isinstance(existing, list) else []:
-            if isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']:
-                hooks = [h for h in group['hooks'] if hook_script(h) not in managed]
+        for group in existing:
+            if (isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']
+                    and isinstance(group.get('matcher'), (str, type(None)))):
+                matcher = group.get('matcher')
+                hooks = [h for h in group['hooks'] if (matcher, hook_command(h)) not in managed]
                 if not hooks:
                     continue
                 group = dict(group, hooks=hooks)

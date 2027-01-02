@@ -1639,6 +1639,12 @@ class CatalogPathTests(unittest.TestCase):
                 for match in cls.patterns[path]:
                     cls.owners.setdefault(match, set()).add(chunk)
 
+    def test_agent_chunks_track_preflight_inputs(self):
+        for chunk in ('agents', 'agents_swarm', 'delegate_cron'):
+            for script in ('parse-config.py', 'rollout.py', 'verify-ansible-args.sh', 'secret-vars.json'):
+                with self.subTest(chunk=chunk, script=script):
+                    self.assertIn(chunk, self.owners.get('scripts/' + script, set()))
+
     def test_every_chunk_has_paths_that_match_tracked_files(self):
         for chunk, entry in self.catalog.items():
             with self.subTest(chunk=chunk):

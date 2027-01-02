@@ -2312,8 +2312,9 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             marks = home / 'Library/Logs'  # IS_LINUX=false: agent-getty's macOS log folder
             marks.mkdir(parents=True)
 
-            def run(pairs, up, screen=connected, tail=0):
+            def run(pairs, up, screen=connected, tail=0, disabled=False):
                 script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nIS_LINUX=false\n'
+                          f'_claude_home2_off={str(disabled).lower()}\n'
                           f'_getty_pairs=$(printf "%s\\n" {pairs})\n' + source[start:end])
                 return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], capture_output=True, text=True,
                                       env=dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', UP=up, HOME=str(home),
@@ -2321,6 +2322,8 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run('', ''), 'agent-getty PASS no pairs in agent_getty_pairs')
             self.assertEqual(run('claude/personal codex/personal agy/personal', 'claude-personal codex-personal'),
                              'agent-getty PASS')  # agy runs its own daemon
+            self.assertEqual(run('claude/personal2', '', disabled=True), 'agent-getty PASS')
+            self.assertIn('WARN claude-personal2 still running', run('claude/personal2', 'claude-personal2', disabled=True))
             out = run('claude/personal codex/personal', 'claude-personal')
             self.assertTrue(out.startswith('agent-getty WARN codex-personal not running'), out)
             out = run('claude/personal', 'claude-personal', 'Enable Remote Control? (y/n)')
