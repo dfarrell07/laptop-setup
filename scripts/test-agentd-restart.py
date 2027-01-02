@@ -254,6 +254,20 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(mode, 'plan', out.stderr)
         self.assertLess(int(peak), 3 * TAIL)  # a block and its copies, not the 10 blocks of the record
 
+    def test_a_slow_listing_cannot_carry_a_marker_past_its_hour(self):
+        probe = ('import importlib.util, sys\n'
+                 'spec = importlib.util.spec_from_file_location("agentd_restart", sys.argv[1])\n'
+                 'module = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n'
+                 'clock = [1000.0]\n'
+                 'def listing(failed):\n    clock[0] += 5  # the listing takes 5 s\n    return [{"id": "x", "pid": 1}]\n'
+                 'marker = {"at": 1000.0 - 3598, "session_id": "x", "pid": 1}\n'
+                 'try:\n    module.check(marker, listing, lambda: clock[0])\n'
+                 'except module.Gone as why:\n    print("gone", why)\n'
+                 'except Exception as why:\n    print("other", type(why).__name__)\n')
+        out = subprocess.run([sys.executable, '-I', '-c', probe, str(SCRIPT)], capture_output=True, text=True, timeout=60,
+                             env=dict(os.environ, HOME=str(self.home)))
+        self.assertEqual(out.stdout.split()[:1], ['gone'], out.stdout + out.stderr)
+
     def test_a_record_nested_too_deep_to_read_is_a_refusal_not_a_crash(self):
         meta = self.home / '.local/state/agent-start' / NAME / 'meta'
         meta.write_text(f'pair=claude/personal\nstart={self.cwd}\nmode=auto\n')

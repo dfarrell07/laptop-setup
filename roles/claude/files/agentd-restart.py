@@ -179,14 +179,16 @@ class IncompleteListing(Refused):
     """Another account may still have the marker's process."""
 
 
-def check(marker, list_records, now):
+def check(marker, list_records, clock):
     """The live record MARKER still describes, else Gone (give up) or Refused (leave it for a later run)."""
+    failed = []
+    records = list_records(failed)
+    now = clock()  # after the listing: a slow one must not carry the marker past its hour
     if now - marker["at"] >= MARKER_MAX_AGE:
         raise Gone("the marker is over an hour old")
     if now - marker["at"] < MARKER_MIN_AGE:
         raise Refused("the marker was only just written")
-    failed = []
-    found = [r for r in list_records(failed) if r["id"] == marker["session_id"]]
+    found = [r for r in records if r["id"] == marker["session_id"]]
     if failed and not any(r["pid"] == marker["pid"] for r in found):
         raise IncompleteListing("an account could not be listed")
     if len(found) > 1:  # the same conversation id listed on two accounts: the marker's own pid says which (none: it ended)
@@ -425,7 +427,7 @@ def process(path, opts, ledger, only):
     label = recover.clean(marker["session_name"]) or marker["session_id"]
     try:
         ledger.allowed(marker["handoff"], time.time())
-        record = check(marker, opts.records, time.time())
+        record = check(marker, opts.records, time.time)
         session = target(marker, record, opts)
     except Gone as why:
         lost = None if opts.dry_run else discard(path, claim, marker)
@@ -452,7 +454,7 @@ def process(path, opts, ledger, only):
         os.utime(claim)  # the claim's age starts now, not at the marker's
         # before the check for turns: agent-start refuses if the transcript grew after this
         size = os.path.getsize(marker["transcript"])
-        record = check(marker, opts.records, time.time())
+        record = check(marker, opts.records, time.time)
         session = target(marker, record, opts)
         ledger.allowed(marker["handoff"], time.time())
     except IncompleteListing as why:
