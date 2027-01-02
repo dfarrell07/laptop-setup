@@ -594,6 +594,15 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn('resume Other', ' '.join(self.calls()))
         self.assertEqual(json.loads(ledger.read_text())[str(self.handoff.with_name('other.md'))]['pending']['session'], 'Other')
 
+    def test_timer_keeps_marker_when_own_listing_fails(self):
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        self.listed(self.session(pid=self.ended() + 100000), home='.claude-per2')
+        (self.home / 'agents-.claude.json').write_text('not json')
+        marker = self.marker()
+        result = self.run_it()
+        self.assertTrue(marker.exists(), result.stdout)
+        self.assertEqual(self.calls(), [])
+
     def test_the_same_conversation_id_on_two_accounts_still_restarts_the_one_whose_marker_it_is(self):
         (self.home / '.claude-per2/sessions').mkdir(parents=True)
         self.fresh()
