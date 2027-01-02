@@ -1224,11 +1224,10 @@ def standing(handoff, entries, manager_dir):
         if not isinstance(entry, dict) or entry.get("kind") != "interactive":
             continue
         name, cwd = entry.get("name"), entry.get("cwd")
-        if not isinstance(name, str) or not isinstance(cwd, str) or not TITLE.fullmatch(name.strip()) or len(name.split()) > 4:
+        if not isinstance(name, str) or not isinstance(cwd, str) or not TITLE.fullmatch(name) or len(name.split()) > 4:
             continue
         if os.path.realpath(cwd) == skip:
             continue
-        name = name.strip()
         # a session the user named keeps its handoff under (name, folder it started in); any other under its checkout.
         # The checkout's handoff is another session's when the named one exists, so it counts only when there is no named one
         for owner in ((name, cwd), None):
@@ -1281,7 +1280,11 @@ def main(argv):
             store.data["pending"] = pending
             store.save()
         for key, value in sorted(pending.items(), key=lambda item: (item[1]["name"], item[0])):
-            print(nudge_id(key) + " " + UNSAFE.sub("_", value["name"]))
+            name = value["name"]
+            if UNSAFE.search(name) or name != name.strip():
+                say("skipping " + nudge_id(key) + ": cannot show the title unchanged")
+                continue
+            print(nudge_id(key) + " " + name)
     elif mode == "done":  # ID...: every account's entry with that id
         ids = argv[2:]
         if not ids or not all(ID.fullmatch(i) for i in ids):
