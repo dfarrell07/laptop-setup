@@ -6433,6 +6433,27 @@ esac
         self.assertIn('ended before it had run 5 seconds', failed.stderr)
         self.assertTrue((self.state() / S / 'revive-try').exists())
 
+    def test_revive_exit_marker_requires_a_readable_signal_status(self):
+        self.kept()
+        self.reboot()
+        marker = self.state() / S / 'exited'
+        for status, revive in (('13x', False), ('', False), ('0', False), ('137', True),
+                               (str(128 + signal.SIGXCPU), True), ('255', False)):
+            with self.subTest(status=status):
+                marker.write_text(status + '\n')
+                preview = self.start('revive', '--dry-run')
+                self.assertEqual(preview.stdout, f'would revive {S}\n' if revive else '')
+        marker.write_text('0\n')
+        marker.chmod(0)
+        try:
+            if os.access(marker, os.R_OK):
+                self.skipTest('this runner can read a file with no permissions')
+            preview = self.start('revive', '--dry-run')
+            self.assertEqual(preview.stdout, '')
+            self.assertIn('cannot read', preview.stderr)
+        finally:
+            marker.chmod(0o600)
+
     def test_revive_leaves_a_session_the_owner_quit_and_one_without_keep(self):
         self.kept()
         subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)

@@ -3016,10 +3016,16 @@ kept() { [ "$(meta_get "$STATE/$1" keep)" = 1 ] && valid_sdir "$STATE/$1"; }
 cut_off() {
 	[ ! -e "$STATE/$1/parked" ] && [ ! -f "$RESULTS/$1.md" ] || return 1
 	[ ! -e "$STATE/$1/revive-try" ] || return 0
-	case $(cat "$STATE/$1/exited" 2>/dev/null) in
-	'' | 129 | 13? | 14?) return 0 ;;
+	local marker=$STATE/$1/exited rc
+	[ -e "$marker" ] || [ -L "$marker" ] || return 0
+	[ -f "$marker" ] && rc=$(cat "$marker" 2>/dev/null) || { echo "cannot read $marker" >&2; return 1; }
+	case $rc in
+	[0-9] | [1-9][0-9]) return 1 ;;
+	[12][0-9][0-9]) ;;
+	*) echo "invalid exit status in $marker" >&2; return 1 ;;
 	esac
-	return 1
+	# Bash names only signals available on this platform.
+	[ "$rc" -gt 128 ] && [ "$rc" -le 255 ] && [ -n "$(kill -l "$((rc - 128))" 2>/dev/null)" ]
 }
 
 revive() {
