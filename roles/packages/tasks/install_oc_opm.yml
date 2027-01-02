@@ -22,8 +22,18 @@
     - name: Check if kubectl exists
       ansible.builtin.stat:
         path: /usr/local/bin/kubectl
+        checksum_algorithm: sha256
       register: packages_kubectl_stat
       check_mode: false
+
+    - name: Check if kubectl runs
+      ansible.builtin.command:
+        cmd: /usr/local/bin/kubectl version --client
+      register: packages_kubectl_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: packages_kubectl_source == 'ocp'
 
     - name: Read kubectl source marker
       ansible.builtin.command:
@@ -33,6 +43,15 @@
       changed_when: false
       check_mode: false
 
+    - name: Read kubectl OCP version marker
+      ansible.builtin.command:
+        cmd: cat /var/lib/ansible-packages/kubectl-ocp-version
+      register: packages_kubectl_ocp_marker
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: packages_kubectl_source == 'ocp'
+
     - name: Report check mode skips oc and kubectl install at {{ packages_oc_version }}
       ansible.builtin.debug:
         msg: "CHECK MODE: oc and kubectl {{ packages_oc_version }} would be downloaded, verified and installed; not simulated."
@@ -41,10 +60,15 @@
         - >-
           packages_oc_check.rc != 0 or
           (packages_oc_check.stdout | regex_findall('Client Version: (\d+\.\d+\.\d+[^\s]*)') + [''])[0] != packages_oc_version or
-          not packages_kubectl_stat.stat.exists or
           (packages_kubectl_source == 'ocp' and
-          (packages_kubectl_source_marker.rc != 0 or
-          packages_kubectl_source_marker.stdout | trim != 'ocp'))
+          (not packages_kubectl_stat.stat.exists or
+          (packages_kubectl_check.rc | default(1)) != 0 or
+          'Client Version:' not in (packages_kubectl_check.stdout | default('')) or
+          packages_kubectl_source_marker.rc != 0 or
+          packages_kubectl_source_marker.stdout | trim != 'ocp' or
+          (packages_kubectl_ocp_marker.rc | default(1)) != 0 or
+          (packages_kubectl_ocp_marker.stdout | default('') | trim) !=
+          packages_oc_version ~ ' ' ~ (packages_kubectl_stat.stat.checksum | default(''))))
 
     - name: Oc + kubectl present at {{ packages_oc_version }}
       when:
@@ -52,10 +76,15 @@
         - >-
           packages_oc_check.rc != 0 or
           (packages_oc_check.stdout | regex_findall('Client Version: (\d+\.\d+\.\d+[^\s]*)') + [''])[0] != packages_oc_version or
-          not packages_kubectl_stat.stat.exists or
           (packages_kubectl_source == 'ocp' and
-          (packages_kubectl_source_marker.rc != 0 or
-          packages_kubectl_source_marker.stdout | trim != 'ocp'))
+          (not packages_kubectl_stat.stat.exists or
+          (packages_kubectl_check.rc | default(1)) != 0 or
+          'Client Version:' not in (packages_kubectl_check.stdout | default('')) or
+          packages_kubectl_source_marker.rc != 0 or
+          packages_kubectl_source_marker.stdout | trim != 'ocp' or
+          (packages_kubectl_ocp_marker.rc | default(1)) != 0 or
+          (packages_kubectl_ocp_marker.stdout | default('') | trim) !=
+          packages_oc_version ~ ' ' ~ (packages_kubectl_stat.stat.checksum | default(''))))
       block:
         - name: Create temporary directory for oc download
           ansible.builtin.tempfile:
@@ -121,10 +150,30 @@
           become: true
           tags: [become]
 
+        - name: Stat installed OCP kubectl digest
+          ansible.builtin.stat:
+            path: /usr/local/bin/kubectl
+            checksum_algorithm: sha256
+          register: _packages_kubectl_installed
+          when:
+            - packages_kubectl_source == 'ocp'
+            - "'kubectl' in _oc_binaries_to_extract"
+
         - name: Write kubectl source marker when kubectl extracted from OCP
           ansible.builtin.copy:
             content: "{{ packages_kubectl_source }}"
             dest: /var/lib/ansible-packages/kubectl-source
+            mode: "0644"
+          become: true
+          tags: [become]
+          when:
+            - packages_kubectl_source == 'ocp'
+            - "'kubectl' in _oc_binaries_to_extract"
+
+        - name: Write OCP version and digest marker for kubectl
+          ansible.builtin.copy:
+            content: "{{ packages_oc_version }} {{ _packages_kubectl_installed.stat.checksum }}"
+            dest: /var/lib/ansible-packages/kubectl-ocp-version
             mode: "0644"
           become: true
           tags: [become]

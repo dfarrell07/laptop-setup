@@ -40,6 +40,20 @@ class GoChecksumTests(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertFalse(policy.go_checksum_exceptions_safe(pattern, TOOLS))
 
+    def test_installed_modules_any_host_and_project_subdomains_are_rejected(self):
+        tools = TOOLS + ['honnef.co/go/tools/cmd/staticcheck@v0.8.1', 'code.example.org/team/tool@v1.0.0']
+        for pattern in ['honnef.co', 'honnef.co/*', 'honnef.co/go/tools', '*.co',
+                        '*.golang.org', 'google.golang.org', 'google.golang.org/protobuf',
+                        'code.example.org', '*.example.org', 'code.example.org/team',
+                        'foo.golang.o*g', 'vendor*.k8s.*',
+                        'vendor*golang.org', 'foo.*org', 'vendor*k8s.*']:
+            with self.subTest(pattern=pattern):
+                self.assertFalse(policy.go_checksum_exceptions_safe(pattern, tools))
+        for pattern in ['other.example.org', 'code.example.org/other', '*.corp.co',
+                        '*.redhat.com', 'corp.invalid/', 'github.com/private-owner']:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(policy.go_checksum_exceptions_safe(pattern, tools))
+
     def test_public_project_dependencies_remain_protected(self):
         for pattern in ['golang.org/x/mod', 'k8s.io/apimachinery', 'sigs.k8s.io/json',
                         'mvdan.cc/xurls/v2', 'gopkg.in/yaml.v3']:
@@ -87,19 +101,23 @@ class GoToolGuardTests(unittest.TestCase):
             'subctl': ('x: go1.26.0\n\tpath\tgithub.com/submariner-io/subctl/cmd\n'
                        '\tmod\tgithub.com/submariner-io/subctl\tv0.24.0\th1:x=\n'),
             'stern': 'x: go1.24.9\n\tpath\tgithub.com/stern/stern\n\tmod\tgithub.com/stern/stern\tv1.34.0\th1:x=\n',
+            'gci': 'x: go1.25.3\n\tpath\tgithub.com/daixiang0/gci\n\tmod\tgithub.com/daixiang0/gci\tv0.14.0\th1:x=\n',
         }
         tools = ['mvdan.cc/gofumpt@v0.11.0',  # current
                  'github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2',  # outdated
                  'github.com/submariner-io/subctl/cmd@v0.24.0',  # current (newer Go is fine), installed as subctl
                  'golang.org/x/tools/gopls@v0.23.0',  # not installed
-                 'github.com/stern/stern@v1.34.0']  # current pin, built by a Go older than the toolchain
+                 'github.com/stern/stern@v1.34.0',  # current pin, built by a Go older than the toolchain
+                 'github.com/daixiang0/gci@v0.14.0']  # current build info, but missing execute bit
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
             (home / 'go/bin').mkdir(parents=True)
             stubs = home / 'stubs'
             stubs.mkdir()
             for tool, text in info.items():
-                (home / 'go/bin' / tool).write_text(text)
+                path = home / 'go/bin' / tool
+                path.write_text(text)
+                path.chmod(0o644 if tool == 'gci' else 0o755)
             (stubs / 'go').write_text('#!/bin/sh\n[ "$1 $2" = "env GOVERSION" ] && exec echo go1.25.3-X:nodwarf5\n'
                                       '[ "$1 $2" = "version -m" ] && [ -f "$3" ] && exec cat "$3"\nexit 1\n')
             (stubs / 'go').chmod(0o755)
@@ -119,7 +137,7 @@ class GoToolGuardTests(unittest.TestCase):
                                     env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", ANSIBLE_NOCOLOR='1',
                                              ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(json.loads(out.read_text()), [tools[1], tools[3], tools[4]])
+            self.assertEqual(json.loads(out.read_text()), [tools[1], tools[3], tools[4], tools[5]])
 
 
 if __name__ == '__main__':

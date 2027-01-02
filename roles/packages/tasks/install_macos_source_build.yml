@@ -32,13 +32,17 @@
   changed_when: true
   when:
     - ansible_check_mode
-    - (_src_build_version.stdout | default('') | trim) != _src_build.name ~ '-v' ~ _src_build.version
+    - >-
+      (_src_build_version.rc | default(1)) != 0
+      or (_src_build_version.stdout | default('') | trim) != _src_build.name ~ '-v' ~ _src_build.version
 
 - name: Build from source - {{ _src_build.name ~ ' ' ~ _src_build.version }}
   # both tools print <name>-v<version>
   when:
     - not ansible_check_mode
-    - (_src_build_version.stdout | default('') | trim) != _src_build.name ~ '-v' ~ _src_build.version
+    - >-
+      (_src_build_version.rc | default(1)) != 0
+      or (_src_build_version.stdout | default('') | trim) != _src_build.name ~ '-v' ~ _src_build.version
   block:
     - name: Create secure build directory (TOCTOU guard) - {{ _src_build.name }}
       ansible.builtin.tempfile:

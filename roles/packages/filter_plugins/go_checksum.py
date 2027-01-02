@@ -1,7 +1,7 @@
 """Conservative checksum exceptions for the public Go tools installed by this role."""
 import re
 
-PUBLIC_PROJECT_HOSTS = ('golang.org', 'mvdan.cc', 'sigs.k8s.io', 'k8s.io', 'gopkg.in')
+PUBLIC_PROJECT_HOSTS = ('golang.org', 'google.golang.org', 'honnef.co', 'mvdan.cc', 'sigs.k8s.io', 'k8s.io', 'gopkg.in')
 PUBLIC_HOSTS = ('github.com',) + PUBLIC_PROJECT_HOSTS
 SUPPORTED_PATTERN = re.compile(r'[A-Za-z0-9._*~+-]+(?:/[A-Za-z0-9._*~+-]+)*')
 
@@ -17,6 +17,17 @@ def prefix_matches(pattern, target):
     return re.fullmatch(expression, prefix) is not None
 
 
+def _covers_public_host(host_pattern, host):
+    if prefix_matches(host_pattern, host):
+        return True
+    if host not in PUBLIC_PROJECT_HOSTS:
+        return False
+    # Can it match any subdomain? Go's '*' spans dots, so only the literal tail after the last one counts.
+    _, star, literal = host_pattern.rpartition('*')
+    tail = '.' + host
+    return literal.endswith(tail) or bool(star) and tail.endswith(literal)
+
+
 def go_checksum_exceptions_safe(patterns, installed_modules):
     if not isinstance(patterns, str):
         return False
@@ -29,8 +40,10 @@ def go_checksum_exceptions_safe(patterns, installed_modules):
         # Refuse syntax we do not interpret rather than silently passing a glob.
         if not SUPPORTED_PATTERN.fullmatch(pattern):
             return False
+        if any(prefix_matches(pattern, target) for target in targets):
+            return False
         parts = pattern.split('/')
-        public_hosts = [host for host in PUBLIC_HOSTS if prefix_matches(parts[0], host)]
+        public_hosts = [host for host in PUBLIC_HOSTS if _covers_public_host(parts[0], host)]
         if public_hosts:
             # These project hosts serve public modules, including dependencies of
             # our tools. A narrower path there is not a private-owner exception.
@@ -39,9 +52,6 @@ def go_checksum_exceptions_safe(patterns, installed_modules):
             # Whole public hosts and wildcard owners are too broad. Literal
             # private owners remain usable unless they cover a managed public tool.
             if '*' in parts[0] or len(parts) == 1 or '*' in parts[1]:
-                return False
-            if any(target.split('/')[0] in PUBLIC_HOSTS and prefix_matches(pattern, target)
-                   for target in targets):
                 return False
     return True
 

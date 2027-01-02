@@ -597,15 +597,6 @@
     - (_krew_binary_stat.stat.checksum | default('')) == packages_krew_binary_sha256
     - not ansible_check_mode  # plugin installs use tempfile paths check mode never creates
   block:
-    - name: Update krew plugin index
-      ansible.builtin.command:
-        cmd: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew update"
-      timeout: 60
-      changed_when: false
-
-      environment:
-        KREW_ROOT: "{{ ansible_facts['user_dir'] }}/.krew"
-
     - name: Create private directory for pinned krew plugin manifests and archives
       ansible.builtin.tempfile:
         state: directory
@@ -633,8 +624,29 @@
         label: "{{ item.name }}@{{ item.version }}"
 
     # install_krew_plugin.yml verifies each plugin's pinned binary SHA256 and 0755 mode.
+    - name: Report krew plugins that could not be installed
+      ansible.builtin.fail:
+        msg: "{{ _krew_plugin_errors | join('; ') }}"
+      when: _krew_plugin_errors | default([]) | length > 0
+
+    # Last: offline, this fails and must not skip the verification above.
+    - name: Update krew plugin index
+      ansible.builtin.command:
+        cmd: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew update"
+      timeout: 60
+      changed_when: false
+      environment:
+        KREW_ROOT: "{{ ansible_facts['user_dir'] }}/.krew"
 
   rescue:
+    - name: "SECURITY: Fail on krew plugin integrity mismatch"
+      ansible.builtin.fail:
+        msg: "SECURITY: krew plugin integrity verification failed: {{ ansible_failed_result.msg | default('') }}"
+      when: >-
+        (_krew_plugin_integrity_failed | default(false) | bool) or
+        'checksum' in (ansible_failed_result.msg | default('') | lower) or
+        'SECURITY:' in (ansible_failed_result.msg | default(''))
+
     - name: Record krew post-install failure (CSB)
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
       vars:

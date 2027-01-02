@@ -1,117 +1,207 @@
 ---
 # Krew accepts local manifests, not plugin@version install or upgrade arguments.
-- name: Read installed krew plugin receipt metadata
-  ansible.builtin.stat:
-    path: "{{ ansible_facts['user_dir'] }}/.krew/receipts/{{ _krew_plugin.name }}.yaml"
-  register: _krew_receipt_stat
-
-- name: Load existing krew plugin receipt
-  ansible.builtin.slurp:
-    src: "{{ _krew_receipt_stat.stat.path }}"
-  register: _krew_receipt
-  when: _krew_receipt_stat.stat.exists
-
-- name: Record installed krew plugin version
+- name: Reset krew plugin integrity failure flag
   ansible.builtin.set_fact:
-    _krew_installed_version: >-
-      {{ ((_krew_receipt.content | b64decode | from_yaml).spec.version | default(''))
-         if _krew_receipt_stat.stat.exists else '' }}
+    _krew_plugin_integrity_failed: false
+    _krew_verified_plugin: {}
+    _krew_existing_binary: {}
 
-- name: Check pinned krew plugin executable before deciding whether to reinstall
-  ansible.builtin.stat:
-    path: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}/{{ _krew_plugin.version }}/{{ _krew_plugin.binary }}"
-    checksum_algorithm: sha256
-  register: _krew_existing_binary
-
-- name: Install or repair pinned krew plugin
-  when: >-
-    _krew_installed_version != _krew_plugin.version or
-    (_krew_existing_binary.stat.checksum | default('')) != _krew_plugin.binary_sha256 or
-    (_krew_existing_binary.stat.mode | default('')) != '0755'
+- name: Install and verify pinned krew plugin {{ _krew_plugin.name }}
   block:
-    - name: Verify the pinned krew plugin archive checksum is well formed
-      ansible.builtin.assert:
-        that: _krew_plugin.archive_sha256 is match('^[0-9a-f]{64}$')
+    # First: a receipt that does not parse must not leave a modified executable unchecked.
+    - name: Check pinned krew plugin executable before deciding whether to reinstall
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}/{{ _krew_plugin.version }}/{{ _krew_plugin.binary }}"
+        checksum_algorithm: sha256
+      register: _krew_existing_binary
 
-    - name: Download and verify plugin archive before replacing an installed plugin
-      retries: 3  # transient GitHub/CDN errors
-      delay: 10
-      ansible.builtin.get_url:
-        url: "https://github.com/ahmetb/kubectx/archive/{{ _krew_plugin.version }}.tar.gz"
-        dest: "{{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.tar.gz"
-        checksum: "sha256:{{ _krew_plugin.archive_sha256 }}"
-        mode: "0644"
-        timeout: 120
+    - name: Read installed krew plugin receipt metadata
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/receipts/{{ _krew_plugin.name }}.yaml"
+      register: _krew_receipt_stat
 
-    - name: Write pinned local krew plugin manifest
-      vars:
-        _krew_manifest:
-          apiVersion: krew.googlecontainertools.github.com/v1alpha2
-          kind: Plugin
-          metadata:
-            name: "{{ _krew_plugin.name }}"
-          spec:
-            version: "{{ _krew_plugin.version }}"
-            shortDescription: "Pinned {{ _krew_plugin.binary }}"
-            homepage: https://github.com/ahmetb/kubectx
-            platforms:
-              - selector:
-                  matchLabels:
-                    os: linux
-                uri: "https://github.com/ahmetb/kubectx/archive/{{ _krew_plugin.version }}.tar.gz"
-                sha256: "{{ _krew_plugin.archive_sha256 }}"
-                bin: "{{ _krew_plugin.binary }}"
-                files:
-                  - from: "kubectx-*/{{ _krew_plugin.binary }}"
-                    to: .
-                  - from: kubectx-*/LICENSE
-                    to: .
-      ansible.builtin.copy:
-        content: "{{ _krew_manifest | to_nice_yaml }}"
-        dest: "{{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.yaml"
-        mode: "0600"
-
-    - name: Remove an outdated or damaged krew plugin after the archive is verified
-      ansible.builtin.command:
-        argv:
-          - "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
-          - uninstall
-          - "{{ _krew_plugin.name }}"
-      environment:
-        KREW_ROOT: "{{ ansible_facts['user_dir'] }}/.krew"
-      changed_when: true
+    - name: Load existing krew plugin receipt
+      ansible.builtin.slurp:
+        src: "{{ _krew_receipt_stat.stat.path }}"
+      register: _krew_receipt
       when: _krew_receipt_stat.stat.exists
 
-    # krew extracts with the caller's umask; the dotfiles' umask 077 would leave the plugin
-    # 0700 and fail the 0755 check below, so the install runs under umask 022.
-    - name: Install krew plugin from its verified archive and pinned manifest
-      ansible.builtin.command:
-        argv:
-          - /bin/sh
-          - -c
-          - umask 022 && exec "$@"
-          - sh
-          - "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
-          - install
-          - "--manifest={{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.yaml"
-          - "--archive={{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.tar.gz"
-      environment:
-        KREW_ROOT: "{{ ansible_facts['user_dir'] }}/.krew"
-      changed_when: true
-      timeout: 120
+    - name: Record installed krew plugin version
+      ansible.builtin.set_fact:
+        _krew_installed_version: >-
+          {{ ((_krew_receipt.content | b64decode | from_yaml).spec.version | default(''))
+             if _krew_receipt_stat.stat.exists else '' }}
 
-- name: Verify pinned plugin executable before exposing its launcher
-  ansible.builtin.stat:
-    path: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}/{{ _krew_plugin.version }}/{{ _krew_plugin.binary }}"
-    checksum_algorithm: sha256
-  register: _krew_verified_plugin
-  failed_when: >-
-    (_krew_verified_plugin.stat.checksum | default('')) != _krew_plugin.binary_sha256 or
-    (_krew_verified_plugin.stat.mode | default('')) != '0755'
+    - name: Install or repair pinned krew plugin
+      when: >-
+        _krew_installed_version != _krew_plugin.version or
+        (_krew_existing_binary.stat.checksum | default('')) != _krew_plugin.binary_sha256 or
+        (_krew_existing_binary.stat.mode | default('')) != '0755'
+      block:
+        - name: Verify the pinned krew plugin archive checksum is well formed
+          ansible.builtin.assert:
+            that: _krew_plugin.archive_sha256 is match('^[0-9a-f]{64}$')
 
-- name: Ensure krew plugin launcher points to the verified pinned executable
-  ansible.builtin.file:
-    src: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}/{{ _krew_plugin.version }}/{{ _krew_plugin.binary }}"
-    dest: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-{{ _krew_plugin.name }}"
-    state: link
-    force: true
+        - name: Download and verify plugin archive before replacing an installed plugin
+          retries: 3  # transient GitHub/CDN errors
+          delay: 10
+          ansible.builtin.get_url:
+            url: "https://github.com/ahmetb/kubectx/archive/{{ _krew_plugin.version }}.tar.gz"
+            dest: "{{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.tar.gz"
+            checksum: "sha256:{{ _krew_plugin.archive_sha256 }}"
+            mode: "0644"
+            timeout: 120
+
+        - name: Write pinned local krew plugin manifest
+          vars:
+            _krew_manifest:
+              apiVersion: krew.googlecontainertools.github.com/v1alpha2
+              kind: Plugin
+              metadata:
+                name: "{{ _krew_plugin.name }}"
+              spec:
+                version: "{{ _krew_plugin.version }}"
+                shortDescription: "Pinned {{ _krew_plugin.binary }}"
+                homepage: https://github.com/ahmetb/kubectx
+                platforms:
+                  - selector:
+                      matchLabels:
+                        os: linux
+                    uri: "https://github.com/ahmetb/kubectx/archive/{{ _krew_plugin.version }}.tar.gz"
+                    sha256: "{{ _krew_plugin.archive_sha256 }}"
+                    bin: "{{ _krew_plugin.binary }}"
+                    files:
+                      - from: "kubectx-*/{{ _krew_plugin.binary }}"
+                        to: .
+                      - from: kubectx-*/LICENSE
+                        to: .
+          ansible.builtin.copy:
+            content: "{{ _krew_manifest | to_nice_yaml }}"
+            dest: "{{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.yaml"
+            mode: "0600"
+
+        - name: Remove an outdated or damaged krew plugin after the archive is verified
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
+              - uninstall
+              - "{{ _krew_plugin.name }}"
+          environment:
+            KREW_ROOT: "{{ ansible_facts['user_dir'] }}/.krew"
+          changed_when: true
+          when: _krew_receipt_stat.stat.exists
+
+        # krew extracts with the caller's umask; the dotfiles' umask 077 would leave the plugin
+        # 0700 and fail the 0755 check below, so the install runs under umask 022.
+        - name: Install krew plugin from its verified archive and pinned manifest
+          ansible.builtin.command:
+            argv:
+              - /bin/sh
+              - -c
+              - umask 022 && exec "$@"
+              - sh
+              - "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
+              - install
+              - "--manifest={{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.yaml"
+              - "--archive={{ _krew_plugin_tmpdir.path }}/{{ _krew_plugin.name }}.tar.gz"
+          environment:
+            KREW_ROOT: "{{ ansible_facts['user_dir'] }}/.krew"
+          changed_when: true
+          timeout: 120
+
+    - name: Verify pinned plugin executable before exposing its launcher
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}/{{ _krew_plugin.version }}/{{ _krew_plugin.binary }}"
+        checksum_algorithm: sha256
+      register: _krew_verified_plugin
+      failed_when: >-
+        (_krew_verified_plugin.stat.checksum | default('')) != _krew_plugin.binary_sha256 or
+        (_krew_verified_plugin.stat.mode | default('')) != '0755'
+
+    - name: Check existing krew plugin launcher
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-{{ _krew_plugin.name }}"
+        follow: false
+      register: _krew_plugin_launcher_stat
+
+    - name: Warn if krew plugin launcher is not a symlink
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-{{ _krew_plugin.name }} exists and is not a symlink;
+          leaving it untouched.
+      when:
+        - _krew_plugin_launcher_stat.stat.exists
+        - not _krew_plugin_launcher_stat.stat.islnk
+
+    - name: Ensure krew plugin launcher points to the verified pinned executable
+      ansible.builtin.file:
+        src: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}/{{ _krew_plugin.version }}/{{ _krew_plugin.binary }}"
+        dest: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-{{ _krew_plugin.name }}"
+        state: link
+      when: not _krew_plugin_launcher_stat.stat.exists or _krew_plugin_launcher_stat.stat.islnk
+
+  rescue:
+    - name: Record whether the installed plugin failed verification
+      vars:
+        _krew_pinned_mismatch: >-
+          {{ (_krew_existing_binary.stat.exists | default(false))
+             and ((_krew_existing_binary.stat.checksum | default('')) != _krew_plugin.binary_sha256
+                  or (_krew_existing_binary.stat.mode | default('')) != '0755') }}
+      ansible.builtin.set_fact:
+        _krew_installed_bad: >-
+          {{ (_krew_verified_plugin.failed | default(false))
+             or (_krew_verified_plugin.stat is not defined and _krew_pinned_mismatch | bool) }}
+
+    - name: Classify krew plugin integrity failure
+      vars:
+        _krew_fail_text: >-
+          {{ ((ansible_failed_result.msg | default('')) ~ ' ' ~ (ansible_failed_result.stderr | default(''))) | lower }}
+      ansible.builtin.set_fact:
+        _krew_plugin_integrity_failed: >-
+          {{ (_krew_installed_bad | bool)
+             or ('checksum' in _krew_fail_text)
+             or ('sha256' in _krew_fail_text)
+             or (ansible_failed_task.name | default('') == 'Verify the pinned krew plugin archive checksum is well formed') }}
+
+    # Only when what is installed failed verification: a bad download alone has changed nothing.
+    - name: Inspect unverified krew plugin launcher before cleanup
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-{{ _krew_plugin.name }}"
+        follow: false
+      register: _krew_failed_launcher
+      when: _krew_installed_bad | bool
+
+    - name: Remove unverified krew plugin launcher symlink
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-{{ _krew_plugin.name }}"
+        state: absent
+      when:
+        - _krew_installed_bad | bool
+        - _krew_failed_launcher.stat.islnk | default(false)
+
+    - name: Remove unverified krew plugin store directory
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/store/{{ _krew_plugin.name }}"
+        state: absent
+      when: _krew_installed_bad | bool
+
+    - name: Remove unverified krew plugin receipt
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.krew/receipts/{{ _krew_plugin.name }}.yaml"
+        state: absent
+      when: _krew_installed_bad | bool
+
+    - name: "SECURITY: Fail on krew plugin integrity mismatch"
+      ansible.builtin.fail:
+        msg: >-
+          SECURITY: SHA256 checksum or mode mismatch for krew plugin {{ _krew_plugin.name }}:
+          {{ ansible_failed_result.msg | default('verification failed') }}
+      when: _krew_plugin_integrity_failed | bool
+
+    # Fail after the loop (main.yml), so one plugin's failed download does not skip verifying the next.
+    - name: Record non-integrity krew plugin failure
+      ansible.builtin.set_fact:
+        _krew_plugin_errors: >-
+          {{ _krew_plugin_errors | default([])
+             + [_krew_plugin.name ~ ': ' ~ ansible_failed_result.msg | default('installation failed')] }}
+      when: not (_krew_plugin_integrity_failed | bool)
