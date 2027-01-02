@@ -104,8 +104,8 @@
         _ks_shared: "{{ item.split()[0] is search('[,*?]') }}"
       ansible.builtin.replace:
         path: "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
-        regexp: '^{{ item | regex_escape }}$'
-        replace: "{{ '!' ~ _ks_host ~ ',\\g<0>' if _ks_shared else '' }}"
+        regexp: '^[ \t]*({{ item | trim | regex_escape }}[ \t\r]*)$'
+        replace: "{{ '!' ~ _ks_host ~ ',\\1' if _ks_shared else '' }}"
       loop: "{{ _ks_existing.stdout_lines | default([]) | reject('match', '^\\s*[#@]') | list }}"
       when:
         - _ks_fingerprint | length > 0
