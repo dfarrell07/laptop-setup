@@ -3266,6 +3266,15 @@ esac
         start = text.index("<<'PY' || true\n", text.index("read -r -d '' NUDGES_PY")) + len("<<'PY' || true\n")
         return text[start:text.index('\nPY\n', start)]
 
+    def test_a_fifo_at_the_nudge_lock_fails_without_waiting(self):
+        state = self.home / '.local/state/agentd'
+        state.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(state / 'login-nudges.lock')
+        result = subprocess.run([sys.executable, '-I', '-c', self.helper_code(), str(state), 'show'],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('login-nudges.lock', result.stderr)
+
     def test_the_login_state_steps_wait_for_the_lock(self):
         import fcntl
         code = self.helper_code()
