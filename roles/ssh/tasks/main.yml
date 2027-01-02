@@ -45,6 +45,14 @@
     path: "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
   register: _ssh_known_hosts_before_read
 
+# known_hosts appends directly to the last line, including when seeding work hosts.
+- name: Terminate the last known_hosts entry before seeding
+  ansible.builtin.replace:
+    path: "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
+    regexp: '(?<=[^\n])\Z'
+    replace: "\n"
+  when: _ssh_known_hosts_before_read.stat.exists
+
 - name: Read current GitHub known_hosts entries
   ansible.builtin.command:
     argv:
