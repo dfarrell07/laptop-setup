@@ -3558,6 +3558,7 @@ class Ensure(Snapshot):
         self.assertEqual((code, self.calls()), (1, []))
         self.assertIn('applied spec changed', data['agents'][0]['why'])
         self.assertEqual(self.read_book()['starts'].get('chief', []), [])
+        self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())  # no failure recorded for a spec no longer applied
 
     def test_a_failed_stalled_listing_keeps_the_grace_and_another_kind_ends_it(self):
         self.row('running')
