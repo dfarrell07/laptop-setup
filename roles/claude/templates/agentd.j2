@@ -331,7 +331,7 @@ dispatch() {
 			{ rm -f -- "$prompt"; issue requeue "$id"; continue; }
 		rc=1
 		if issue prompt "$id" > "$prompt"; then
-			out=$(AGENT_START_CALLER=agentd "$AGENT_START" run --pair claude/personal --content auto --dir "$dir" \
+			out=$(AGENT_START_CALLER=agentd AGENT_START_REPO_TOP="$top" "$AGENT_START" run --pair claude/personal --content auto --dir "$dir" \
 				--name "fix-$id" --title "Fix issues $id" --prompt-file "$prompt" --mode auto \
 				--settings "$ISSUE_POSTURE" --keep --report-to '' </dev/null 2>"$err")
 			rc=$?

@@ -305,7 +305,8 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   CLAUDE.md forbids reading result files, so a started agent's output does not flow back into the manager.
 - **What it relays:** every prompt starts with the fixed header: a request, not an approval. The relay grants no additional
   approval, and the owner's standing permissions apply to the started agent as to any session of his.
-- **Where:** only repositories under `agentd_roots`, links resolved, each in a new worktree. Developer claims require a repository at dispatch and again when agent-start creates the worktree. agent-start's own
+- **Where:** only repositories under `agentd_roots`, links resolved, each in a new worktree. For developer claims, agentd passes
+  the repository top it checked to agent-start. If Git finds a different top at launch, agent-start refuses the claim. Its own
   refusals (agent homes, duplicate names) still apply; a duplicate name makes a retried request safe.
 - **Blast radius:** the threat model is the start itself. `agentd start` gives a bypass agent any task, so an
   instruction that gets past all of this can do, through any number of such agents, whatever the

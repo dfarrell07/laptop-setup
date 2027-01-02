@@ -104,7 +104,9 @@ or the existing part of the agent-start state path to check for overlap.
   (`--via swarm`: a [fixed one](#sessions-the-swarm-owns)),
   detached at `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale), or at the current `HEAD` with
   `--here`; `--no-worktree`
-  works in `--dir` itself. A worktree of a repository the harness already trusts is trusted too, with the role's copy
+  works in `--dir` itself. Developer sessions dispatched by [agentd](agentd.md) require a worktree in the same
+  repository that agentd checked. If the checkout disappears, an enclosing repository cannot take its place.
+  A worktree of a repository the harness already trusts is trusted too, with the role's copy
   of `agent-trust.py` run by Ansible's python3, and `stop` takes that trust back; any other folder is trusted for the
   session too (§ "Folder trust"), unless it is not yours or others can write it.
 - **Prompt:** the file's text, under a fixed first line and with a closing request to write `$AGENT_RESULT_FILE`, is
