@@ -1233,12 +1233,12 @@ def standing(handoff, entries, manager_dir):
         for owner in ((name, cwd), None):
             key = module.key(cwd, None, owner)
             path = module.DIR / key if key else None
-            if path is None or not path.exists():
+            if path is None:
                 continue
             try:
                 text = path.read_text(errors="replace")
-            except OSError:
-                break
+            except FileNotFoundError:
+                continue
             if module.STANDING.search(text) and not module.finished(path):
                 names.add(name)
             break

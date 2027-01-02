@@ -225,7 +225,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   titles; a session can rename itself, so a long imperative never reaches the manager); the manager's own folder is skipped. A session listed in the
   last 3 hours is not listed again, so a login that flaps is one recovery. The same title on `claude/personal` and
   `claude/personal2` is two entries (two ids, one name): `SendMessage` by title may reach either, so give such sessions
-  different titles. A failure (no listing, a damaged file: unreadable JSON, nested too deep, or anything but a plain file) is a line on stderr, no list, and the account stays `out` so
+  different titles. A failure (no listing, an unreadable handoff, a damaged file: unreadable JSON, nested too deep, or anything but a plain file) is a line on stderr, no list, and the account stays `out` so
   the next run tries again; it never fails the unit. Not verified: the real `claude auth status` output on an expired home, that it reads local state only (it runs once an account every 15 minutes; `agent-start stalled` already treats it as local), and whether it raises a Keychain prompt when launchd runs it on macOS: check on the Mac before relying on it there. A damaged `login-nudges.json` is replaced, which also forgets what
   was listed, so a session can be listed a second time.
   The manager is given no new allow rule: it reads the list with `agentd session-state --nudges` and marks it with

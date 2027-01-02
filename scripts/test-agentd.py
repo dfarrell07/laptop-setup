@@ -3170,6 +3170,13 @@ esac
         self.assertEqual(self.nudges(), '')
         self.assertEqual((self.login_state_dir / 'login-state-claude').read_text().strip(), 'out', 'still out: try again')
         (self.home / 'agents-broken').unlink()
+        handoff, = (self.home / '.local/state/agent-handoff').iterdir()
+        handoff.unlink()
+        handoff.mkdir()  # read fails even as root
+        self.assertIn('no list for claude', self.upkeep_ok().stderr)
+        self.assertEqual((self.login_state_dir / 'login-state-claude').read_text().strip(), 'out')
+        handoff.rmdir()
+        handoff.write_text('Standing: go on\n')
         # a damaged pending file is said and replaced, and the recovery is still listed
         (self.login_state_dir / 'login-nudges.json').write_text('{not json')
         result = self.upkeep_ok()
