@@ -235,7 +235,9 @@ def session_start(hook):
         print("This kept session was resumed: if it has a pull request, refresh its state, CI and review comments before you answer.")
     if work_session():  # before any return: a resumed session writes the file too
         session = hook.get("session_id")
-        note_work(path_for(hook.get("cwd") or os.getcwd(), session, named(session)))
+        if not note_work(path_for(hook.get("cwd") or os.getcwd(), session, named(session))):
+            print(WORK_ERROR)
+            return
     if hook.get("source") not in SESSION_START_SOURCES:
         return
     root = checkout_root(hook.get("cwd") or os.getcwd())
@@ -298,6 +300,9 @@ def work_session():
             or env.get("AGENT_DATA_GROUP") == "work" or env.get("AGENT_DATA_CONTENT") == "internal")
 
 
+WORK_ERROR = "Cannot mark the handoff as work. Until the marker can be written, do not update the handoff."
+
+
 def note_work(p):
     """Mark a handoff a work session has had: a personal session of the same name and folder shares the file, so it
     is never mirrored again."""
@@ -306,7 +311,8 @@ def note_work(p):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.with_suffix(".work").touch()
         except OSError:
-            pass
+            return False
+    return True
 
 
 def mirror(kind, p, *extra):
@@ -1089,7 +1095,9 @@ def stop(hook):
     """The read check first: a session sent back for its line hears nothing else; its warning otherwise joins what the
     rest of the hook says, so a session that never confirmed is still held to its standing work."""
     p = hook_path(hook)
-    note_work(p)  # before anything that can block: a work session is marked at every Stop
+    if not note_work(p):
+        print(json.dumps({"systemMessage": WORK_ERROR}))
+        return
     ack = ack_hold(hook)
     if ack and "decision" in ack:
         print(json.dumps(ack))
@@ -1233,7 +1241,9 @@ def main(argv):
         print("agent-handoff: outside a repository the handoff is per session, and no session id is set "
               "(CLAUDE_CODE_SESSION_ID): work from a checkout", file=sys.stderr)
         return 2
-    note_work(p)
+    if not note_work(p):
+        print(WORK_ERROR, file=sys.stderr)
+        return 1
     if argv[0] == "path":
         DIR.mkdir(parents=True, exist_ok=True)
         print(p)
