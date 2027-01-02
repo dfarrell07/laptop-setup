@@ -2086,6 +2086,14 @@ relaunch_check() {
 # minutes later. A resume, a standing (swarm) session and a kept one go on after a result
 result_done() { [ "$2" != resume ] && [ "$M_via" != swarm ] && [ -z "$M_keep" ] && [ -e "$RESULTS/$1.md" ]; }
 
+# Under the lock after confirming the failed launch has ended. Ignore a stale backup or a later attempt.
+restore_conversation() {
+	if [ -n "$2" ] && [ "$(cat "$1/attempt" 2>/dev/null)" = "$3" ] &&
+		[ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$2" ]; then
+		mv "$1/conversation.prev" "$1/conversation"
+	fi
+}
+
 # relaunch_check, and for a kept session whose new conversation never started, the earlier one put back ($4 the conversation
 # recorded before this launch). Ends the call with the check's status when it fails
 relaunch_or_roll_back() {
@@ -2117,9 +2125,8 @@ relaunch_or_roll_back() {
 		}
 		local lrc=0
 		live_within "$ASKED_SECS" || lrc=$?
-		if [ "$lrc" = 0 ] && [ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] &&
-			[ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$4" ] && { ! alive "$2" || [ -e "$1/exited" ]; }; then
-			mv "$1/conversation.prev" "$1/conversation"
+		if [ "$lrc" = 0 ] && { ! alive "$2" || [ -e "$1/exited" ]; }; then
+			restore_conversation "$1" "$4" "$5"
 		fi
 		unlock
 		[ "$lrc" = 0 ] || exit "$lrc" # no answer in time (124): nothing was rolled back, and the exit says so
@@ -2276,6 +2283,7 @@ resume_session() {
 		# tmux may have made the session before it failed, and one that has not read its mark yet would run its original prompt
 		# without it: the mark goes only when tmux shows the session gone, and a session it cannot end stands (124)
 		session_absent "$s" || { unlock; die "could not start tmux session $s; left in place: $s (agent-start status $s)" 124; }
+		restore_conversation "$sdir" "$before" "$mark"
 		rm -f "$sdir/$kind"
 		unlock
 		die "could not start tmux session $s"
