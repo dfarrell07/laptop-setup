@@ -336,6 +336,7 @@ def started(pid):
     """When process PID began, so that a later process given the same number is not taken for it; "" when unreadable."""
     try:
         return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                              env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
                               stdin=subprocess.DEVNULL).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
