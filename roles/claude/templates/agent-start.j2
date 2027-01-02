@@ -2199,10 +2199,10 @@ relaunch_check() {
 # minutes later. A resume, a standing (swarm) session and a kept one go on after a result
 result_done() { [ "$2" != resume ] && [ "$M_via" != swarm ] && [ -z "$M_keep" ] && [ -e "$RESULTS/$1.md" ]; }
 
-# Under the lock after confirming the failed launch has ended. Ignore a stale backup or a later attempt.
+# Under the lock, check for a harness that outlived tmux before restoring this attempt's backup.
 restore_conversation() {
 	if [ -n "$2" ] && [ "$(cat "$1/attempt" 2>/dev/null)" = "$3" ] &&
-		[ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$2" ]; then
+		[ "$(cat "$1/conversation.prev" 2>/dev/null)" = "$2" ] && harness_identity "$1"; then
 		mv "$1/conversation.prev" "$1/conversation"
 	fi
 }
