@@ -3817,16 +3817,23 @@ class ShippedFileTests(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / 'roles/ssh/tasks/main.yml').read_text())
         names = [t.get('name', '') for t in tasks]
         block = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----\n'
-        for key, deploy in [('ssh_auth_key', 'Deploy SSH auth key'), ('ssh_signing_key', 'Deploy SSH signing key')]:
-            at = names.index(deploy)
-            guard = tasks[at - 1]
-            self.assertIn('ansible.builtin.assert', guard, deploy)
-            that = guard['ansible.builtin.assert']['that']
-            pattern = re.search(r"search\('(.*)'\)", that).group(1)
-            self.assertTrue(re.search(pattern, block), deploy)
-            for wrong in ('/home/me/.ssh/id_ed25519_sk_signing', '~/.ssh/id_ed25519_sk', 'sk-ssh-ed25519@openssh.com AAAA'):
-                self.assertFalse(re.search(pattern, wrong), (deploy, wrong))
+        from ansible.template import Templar, trust_as_template
+
         loader = yaml.safe_load((ROOT / 'common/tasks/load_secrets.yml').read_text())
+        validation = next(t for t in loader if t.get('name') == 'Validate selected private key blocks before any writes')
+        for key, deploy in [('vault_ssh_auth_key', 'Deploy SSH auth key'),
+                            ('vault_ssh_signing_key', 'Deploy SSH signing key'),
+                            ('vault_rh_git_key', 'Deploy Red Hat internal git key')]:
+            guard = tasks[names.index(deploy) - 1]
+            for check in (validation, guard):
+                with self.subTest(key=key, check=check['name']):
+                    self.assertIn(key, validation['loop'])
+                    that = trust_as_template(check['ansible.builtin.assert']['that'])
+                    for value in (block, block.replace('\n', '\r\n'), '/home/me/.ssh/id_ed25519_sk', '~/.ssh/id_ed25519_sk',
+                                  'sk-ssh-ed25519@openssh.com AAAA', block.splitlines()[0], block.replace('END OPENSSH', 'END RSA'),
+                                  block.replace('b3BlbnNzaC1rZXk=', ''), block + block):
+                        renderer = Templar(variables={**check['vars'], '_secrets': {key: value}, 'item': key})
+                        self.assertEqual(renderer.evaluate_conditional(that), value.replace('\r\n', '\n') == block, value)
         guard = next(t for t in loader if t.get('name') == 'Validate the selected signing public key before any writes')
         pattern = re.search(r"match\('(.*)'\)", guard['ansible.builtin.assert']['that']).group(1)
         self.assertFalse(re.match(pattern, '/home/me/.ssh/id_ed25519_sk_signing.pub'))

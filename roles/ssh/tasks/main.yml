@@ -89,14 +89,18 @@
     loop_var: _keyscan_host
   when: profile == 'work'
 
-- name: Assert the vault auth key is a private key block, not a file path
+- name: Assert the vault auth key is a complete private key block
   tags: [secret]
+  vars: &ssh_private_key_pattern
+    _private_key_pattern: >-
+      (?x)\A(?:\r?\n)*-----BEGIN[ ](?P<label>(?:[A-Z]+[ ])*PRIVATE[ ]KEY)-----\r?\n
+      (?:[A-Za-z-]+:[ ][^\r\n]*\r?\n|\r?\n)*(?:[A-Za-z0-9+/]+={0,2}\r?\n)+
+      -----END[ ](?P=label)-----(?:\r?\n)*\Z
   ansible.builtin.assert:
-    that: _secrets.vault_ssh_auth_key | default('') is search('-----BEGIN [A-Z ]*PRIVATE KEY-----')
+    that: _secrets.vault_ssh_auth_key is match(_private_key_pattern)
     fail_msg: >-
-      vault_ssh_auth_key is not a private key (it does not start with -----BEGIN ... PRIVATE KEY-----; a file path
-      pasted instead of the file's contents is the usual cause). Nothing was written. In make vault-edit, paste the
-      key file's contents as a | block, every line indented two spaces.
+      vault_ssh_auth_key is not a complete private key. In make vault-edit, paste the whole file
+      as a | block, every line indented two spaces.
     quiet: true
   when: _secrets.vault_ssh_auth_key | default('') | trim | length > 0
 
@@ -185,14 +189,14 @@
     | map('trim') | reject('match', '^(#|$)') | list | length > 0
 
 # A file path pasted into the vault instead of the key would overwrite the real key file with that text.
-- name: Assert the vault signing key is a private key block, not a file path
+- name: Assert the vault signing key is a complete private key block
   tags: [secret]
+  vars: *ssh_private_key_pattern
   ansible.builtin.assert:
-    that: _secrets.vault_ssh_signing_key | default('') is search('-----BEGIN [A-Z ]*PRIVATE KEY-----')
+    that: _secrets.vault_ssh_signing_key is match(_private_key_pattern)
     fail_msg: >-
-      vault_ssh_signing_key is not a private key (it does not start with -----BEGIN ... PRIVATE KEY-----; a file
-      path pasted instead of the file's contents is the usual cause). Nothing was written. In make vault-edit, paste
-      the key file's contents as a | block, every line indented two spaces.
+      vault_ssh_signing_key is not a complete private key. In make vault-edit, paste the whole file
+      as a | block, every line indented two spaces.
     quiet: true
   when: _secrets.vault_ssh_signing_key | default('') | trim | length > 0
 
@@ -226,6 +230,20 @@
     mode: "0644"
   when: _secrets.vault_ssh_signing_key_pub | default('') | trim | length > 0
 
+- name: Assert the vault internal git key is a complete private key block
+  tags: [secret]
+  vars: *ssh_private_key_pattern
+  ansible.builtin.assert:
+    that: _secrets.vault_rh_git_key is match(_private_key_pattern)
+    fail_msg: >-
+      vault_rh_git_key is not a complete private key. In make vault-edit, paste the whole file
+      as a | block, every line indented two spaces.
+    quiet: true
+  when: &ssh_deploy_internal_key
+    - ssh_rh_git_key_enabled | bool
+    - _secrets.vault_rh_git_key | default('') | trim | length > 0
+    - profile == 'work'
+
 - name: Deploy Red Hat internal git key
   tags: [secret]
   ansible.builtin.copy:
@@ -233,10 +251,7 @@
     dest: "{{ ansible_facts['user_dir'] }}/.ssh/{{ dotfiles_ssh_redhat_key_basename }}"
     mode: "0600"
   no_log: true
-  when:
-    - ssh_rh_git_key_enabled | bool
-    - _secrets.vault_rh_git_key | default('') | trim | length > 0
-    - profile == 'work'
+  when: *ssh_deploy_internal_key
 
 - name: Ensure git signing directory exists
   ansible.builtin.file:
