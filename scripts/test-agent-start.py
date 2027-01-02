@@ -6047,19 +6047,24 @@ esac
 
     def test_reap_does_not_stop_a_session_that_is_running_again_when_it_gets_the_lock(self):
         self.started()
-        go = self.work / 'go'
-        # a session that is idle, then writes: idle for the limit at reap's first look, working again when it gets the lock
-        subprocess.run(['tmux', '-S', str(self.sock()), 'respawn-pane', '-k', '-t', f'={S}:',
-                        f'while [ ! -e {go} ]; do sleep 0.2; done; echo working; sleep 300'], check=True)
-        time.sleep(3)
+        # Hold the reported activity still on either side of the lock request, even on a slow runner.
+        activity = self.home / 'activity'
+        activity.write_text('1\n')
+        tmux = self.bin / 'tmux'
+        reply = '\ncase $* in *window_activity*) tee -a "$HOME/looks" < "$HOME/activity"; exit ;; esac\n'
+        tmux.write_text(tmux.read_text().replace('\n', reply, 1))
+        wanting = self.lock_request_marker()
         release = self.hold_the_run_lock()
-        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--older-than', '2s'], env=self.env(),
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--older-than', '1h'], env=self.env(),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
-        time.sleep(2)  # past its look at the sessions, at the lock
-        go.write_text('')
-        time.sleep(1)  # its output is the activity
-        release()
+        try:
+            self.assertTrue(wait_for(wanting.exists), 'reap never asked for the lock')
+            now = str(int(time.time()))
+            activity.write_text(now + '\n')
+        finally:
+            release()
         out, err = waiting.communicate(timeout=60)
+        self.assertEqual((self.home / 'looks').read_text().splitlines(), ['1', now])
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertNotIn('reaping', out)
         self.assertTrue((self.state() / S / 'meta').exists())
