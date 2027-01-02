@@ -3182,9 +3182,9 @@ esac
         self.upkeep_ok()
         self.assertEqual(self.nudges(), '')
         (self.home / 'auth-rc').unlink()
-        for invalid in ('{"loggedIn": true,', '{"loggedIn": 1}', '{"loggedIn": true, "extra": NaN}',
-                        'Logged in', 'API key configured', '{"loggedIn": true}\0'):
-            (self.home / 'auth-claude').write_text(invalid)
+        for invalid in (b'{"loggedIn":true,"detail":"\xff"}', b'{"loggedIn": true,', b'{"loggedIn": 1}',
+                        b'{"loggedIn": true, "extra": NaN}', b'Logged in', b'API key configured', b'{"loggedIn": true}\0'):
+            (self.home / 'auth-claude').write_bytes(invalid)
             self.assertNotIn('login is back', self.upkeep_ok().stdout)
             self.assertEqual(self.nudges(), '')
         (self.home / 'auth-claude').write_text('{"loggedIn" : true}')
