@@ -44,12 +44,16 @@ upload interrupted by sleep starts over on the next run.
   a push refuses a folder another machine owns (the same `drive_sync_host` in a copied `config.yml`), since each
   machine's push would delete the other's files. After a reinstall (a new machine-id) run `drive-sync adopt <account>` in a terminal:
   it asks you to type the host name, claims the folder and restores it; pushes refuse until the restore finishes. An
-  empty or garbled marker is refused, never treated as unowned.
+  empty or garbled marker, or a non-empty folder with no marker, is refused (point to `drive-sync adopt`), never
+  claimed automatically; only a folder that does not exist yet or is empty is claimed on push.
 - Skipped: `/.pulled/**`, `*.partial` and `*.partial/**`, temp files (`*.tmp`, `*.incomplete`, `.~lock*`, `.DS_Store`),
-  and secret-shaped files (`.env*`, `*.pem`, `*.key`, SSH key names `id_rsa*`, `id_ed25519*` and the like). Symlinks
-  inside the tree are refused (outside the skipped paths): rclone skips them, so a file or directory replaced by a link,
-  or a link to an unmounted disk, would be deleted from Drive. A symlinked account root is followed by both the scan
-  and the push.
+  and secret-shaped files (`.env*`, `*.pem`, `*.key`, SSH key names `id_rsa*`, `id_ed25519*` and the like). Root-anchored
+  exclusions (`/.pulled/**` and the other `/...` entries) apply only at a host's root, not to subpath pulls. Symlinks
+  inside the tree are refused (outside the skipped paths on push, and outside `.pulled/` on restore): rclone skips them
+  on push (deleting the target from Drive) and would write through them on restore. A symlinked account root stays
+  allowed for scans, pushes and restores. Local names that differ only in Unicode normalization are refused before
+  pushing, naming both, because rclone would silently ignore one. `drive-sync` unsets inherited `RCLONE_*` environment
+  variables on startup so flags such as `RCLONE_DRY_RUN` or `RCLONE_MAX_DEPTH` cannot alter a push or pull.
 - A push refuses when the local tree holds no pushable files (excluded paths and `.gitleaksignore` do not count) but
   the Drive copy does (a wiped or re-created directory, or a new machine reusing a host name), so it cannot empty
   Drive. The way out: `drive-sync pull <account> <this-host>` restores this machine's Drive copy into the account
@@ -73,8 +77,9 @@ upload interrupted by sleep starts over on the next run.
   pushes on any network; push by hand, or keep the agent off while on a hotspot: `launchctl disable
   gui/$(id -u)/com.laptop-setup.drive-sync-push`, then `launchctl bootout` of the same name (a bootout alone lasts until
   the next login; an apply leaves a disabled job off). `launchctl enable` of that name and an apply bring it back.
-  A failed restore or a partial restore into an empty account leaves `.drive-sync-restoring`. Pushes refuse until
-  a full restore of this host's copy succeeds, so the next push cannot delete files still waiting to be restored.
+  An interrupted or failed restore, or a partial restore into an empty account, leaves
+  `.drive-sync-restoring`.
+  Pushes refuse until a full restore of this host's copy succeeds, so the next push cannot delete files still waiting to be restored.
   `--contimeout 60s --timeout 5m` end a hung connection;
   `--transfers 2` bounds memory to about 128 MB.
 - Every refusal (empty source, quota, a gitleaks finding, gitleaks missing, a token Drive refuses, a symlink,

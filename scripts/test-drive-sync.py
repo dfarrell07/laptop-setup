@@ -9,9 +9,11 @@ import re
 import shlex
 from pathlib import Path
 import shutil
+import signal
 import sys
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -27,6 +29,7 @@ if not ANSIBLE.exists():
 # Stub rclone: logs every call; behaviour comes from STUB_* variables.
 RCLONE = r'''#!/bin/bash
 echo "$*" >> "$STUB_LOG"
+[[ -n $STUB_LOG_RCLONE_ENV ]] && { env | grep '^RCLONE_' >> "$STUB_LOG.env" || true; }
 while [[ $1 == --config || $1 == --ask-password=false ]]; do [[ $1 == --config ]] && shift; shift; done
 cmd=$1; shift
 target=""; for a in "$@"; do [[ $a == -* || $a == *.partial* || $a == "*"* || $a == /* && ! -e $a ]] && continue; target=$a; done
@@ -48,11 +51,17 @@ case $cmd in
       esac
     done ;;
   lsjson)
-    if [[ " $* " == *" --stat "* ]]; then [[ -n $STUB_SRC_MISSING ]] && exit 3; [[ " $* " == *.bin* ]] && echo '{"IsDir": false}' || echo '{"IsDir": true}'; exit 0; fi
+    if [[ " $* " == *" --stat "* ]]; then
+      [[ -n $STUB_STAT_WAIT ]] && { touch "$STUB_STAT_WAIT"; sleep 30; }
+      [[ -n $STUB_SRC_MISSING ]] && exit 3
+      [[ " $* " == *.bin* ]] && echo '{"IsDir": false}' || echo '{"IsDir": true}'; exit 0
+    fi
     target=${@: -1}
     if [[ $target == drive-* ]]; then
       [[ -n $STUB_LIST_ERR ]] && exit 5
       [[ -n $STUB_REMOTE_FILES ]] && echo '[{"Path": "old.bin", "Size": 1}]' || echo '[]'
+    elif [[ -n $STUB_SRC_JSON ]]; then
+      printf '%s\n' "$STUB_SRC_JSON"
     else
       python3 -I -c 'import json, os, sys
 r = sys.argv[1]
@@ -193,14 +202,14 @@ class DriveSyncTests(unittest.TestCase):
 
     def test_empty_tree_never_empties_a_non_empty_drive_copy(self):
         (self.root / 'owner/.gitleaksignore').write_text('')  # does not count as content
-        result = self.run_sync('push', 'owner', remote_files=1)
+        result = self.run_sync('push', 'owner', remote_files=1, remote_owner=this_machine())
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('refusing to push an empty', result.stderr)
         self.assertIn('drive-sync pull owner lap1', result.stderr)
         self.assertEqual(self.calls('sync'), [])
 
     def test_empty_tree_never_empties_a_drive_copy_with_deep_files_only(self):
-        result = self.run_sync('push', 'owner', remote_deep=1)
+        result = self.run_sync('push', 'owner', remote_deep=1, remote_owner=this_machine())
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('refusing to push an empty', result.stderr)
         self.assertEqual(self.calls('sync'), [])
@@ -598,6 +607,133 @@ class DriveSyncTests(unittest.TestCase):
         self.assertIn('owner: not set up (no remote drive-owner)', self.run_sync('status', '--local').stdout)
         self.assertEqual(self.run_sync('status', '--bogus').returncode, 1)
 
+    def test_restore_refuses_symlinks_inside_account_tree_but_allows_linked_root_and_pulled(self):
+        outside = self.root.parent / 'outside'
+        outside.mkdir()
+        owner = self.root / 'owner'
+        (owner / 'dir').mkdir()
+        (owner / 'dir/link').symlink_to(outside)
+        (owner / 'dangling.bin').symlink_to(outside / 'missing')
+        for path in ('lap1', 'lap1/dir', 'lap1/dir/link', 'lap1/dir/link/a.bin', 'lap1/dangling.bin'):
+            with self.subTest(path):
+                result = self.run_sync('pull', 'owner', path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('symlink', result.stderr)
+                self.assertFalse((owner / '.drive-sync-restoring').exists())
+        self.assertFalse(self.calls('copy') or self.calls('copyto'))
+        # A symlinked account root and symlinks inside .pulled/ stay allowed.
+        shutil.rmtree(owner)
+        real = self.root.parent / 'bigdisk'
+        (real / '.pulled').mkdir(parents=True)
+        (real / '.pulled/ok').symlink_to(outside)
+        owner.symlink_to(real)
+        self.assertEqual(self.run_sync('pull', 'owner', 'lap1').returncode, 0)
+        self.assertEqual(self.run_sync('pull', 'owner', 'lap1/sub').returncode, 0)
+        # A symlink inside a symlinked account root is still refused.
+        (real / 'escape').symlink_to(outside)
+        result = self.run_sync('pull', 'owner', 'lap1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+
+    def test_push_refuses_non_empty_remote_without_machine_marker(self):
+        (self.root / 'owner/model.bin').write_text('x')
+        for flag in ({'remote_files': 1}, {'remote_deep': 1}):
+            with self.subTest(flag):
+                result = self.run_sync('push', 'owner', **flag)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('drive-sync adopt owner', result.stderr)
+                self.assertFalse(Path(f'{self.log}.rcat').exists())
+        self.assertEqual(self.calls('sync'), [])
+        # A missing or empty folder is still claimed automatically.
+        for flag in ({'remote_missing': 1}, {}):
+            with self.subTest(claimed=flag):
+                Path(f'{self.log}.rcat').unlink(missing_ok=True)
+                result = self.run_sync('push', 'owner', **flag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(f'{self.log}.rcat').read_text(), this_machine() + '\n')
+
+    def test_inherited_rclone_env_vars_are_unset(self):
+        (self.root / 'owner/model.bin').write_text('x')
+        saved = self.env
+        self.env = dict(self.env, RCLONE_DRY_RUN='true', RCLONE_MAX_DEPTH='1',
+                        RCLONE_DELETE_EXCLUDED='true', STUB_LOG_RCLONE_ENV='1')
+        try:
+            self.assertEqual(self.run_sync('push', 'owner').returncode, 0)
+            self.assertEqual(self.run_sync('pull', 'owner', 'lap2/proj').returncode, 0)
+        finally:
+            self.env = saved
+        env_log = Path(f'{self.log}.env')
+        self.assertFalse(env_log.exists() and env_log.read_text().strip(),
+                         env_log.read_text() if env_log.exists() else '')
+
+    def test_unicode_normalization_collisions_are_refused(self):
+        owner = self.root / 'owner'
+        nfc = unicodedata.normalize('NFC', 'caf\u00e9.txt')
+        nfd = unicodedata.normalize('NFD', 'caf\u00e9.txt')
+        (owner / nfc).write_text('a')
+        (owner / nfd).write_text('bb')
+        stub = {}
+        if len(list(owner.iterdir())) < 2:  # normalization-insensitive filesystem (macOS APFS)
+            stub['src_json'] = json.dumps([{'Path': nfc, 'Size': 1}, {'Path': nfd, 'Size': 2}])
+        result = self.run_sync('push', 'owner', **stub)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(nfc, result.stderr)
+        self.assertIn(nfd, result.stderr)
+        self.assertEqual(self.calls('sync'), [])
+        self.assertFalse(Path(f'{self.log}.rcat').exists())
+        # Two directories differing only in normalization (even with distinct filenames inside) collide too.
+        for p in list(owner.iterdir()):
+            p.unlink()
+        nfc_dir = unicodedata.normalize('NFC', 'caf\u00e9')
+        nfd_dir = unicodedata.normalize('NFD', 'caf\u00e9')
+        (owner / nfc_dir).mkdir()
+        (owner / nfc_dir / 'a.txt').write_text('1')
+        (owner / nfd_dir).mkdir(exist_ok=True)
+        (owner / nfd_dir / 'b.txt').write_text('2')
+        stub = {}
+        if len(list(owner.iterdir())) < 2:
+            stub['src_json'] = json.dumps([{'Path': f'{nfc_dir}/a.txt', 'Size': 1},
+                                           {'Path': f'{nfd_dir}/b.txt', 'Size': 1}])
+        result = self.run_sync('push', 'owner', **stub)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(nfc_dir, result.stderr)
+        self.assertIn(nfd_dir, result.stderr)
+        self.assertEqual(self.calls('sync'), [])
+
+    def test_subpath_pull_does_not_apply_root_anchored_excludes(self):
+        for target in ('lap1/proj/sub', 'mac1/proj/sub'):
+            with self.subTest(subpath=target):
+                self.assertEqual(self.run_sync('pull', 'owner', target).returncode, 0)
+                copy_call = self.calls('copy')[-1]
+                for anchored in ('/.pulled/**', '/.gitleaksignore', '/.drive-sync-machine', '/.drive-sync-restoring'):
+                    self.assertNotIn(anchored, copy_call)
+                self.assertIn('*.partial', copy_call)
+                self.assertIn('*.pem', copy_call)
+        for target in ('lap1', 'mac1'):
+            with self.subTest(root=target):
+                self.assertEqual(self.run_sync('pull', 'owner', target).returncode, 0)
+                copy_call = self.calls('copy')[-1]
+                self.assertIn('/.pulled/**', copy_call)
+                self.assertIn('/.drive-sync-machine', copy_call)
+        if shutil.which('rclone'):
+            remote = self.root / 'remote'
+            backup = remote / 'laptop-drive/lap1'
+            for rel in ('proj/sub/.pulled/kept.bin', 'proj/sub/.gitleaksignore',
+                        'proj/sub/secret.pem', '.pulled/ignored.bin'):
+                (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                (backup / rel).write_text(rel)
+            self.conf.write_text(f'[drive-owner]\ntype = alias\nremote = {remote}\ntoken = present\n')
+            (self.bin / 'rclone').unlink()
+            (self.bin / 'rclone').symlink_to(shutil.which('rclone'))
+            result = self.run_sync('pull', 'owner', 'lap1/proj/sub')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((self.root / 'owner/proj/sub/.pulled/kept.bin').exists())
+            self.assertTrue((self.root / 'owner/proj/sub/.gitleaksignore').exists())
+            self.assertFalse((self.root / 'owner/proj/sub/secret.pem').exists())
+            result = self.run_sync('pull', 'owner', 'lap1')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((self.root / 'owner/.pulled/ignored.bin').exists())
+
 
 class RenderTests(unittest.TestCase):
     """macOS rendering (Homebrew bash, the LaunchAgent) and the README; runs on any OS."""
@@ -646,6 +782,20 @@ class RenderTests(unittest.TestCase):
             result = subprocess.run(args[:4] + [str(log), str(fake)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 7)
             self.assertEqual(log.read_text(), 'push --timer\n')
+
+    def test_launch_agent_log_wrapper_sets_private_umask_before_rotating(self):
+        args = plistlib.loads(self.plist.encode())['ProgramArguments']
+        self.assertTrue(args[2].startswith('umask 077;'))
+        with tempfile.TemporaryDirectory() as name:
+            fake = Path(name) / 'drive-sync'
+            fake.write_text('#!/bin/sh\necho ok\n')
+            fake.chmod(0o755)
+            log = Path(name) / 'push.log'
+            subprocess.run(args[:4] + [str(log), str(fake)], check=True, umask=0o022)
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            log.chmod(0o644)
+            subprocess.run(args[:4] + [str(log), str(fake)], check=True, umask=0o022)
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
     def test_readme_names_the_log_where_the_push_runs(self):
         self.assertIn('every 30 minutes', self.push_readme)
