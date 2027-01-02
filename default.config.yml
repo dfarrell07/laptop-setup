@@ -825,6 +825,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     the personal2 homes and their .unused copies (a symlink: the link only), but stops at one holding conversations,
 #     sessions, memory, history or its own skills, commands or agents (names and sizes, never contents). Copy what is wanted elsewhere
 #     (cp -a; make backup does not cover these homes in full), set true for one run, then remove it. No undo
+#   claude_agent_notes_memory_projects: []       (roles/claude/defaults) — exact ~/.claude/projects folder names whose
+#     memory holds no work data. Each listed folder goes to the shared personal store (docs/agent-notes.md).
 #   claude_extra_config_dirs: []                  (roles/claude/defaults) — more Claude config dirs managed like
 #     the others, e.g. [/Users/<you>/.claude-<name>] (Linux: /home/<you>/...) for a second person's login
 #   dotfiles_claude_launcher_args: [--dangerously-skip-permissions]

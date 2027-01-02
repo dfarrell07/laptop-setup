@@ -98,7 +98,7 @@ class NotesCase(unittest.TestCase):
         seed = self.base / 'seed'
         sh(['git', 'clone', '-q', str(self.bare), str(seed)])
         (seed / 'store.yml').write_text(f'version: 1\nrepo_id: test-store\nage_recipient: {recipient}\n'
-                                        'areas: [review, handoff, journal, steps, facts, runs]\nmax_entry_bytes: 262144\n')
+                                        'areas: [review, handoff, journal, steps, facts, memory, runs]\nmax_entry_bytes: 262144\n')
         env = {'HOME': str(self.base), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
                'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid', 'GIT_COMMITTER_NAME': 'n',
                'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
@@ -219,8 +219,8 @@ class AppendAndRead(NotesCase):
                         shutil.move(str(dest), note)
                     listed = []
 
-                    def entry_files(root, area, newest=None, listed=listed):
-                        files = list(real(root, area, newest))
+                    def entry_files(root, area, **kwargs):
+                        files = list(real(root, area, **kwargs))
                         listed.append(root)
                         if len(listed) == moved_after and note.exists():
                             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -799,8 +799,8 @@ class CheckAndStatus(NotesCase):
         path = self.m1.repo / 'store.yml'
         good = path.read_text()
         for bad in (good.replace('262144', '-5'), good.replace('262144', '[1, 2]'), good.replace('262144', '0'),
-                    good.replace('262144', '99999999999'), good.replace('[review, handoff, journal, steps, facts, runs]', '[../etc]'),
-                    good.replace('[review, handoff, journal, steps, facts, runs]', '[/abs]'), good + 'x' * 70000):
+                    good.replace('262144', '99999999999'), good.replace('[review, handoff, journal, steps, facts, memory, runs]', '[../etc]'),
+                    good.replace('[review, handoff, journal, steps, facts, memory, runs]', '[/abs]'), good + 'x' * 70000):
             path.write_text(bad)
             done = self.m1.run('check')
             self.assertEqual(done.returncode, 2, (bad[-40:], done.stdout, done.stderr))
@@ -920,6 +920,225 @@ class CheckAndStatus(NotesCase):
         info = json.loads(self.m1.run('status', '--json').stdout)
         self.assertEqual((info['spooled'], info['notes']), (0, 1))
         self.assertIn('1 note(s) in the checkout', self.m1.run('status').stdout)
+
+
+class Memory(NotesCase):
+    def setUp(self):
+        super().setUp()
+        self.projects = self.m1.home / '.claude/projects'
+        self.folder = self.projects / '-demo/memory'
+        self.folder.mkdir(parents=True)
+        self.file = self.folder / 'MEMORY.md'
+        self.file.write_bytes(b'first\r\n')
+        self.allow = self.m1.config / 'memory-projects.json'
+        self.allow.write_text('["-demo"]')
+
+    def collect(self):
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr
+
+    def test_changes_removal_and_restore_on_another_machine(self):
+        self.collect()
+        self.collect()
+        self.file.write_text('second')
+        self.collect()
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        done = self.m2.run('restore', '--area', 'memory')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        stage = Path(done.stdout.strip())
+        self.assertEqual(stage.parent, self.m2.home)
+        self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+        restored = stage / 'claude:m1:-demo:MEMORY.md'
+        self.assertEqual(restored.read_text(), 'second')
+        self.assertEqual(restored.stat().st_mode & 0o777, 0o600)
+        self.file.unlink()
+        self.collect()
+        self.collect()
+        rows = self.m1.read('memory')[1]
+        self.assertEqual([r['payload'] for r in rows], [{'text': 'first\r\n'}, {'text': 'second'}, {'text': '', 'removed': True}])
+        self.assertTrue(all(r['id'] == restored.name for r in rows))
+        again = self.m1.run('restore', '--area', 'memory')
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(list(Path(again.stdout.strip()).iterdir()), [])
+
+    def test_a_bad_memory_note_keeps_the_rest_collecting_and_restoring(self):
+        (self.folder / 'other.md').write_text('other')
+        self.collect()
+        notes = [f for f in self.m1.repo.rglob('*.note') if 'memory' in f.parts]
+        notes[0].write_text('junk')
+        (self.folder / 'new.md').write_text('new')
+        (self.folder / 'other.md').unlink()
+        self.collect()
+        done = self.m1.run('restore', '--area', 'memory')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('were skipped', done.stderr)
+        self.assertIn('claude:m1:-demo:new.md', [f.name for f in Path(done.stdout.strip()).iterdir()])
+        removed = [r for r in self.m1.read('memory')[1] if r['payload'].get('removed')]
+        self.assertEqual(removed, [], 'no deletion is reported while history is incomplete')
+
+    def test_a_full_spool_ends_collection_and_not_the_sync(self):
+        mod = self.module()
+        with mock.patch.object(mod, 'append', side_effect=mod.NotConfigured('the spool is full')), \
+                mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO) as err:
+            mod.collect_memory(mod.paths(), 'm1')
+        self.assertIn('the spool is full', err.getvalue())
+
+    def test_an_unlistable_history_directory_prevents_tombstones(self):
+        self.collect()
+        self.file.write_text('second')
+        self.assertEqual(self.m1.append('memory', 'claude:m1:-demo:MEMORY.md', 'update',
+                                        {'text': 'second'}).returncode, 0)
+        (newer,) = self.notes(self.m1)
+        self.file.unlink()
+        mod = self.module()
+        scandir = os.scandir
+        for blocked in (newer.parent.parent, newer.parent):
+            with self.subTest(blocked=blocked.name):
+                def denied(path):
+                    if path == blocked:
+                        raise PermissionError('cannot list history directory')
+                    return scandir(path)
+
+                with mock.patch.object(mod.os, 'scandir', denied), mock.patch.object(mod, 'save_memory') as save, \
+                        mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO) as err:
+                    mod.collect_memory(mod.paths(), 'm1')
+                save.assert_not_called()
+                self.assertIn('cannot list history directory', err.getvalue())
+
+    def test_a_folder_that_differs_only_in_case_is_not_the_listed_one(self):
+        mod = self.module()
+        self.folder.parent.rename(self.projects / '-Demo')
+        with mod.memory_directory('-demo') as (_, names):
+            self.assertEqual(names, {})
+
+    def test_a_case_only_rename_during_open_skips_the_old_name(self):
+        mod = self.module()
+        opened = os.open
+        for original in (self.file, self.folder.parent):
+            with self.subTest(name=original.name):
+                renamed = original.with_name(original.name.swapcase())
+
+                def folding(path, flags, *, dir_fd=None):
+                    if path == original.name and dir_fd is not None:
+                        original.rename(renamed)
+                        path = renamed.name  # a case-insensitive lookup still opens the same inode
+                    return opened(path, flags, dir_fd=dir_fd)
+
+                with mock.patch.object(mod.os, 'open', folding), mock.patch.object(mod, 'save_memory') as save, \
+                        mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO):
+                    mod.collect_projects('m1', ['-demo'], {'claude:m1:-demo:MEMORY.md': {'text': 'old'}}, True)
+                renamed.rename(original)
+                save.assert_not_called()
+
+    def test_a_mount_point_in_the_memory_path_is_accepted(self):
+        mod = self.module()
+        mount = self.folder.parent.stat()
+        real_stat, real_fstat = os.stat, os.fstat
+
+        def mounted(info):
+            # The parent listing still gives the covered directory's inode.
+            if os.path.samestat(info, mount):
+                return os.stat_result((info.st_mode, info.st_ino + 1, info.st_dev + 1, *info[3:]))
+            return info
+
+        with mock.patch.object(mod.os, 'stat', lambda *a, **kw: mounted(real_stat(*a, **kw))), \
+                mock.patch.object(mod.os, 'fstat', lambda fd: mounted(real_fstat(fd))), \
+                mock.patch.object(mod, 'save_memory') as save:
+            mod.collect_projects('m1', ['-demo'], {}, True)
+        save.assert_called_once_with('claude:m1:-demo:MEMORY.md', {'text': 'first\r\n'}, None)
+
+    def test_memory_ignores_a_different_object_opened_for_a_listed_name(self):
+        mod = self.module()
+        replacement = self.base / '-Demo'
+        (replacement / 'memory').mkdir(parents=True)
+        other_file = replacement / 'memory.md'
+        other_file.write_text('replacement')
+        (replacement / 'memory' / self.file.name).write_text('replacement folder')
+        opened = os.open
+        for name, other in (('-demo', replacement), (self.file.name, other_file)):
+            with self.subTest(name=name):
+                def replaced(path, flags, *, dir_fd=None):
+                    if path == name and dir_fd is not None:
+                        return opened(other, flags)
+                    return opened(path, flags, dir_fd=dir_fd)
+
+                with mock.patch.object(mod.os, 'open', replaced), mock.patch.object(mod, 'save_memory') as save, \
+                        mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO):
+                    mod.collect_memory(mod.paths(), 'm1')
+                save.assert_not_called()
+
+    def test_an_id_under_another_author_does_not_hide_the_file(self):
+        self.collect()
+        self.assertEqual(self.m2.append('memory', 'claude:m1:-demo:MEMORY.md', 'update', {'text': 'not m1'}).returncode, 0)
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        done = self.m2.run('restore', '--area', 'memory')
+        self.assertEqual((Path(done.stdout.strip()) / 'claude:m1:-demo:MEMORY.md').read_bytes(), b'first\r\n')
+
+    def test_restore_keeps_both_names_on_a_case_folding_volume(self):
+        mod = self.module()
+        rows = [{'id': f'claude:m1:-demo:{name}', 'payload': {'text': name}} for name in ('a.md', 'A.md')]
+        opened = os.open
+
+        def folding(path, flags, *args, **kwargs):
+            return opened(path.lower() if flags & os.O_CREAT else path, flags, *args, **kwargs)
+
+        with mock.patch.object(mod, 'latest_memory', return_value=(rows, True)), mock.patch.object(mod.os, 'open', folding), \
+                mock.patch.object(mod.sys, 'stdout', new_callable=io.StringIO) as out:
+            mod.restore_memory()
+        self.assertEqual(sorted(f.read_text() for f in Path(out.getvalue().strip()).iterdir()), ['A.md', 'a.md'])
+
+    def test_opt_in_only_no_links_or_profile_overrides(self):
+        self.allow.unlink()
+        self.collect()
+        for value in ('[]', 'bad', '"-demo"', '["-demo", "../other"]'):
+            self.allow.write_text(value)
+            self.collect()
+        self.assertEqual(self.m1.read('memory')[1], [])
+        work = self.m1.home / '.claude-work'
+        other = work / 'projects/-demo/memory'
+        other.mkdir(parents=True)
+        (other / 'work.md').write_text('private')
+        self.m1.env['CLAUDE_CONFIG_DIR'] = str(work)
+        (self.projects / '-link').symlink_to(other.parent)
+        (self.folder / 'linked.md').symlink_to(other / 'work.md')
+        (self.folder / 'extra.txt').write_text('ignored')
+        unlisted = self.projects / '-other/memory'
+        unlisted.mkdir(parents=True)
+        (unlisted / 'file.md').write_text('private')
+        self.allow.write_text('["-demo", "-link"]')
+        self.collect()
+        self.allow.write_text('[]')
+        self.file.unlink()
+        self.collect()
+        self.assertEqual([r['payload'] for r in self.m1.read('memory')[1]], [{'text': 'first\r\n'}])
+
+    def test_quick_sync_skips_memory_and_a_linked_personal_home_is_never_opened(self):
+        self.assertEqual(self.m1.run('sync', '--quick').returncode, 0)
+        personal = self.m1.home / '.claude'
+        work = self.m1.home / '.claude-work'
+        personal.rename(work)
+        personal.symlink_to(work)
+        self.collect()
+        self.assertEqual(self.m1.read('memory')[1], [])
+
+    def test_refused_by_name_only_and_no_false_deletion(self):
+        self.collect()
+        self.file.write_text('password: private-value')
+        (self.folder / 'good.md').write_text('safe')
+        err = self.collect()
+        self.assertIn('MEMORY.md', err)
+        self.assertNotIn('private-value', err)
+        self.assertEqual(len(self.m1.read('memory')[1]), 2)
+
+    def test_restore_checks_every_component_and_author(self):
+        for item in ('claude:m1:..:bad.md', 'claude:m1:demo:..', 'claude:m2:demo:other.md', 'claude:m1:demo:name:bad.md'):
+            self.assertEqual(self.m1.append('memory', item, 'update', {'text': 'bad'}).returncode, 0)
+        self.assertEqual(self.m1.append('memory', 'claude:m1:demo:ok.md', 'update', {'text': 'good'}).returncode, 0)
+        done = self.m1.run('restore', '--area', 'memory')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([f.name for f in Path(done.stdout.strip()).iterdir()], ['claude:m1:demo:ok.md'])
+        self.assertEqual(self.file.read_bytes(), b'first\r\n')
 
 
 class Sync(NotesCase):
@@ -1657,6 +1876,173 @@ class CrashAndJunk(NotesCase):
             os.chmod(self.m1.repo / 'review' / month, 0o700)
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'broken')
+
+    def test_an_unreadable_checkout_copy_leaves_only_that_note_queued(self):
+        for item in ('blocked', 'good'):
+            self.assertEqual(self.m1.append('review', item, 'item', {'title': item}).returncode, 0)
+        blocked, _ = self.notes(self.m1)
+        dest = self.m1.repo / blocked.relative_to(self.m1.spool)
+        dest.parent.mkdir(parents=True)
+        shutil.copyfile(blocked, dest)
+        mod = self.module()
+        read_file = mod.read_file
+
+        def denied(path, cap):
+            if path == dest:
+                raise PermissionError('cannot read checkout copy')
+            return read_file(path, cap)
+
+        with mock.patch.object(mod, 'read_file', denied), mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO):
+            self.assertEqual(mod.main(['sync']), 2)
+        self.assertEqual(self.notes(self.m1), [blocked])
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        self.assertEqual([r['id'] for r in self.m2.read('review')[1]], ['good'])
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
+
+    def test_retry_refuses_an_obstructed_note_even_when_staged(self):
+        self.m2.append('review', 'remote', 'item', {})
+        (note,) = self.notes(self.m2)
+        rel = note.relative_to(self.m2.spool)
+        self.planted(rel, note.read_bytes(), self.m1)
+        self.m1.git('add', '--', str(rel))
+        self.m2.publish_spool()
+        dest = self.m1.repo / rel
+        dest.unlink()
+        for path in (dest, dest.parent):
+            path.symlink_to(self.base / 'missing')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertTrue(path.is_symlink())
+            path.unlink()
+            if path == dest:
+                dest.parent.rmdir()
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([r['id'] for r in self.m1.read('review')[1]], ['remote'])
+
+    def test_retry_preserves_readable_notes_when_a_later_note_differs(self):
+        for item in ('first', 'second'):
+            self.m2.append('review', item, 'item', {})
+        first, second = self.notes(self.m2)
+        rel = first.relative_to(self.m2.spool)
+        blob = first.read_bytes()
+        self.planted(rel, blob, self.m1)
+        conflict = second.relative_to(self.m2.spool)
+        self.planted(conflict, b'local edit', self.m1)
+        self.m2.publish_spool()
+        for _ in range(2):  # first untracked, then staged by the retry
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual([r['id'] for r in self.m1.read('review')[1]], ['first'])
+            self.assertEqual(self.m1.git('show', f':{rel}').stdout, blob)
+            self.assertEqual((self.m1.repo / conflict).read_bytes(), b'local edit')
+        (self.m1.repo / conflict).unlink()
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertCountEqual([r['id'] for r in self.m1.read('review')[1]], ['first', 'second'])
+
+    def test_retry_after_a_partial_fast_forward_preserves_local_files(self):
+        self.m1.append('facts', 'local', 'item', {})
+        (note,) = self.notes(self.m1)
+        rel = note.relative_to(self.m1.spool)
+        local = self.m1.repo / rel
+        local.parent.mkdir(parents=True)
+        note.rename(local)
+        self.m1.git('add', '--', str(rel))
+        staged = self.m1.git('diff', '--cached').stdout
+        for area in ('handoff', 'review'):
+            self.m2.append(area, 'remote', 'item', {})
+        first, second = [f.relative_to(self.m2.spool) for f in self.notes(self.m2)]
+        self.m2.publish_spool()
+        copy = self.m1.repo / first
+        blocked = (self.m1.repo / second).parent
+        blocked.mkdir(parents=True, mode=0o500)
+        local.chmod(0)
+        try:
+            if os.access(local, os.R_OK) or os.access(blocked, os.W_OK):
+                self.skipTest('permissions do not block access (root)')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            blocked.chmod(0o700)
+            blob = (self.m2.repo / first).read_bytes()
+            self.assertEqual(copy.read_bytes(), blob)
+            self.assertFalse((self.m1.repo / second).exists())
+            self.assertEqual(self.m1.git('ls-files', '--', str(first)).stdout, b'')
+
+            copy.write_bytes(blob + b'local edit')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(copy.read_bytes(), blob + b'local edit')
+            copy.write_bytes(blob)
+            blocked.chmod(0o500)
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            blocked.chmod(0o700)
+            self.assertEqual(copy.read_bytes(), blob)
+
+            self.m1.git('add', '--', str(first))  # an earlier retry could leave this staged
+            copy.write_bytes(blob + b'local edit')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(copy.read_bytes(), blob + b'local edit')
+            self.assertEqual(self.m1.git('show', f':{first}').stdout, blob)
+
+            self.m1.git('add', '--', str(first))
+            copy.write_bytes(blob)
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(self.m1.git('show', f':{first}').stdout, blob + b'local edit')
+            self.assertEqual(copy.read_bytes(), blob)
+
+            self.m1.git('add', '--', str(first))
+            copy.unlink()
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(copy.read_bytes(), blob)
+            self.assertEqual(self.m1.git('diff', '--cached').stdout, staged)
+            self.assertEqual((self.m1.repo / second).read_bytes(), (self.m2.repo / second).read_bytes())
+        finally:
+            blocked.chmod(0o700)
+            local.chmod(0o600)
+
+    def test_an_unreadable_staged_copy_does_not_block_a_merge(self):
+        self.merge_with_unreadable_copy(committed=False)
+
+    def test_an_unreadable_committed_copy_does_not_block_a_merge(self):
+        self.merge_with_unreadable_copy(committed=True)
+
+    def merge_with_unreadable_copy(self, committed):
+        for item in ('blocked', 'good'):
+            self.assertEqual(self.m1.append('review', item, 'item', {'title': item}).returncode, 0)
+        blocked, _ = self.notes(self.m1)
+        blob = blocked.read_bytes()
+        rel = blocked.relative_to(self.m1.spool)
+        dest = self.m1.repo / rel
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(blob)
+        self.m1.git('add', '--', str(rel))
+        if committed:
+            self.m1.git('commit', '-q', '-m', 'note: review')
+        self.assertEqual(self.m2.append('review', 'remote', 'item', {}).returncode, 0)
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        dest.chmod(0)
+        try:
+            if os.access(dest, os.R_OK):
+                self.skipTest('the file stays readable (root)')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn('stay in the spool', done.stderr)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0)
+        finally:
+            dest.chmod(0o600)
+        self.assertEqual(self.notes(self.m1), [blocked])
+        self.assertEqual(blocked.read_bytes(), blob)
+        self.assertEqual(dest.read_bytes(), blob)
+        self.assertEqual(self.m1.git('show', f':{rel}').stdout, blob)
+        self.assertIn('remote', [r['id'] for r in self.m1.read('review')[1]])
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        expected = ['blocked', 'good', 'remote'] if committed else ['good', 'remote']
+        self.assertEqual(sorted(r['id'] for r in self.m2.read('review')[1]), expected)
 
     def test_a_git_timeout_while_moving_notes_is_offline_not_a_traceback(self):
         self.m1.append('review', 'a', 'item', {'n': 1})

@@ -12,6 +12,7 @@ agent-notes append --area A --id ID --event E   one JSON object on stdin (at mos
 agent-notes read --area A [--id ID] [--since TS] [--latest|--own-latest] [--json]   one JSON object per line
 agent-notes check                      exit 0 ok, 1 not configured, 2 broken
 agent-notes status [--json]            configured or not, notes in the checkout and the spool, remote health
+agent-notes restore --area memory      print the private staging directory containing the latest files
 agent-notes sync [--quick]             spool -> checkout -> remote (see "Sync and timer")
 ```
 
@@ -34,7 +35,7 @@ counted on stderr. A counter gap or a repeat for an author is reported on stderr
 | `journal` | `item update` | per-job journals of scheduled runs and long-running agents (see "Journals") |
 | `steps` | `item update` | owner-step ledger: id = todo-here item ID; payload state (added, cleared, held, dropped), by, why, evidence |
 | `facts` | `item update` | verified facts: id = subject key such as `key:id_rh_git`; payload claim, evidence, checked-at, invalid-after |
-| `memory` | `item update` | agent memory files, never `internal` work data: a collector skips work; none writes yet |
+| `memory` | `item update` | agent memory files, never `internal` work data: the sync timer copies opted-in personal Claude projects |
 | `runs`, `machine`, `project` | `item update` | per-run records, per-machine state, per-project notes |
 | others in `store.yml` | `item update` | whatever the store lists |
 
@@ -42,6 +43,33 @@ An `id` is 1-128 characters of letters, digits and `. _ : + space -`, and starts
 
 The areas are fixed when the store is created (first `make agent-notes-init`); init refuses a store whose areas differ from its own
 (`other_store`), so a store made with fewer areas is recreated, not migrated. No store exists before that first init.
+
+## Claude memory
+
+The store is personal. **Listing a folder asserts that it holds no work data and will stay free of work data.** A work session can
+use the same project as a personal session. The handoff marks track sessions and cannot tell which project folders a work session
+has ever used. Only list a folder if you can make that assertion. Every machine with the store keys can read its history.
+
+Set `claude_agent_notes_memory_projects` in this machine's gitignored `config.yml` to a list of exact folder names, for example
+`["-demo"]`. The agents chunk writes the list to `~/.config/agent-notes/memory-projects.json`. The default is `[]`. A missing,
+unreadable, invalid or empty list disables collection. Taking a folder off the list stops collection, including removal reports.
+Previous entries stay in the store.
+
+The existing timer runs `sync`. Each full sync checks only `~/.claude/projects/PROJECT/memory/*.md` for the listed projects.
+It uses the default personal Claude home, ignores `CLAUDE_CONFIG_DIR` and skips links. A quick sync skips collection.
+Each new or changed UTF-8 file gets id `claude:MACHINE:PROJECT:NAME` (including `.md`) and payload `{"text":"..."}`.
+The first event is `item`, later changes use `update`. A deletion adds `{"text":"","removed":true}` once. The collector compares
+the latest verified notes in the spool and checkout. The usual id, size and secret checks apply. A refusal names only the file
+on stderr and the next full sync tries it again. Project names start with a letter, digit, underscore, plus or hyphen.
+The rest of the project name and the Markdown filename can use ASCII letters, digits, spaces and `._+-`.
+
+Run `agent-notes restore --area memory` to stage the latest surviving files from all machines. It prints a fresh private
+`~/agent-memory-*` directory (0700). Each file (0600) has the full id as its flat name
+(`~2` added where a case-folding volume already holds that name). Restore checks the machine against
+the note author, validates both names and creates files exclusively. Review and copy the files you want into live memory by hand.
+
+A stored note that fails to read is skipped and reported: the others still collect and restore, and no deletion is recorded
+until the history is whole again. A full spool ends the collection pass, not the sync that drains it.
 
 ## Journals
 
@@ -155,7 +183,7 @@ note in both shows once). Symlinks in the tree are never followed and a file ove
 ## Sync and timer
 
 `sync` is the only command that touches the network. It takes a lock (`state/sync.lock`; a second sync that finds it held exits 0),
-then, in order:
+then collects opted-in Claude memory on a full sync (see [Claude memory](#claude-memory)). It then, in order:
 
 1. moves this machine's spooled notes into the checkout (a temporary file, a rename, then the spool copy is removed; a spool
    file that differs from an existing checkout file stays in the spool) and makes one signed-off commit `note: AREAS`;

@@ -12,6 +12,29 @@
     fail_msg: >-
       _claude_agent_notes_sync_minutes ({{ _claude_agent_notes_sync_minutes }}) must be a whole number of minutes, 5 to 60.
 
+- name: Require explicit personal Claude project names for agent memory
+  ansible.builtin.assert:
+    that:
+      - claude_agent_notes_memory_projects is ansible.builtin.sequence and claude_agent_notes_memory_projects is not string
+      - claude_agent_notes_memory_projects is not mapping
+      - claude_agent_notes_memory_projects | reject('string') | list | length == 0
+      - claude_agent_notes_memory_projects | reject('match', '^[A-Za-z0-9_+-][A-Za-z0-9._+ -]*\Z') | list | length == 0
+      - not claude_agent_notes_memory_projects or claude_default_config_dir == ansible_facts['user_dir'] ~ '/.claude'
+      - not claude_agent_notes_memory_projects or claude_work_config_dir != claude_default_config_dir
+    fail_msg: Use a list of personal project folder names under ~/.claude/projects, with a separate work home.
+
+- name: Ensure the private agent-notes configuration directory exists
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.config/agent-notes"
+    state: directory
+    mode: "0700"
+
+- name: Write this machine's personal Claude memory projects
+  ansible.builtin.copy:
+    content: "{{ claude_agent_notes_memory_projects | to_json }}\n"
+    dest: "{{ ansible_facts['user_dir'] }}/.config/agent-notes/memory-projects.json"
+    mode: "0600"
+
 - name: Sync agent-notes (Linux)
   when: is_linux and not system_is_container
   block:

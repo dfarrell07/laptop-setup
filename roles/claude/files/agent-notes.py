@@ -3,6 +3,7 @@
 
   agent-notes append --area A --id ID --event E   one JSON object on stdin; writes one note into the spool
   agent-notes read --area A [--id ID] [--since TS] [--latest]   one JSON object per line on stdout
+  agent-notes restore --area memory                               stage the latest files in a private directory
   agent-notes check                                                exit 0 ok, 1 not configured, 2 broken
   agent-notes status [--json]                                      what is configured and how much is waiting
   agent-notes sync [--quick]                                       spool -> checkout -> remote; exit 0, 5 remote unreachable
@@ -26,8 +27,10 @@ Exit codes: 0 done, 5 (sync) the remote was not reached and the notes wait in th
 import argparse
 import atexit
 import base64
+from contextlib import contextmanager
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -369,32 +372,38 @@ def decrypt(p, data):
     return done.stdout if done.returncode == 0 else None
 
 
-def month_dirs(top, strict=False):
+def month_dirs(top, strict=False, on_error=None):
     """The `YYYY-MM` directories of an area directory, never following links."""
     try:
-        with os.scandir(top) as it:
+        try:
+            listing = os.scandir(top)
+        except FileNotFoundError:
+            return []
+        with listing as it:
             return sorted(e.name for e in it if MONTH.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
-    except FileNotFoundError:
-        return []
-    except OSError:
+    except OSError as e:
         if strict:
             raise
+        if on_error is not None:
+            on_error(e)
         return []
 
 
-def entry_files(root, area, newest=None, strict=False):
+def entry_files(root, area, newest=None, strict=False, on_error=None):
     """`.note` files at exactly root/area/YYYY-MM/NAME.note, never following links (`newest`: only that many latest months)."""
     top = root / area
     if top.is_symlink():
         return
-    months = month_dirs(top, strict=strict)
+    months = month_dirs(top, strict=strict, on_error=on_error)
     for m in (months if newest is None else months[-newest:]):
         try:
             with os.scandir(top / m) as it:
                 names = sorted(e.name for e in it if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False))
-        except OSError:
+        except OSError as e:
             if strict:
                 raise
+            if on_error is not None:
+                on_error(e)
             continue
         for name in names:
             yield top / m / name
@@ -645,11 +654,20 @@ def parse_note(blob):
     return (header, header_bytes, sig_text, ciphertext) if ok else None
 
 
-def read_file(path, cap):
+def listed_inode(parent, name):
+    """A lookup alone can still succeed after a case-only rename."""
+    with os.scandir(parent) as entries:
+        return next((e.inode() for e in entries if e.name == name), None)
+
+
+def read_file(path, cap, *, dir_fd=None, identity=None):
     """The bytes of a regular file (at most cap + 1 of them), opened without following a link and without blocking."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if identity is not None and ((info.st_dev, info.st_ino) != identity or listed_inode(dir_fd, path) != info.st_ino):
+            return None
+        if not stat.S_ISREG(info.st_mode) or (dir_fd is not None and info.st_nlink != 1):
             return None
         with os.fdopen(fd, 'rb', closefd=False) as fh:
             return fh.read(cap + 1)
@@ -658,7 +676,13 @@ def read_file(path, cap):
 
 
 def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None, own_latest=False):
-    out, err = out or sys.stdout, err or sys.stderr
+    out = out or sys.stdout
+    for r in records_for(area, item_id, since, latest, err, own_latest):
+        out.write(json.dumps(r, sort_keys=True) + '\n')  # ASCII only: a note from elsewhere cannot drive a terminal
+
+
+def records_for(area, item_id=None, since=None, latest=False, err=None, own_latest=False, strict=False):
+    err = err or sys.stderr
     p = paths()
     store, _mid = need_setup(p, signing=False)
     if area not in store['areas']:
@@ -666,10 +690,17 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
     check_signers(p)
     cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
+    listing_failed = False
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
+
+    def listing_error(e):
+        nonlocal listing_failed
+        listing_failed = True
+        err.write(f'agent-notes: could not list {area} history: {tidy(str(e))}\n')
+
     # Spool first, then the checkout: a sync copies a note into the checkout before it drops the spool copy, so a note moved between
     # the two listings is in the second. The other order can list the checkout before the move and the spool after it.
-    files = ((root, f) for root in (p['spool'], p['repo']) for f in entry_files(root, area))
+    files = ((root, f) for root in (p['spool'], p['repo']) for f in entry_files(root, area, on_error=listing_error))
     if own_latest:
         # Highest counter first, by name: below an author's own update nothing needs a signature check or a decryption.
         files = sorted(files, key=lambda item: int(NAME.fullmatch(item[1].name).group(2)), reverse=True)
@@ -754,12 +785,140 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
         for r in sorted(by_author.values(), key=lambda r: (r['ts'], r['author'])):
             newest[r['id']] = r
         records = list(newest.values())
-    for r in records:
-        out.write(json.dumps(r, sort_keys=True) + '\n')  # ASCII only: a note from elsewhere cannot drive a terminal
     if bad:
         err.write(f'agent-notes: {bad} note(s) in {area} failed verification and were left out\n')
     if unreadable:
         err.write(f'agent-notes: {unreadable} file(s) in {area} were not readable notes and were skipped\n')
+    if strict and (bad or unreadable or listing_failed):
+        raise Broken('incomplete notes for ' + area)
+    return records
+
+
+PROJECT = re.compile(r'[A-Za-z0-9_+-][A-Za-z0-9._+ -]*')
+MARKDOWN = re.compile(r'[A-Za-z0-9._+ -]+\.md')
+
+
+def latest_memory():
+    """(rows, complete): each author's newest available note per id, with complete False if some history was skipped."""
+    try:
+        records, complete = records_for('memory', strict=True), True
+    except Broken:
+        records, complete = records_for('memory'), False
+    newest = {}
+    for row in records:  # oldest first; ids under another author are dropped before picking, so they hide nothing
+        parts = row['id'].split(':')
+        if not (len(parts) == 4 and parts[:2] == ['claude', row['author']]
+                and PROJECT.fullmatch(parts[2]) and MARKDOWN.fullmatch(parts[3])):
+            continue
+        if row['id'] not in newest or row['counter'] >= newest[row['id']]['counter']:
+            newest[row['id']] = row
+    return list(newest.values()), complete
+
+
+@contextmanager
+def memory_directory(project):
+    """Pin each component, including the personal Claude home. Never resolve a profile or project link."""
+    fd = os.open(home(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            for part in ('.claude', 'projects', project, 'memory'):
+                inode = listed_inode(fd, part)
+                if inode is None:  # only the exact listed name counts on a case-folding volume
+                    names = {}
+                    break
+                # At a mount point the listed inode belongs to the parent filesystem, stat and open see the mount.
+                before = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                parent, fd = fd, os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    info = os.fstat(fd)
+                    if not os.path.samestat(before, info) or listed_inode(parent, part) != inode:
+                        names = None
+                        break
+                finally:
+                    os.close(parent)
+            else:
+                with os.scandir(fd) as entries:
+                    names = {e.name: (info.st_dev, e.inode()) for e in entries}
+        except OSError:
+            names = None  # an inaccessible or linked directory is not evidence of deletion
+        yield fd, names
+    finally:
+        os.close(fd)
+
+
+def save_memory(item_id, payload, previous):
+    if previous == payload:
+        return
+    try:
+        append('memory', item_id, 'update' if previous is not None else 'item',
+               json.dumps(payload, ensure_ascii=False).encode())
+    except Refused:
+        print(f"agent-notes: memory refused: {item_id.split(':')[-1]}", file=sys.stderr)
+
+
+def collect_memory(p, mid):
+    try:
+        projects = json.loads(read_small(p['config'] / 'memory-projects.json'))
+    except (Broken, OSError, ValueError, RecursionError):
+        return
+    if not isinstance(projects, list) or not projects or not all(isinstance(x, str) and PROJECT.fullmatch(x) for x in projects):
+        return
+    try:
+        rows, complete = latest_memory()
+        previous = {r['id']: r['payload'] for r in rows if r['author'] == mid}
+        collect_projects(mid, sorted(set(projects)), previous, complete)
+    except (Broken, NotConfigured) as e:  # NotConfigured: a full spool, which only the rest of the sync can drain  # an unreadable note must not stop the other areas from syncing
+        print(f'agent-notes: memory not collected: {e}', file=sys.stderr)
+
+
+def collect_projects(mid, projects, previous, complete):
+    for project in projects:
+        prefix = f'claude:{mid}:{project}:'
+        with memory_directory(project) as (folder, names):
+            if names is None:
+                continue
+            for name in sorted(names):
+                if not MARKDOWN.fullmatch(name):
+                    if name.endswith('.md'):
+                        print(f'agent-notes: memory refused: {ascii(name)}', file=sys.stderr)
+                    continue
+                try:
+                    data = read_file(name, CLI_CAP, dir_fd=folder, identity=names[name])
+                    if data is None or len(data) > CLI_CAP:
+                        raise Refused()
+                    text = data.decode('utf-8')
+                except (OSError, UnicodeError, Refused):
+                    print(f'agent-notes: memory refused: {name}', file=sys.stderr)
+                    continue
+                save_memory(prefix + name, {'text': text}, previous.get(prefix + name))
+        for item_id, payload in previous.items() if complete else ():  # a missing note is not a deletion
+            if item_id.startswith(prefix) and item_id[len(prefix):] not in names and not payload.get('removed'):
+                save_memory(item_id, {'text': '', 'removed': True}, payload)
+
+
+def restore_memory():
+    rows, _ = latest_memory()  # an incomplete read has already said so on stderr
+    stage = Path(tempfile.mkdtemp(prefix='agent-memory-', dir=home()))
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for row in rows:
+            payload = row['payload']
+            if payload.get('removed') or not isinstance(payload.get('text'), str):
+                continue
+            # One flat, validated id per file. Exclusive creation refuses links, and ids that differ only in case on a
+            # case-folding volume: the later one gets a number.
+            for number in itertools.count(1):
+                name = row['id'] if number == 1 else f"{row['id']}~{number}"
+                try:
+                    dest = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+                    break
+                except FileExistsError:
+                    continue
+            with os.fdopen(dest, 'wb') as fh:
+                fh.write(payload['text'].encode())
+    finally:
+        os.close(fd)
+    print(stage)
 
 
 def flag_gaps(records, err):
@@ -954,7 +1113,12 @@ def move_spool(p, store, mid):
                 log_line(p, f'spool note {rel} stays in the spool: its directory in the checkout is a link or a file')
                 continue
             if os.path.lexists(dest):
-                same = plain_file(dest) and read_file(dest, store['max_entry_bytes']) == blob
+                try:
+                    same = plain_file(dest) and read_file(dest, store['max_entry_bytes']) == blob
+                except OSError as e:
+                    left += 1
+                    log_line(p, f'spool note {rel} stays in the spool: cannot read its checkout copy: {tidy(str(e))}')
+                    continue
                 if not same:
                     left += 1
                     log_line(p, f'spool note {rel} differs from the checkout copy and stays in the spool')
@@ -1006,8 +1170,10 @@ def upstream_ok(p, store, mid, sha):
     code, bases, _ = git(p, mid, 'merge-base', '--all', 'HEAD', sha, ok=(0, 1))
     if code != 0 or not bases.split():
         raise SyncRefused('the remote history shares nothing with this checkout')
+    additions = {}
     for base in bases.decode().split():     # more than one after criss-cross merges: every one must pass
-        tree_changes_ok(p, store, mid, base, sha)
+        additions.update(tree_changes_ok(p, store, mid, base, sha))
+    return additions
 
 
 def tree_changes_ok(p, store, mid, base, sha, initial=False):
@@ -1019,6 +1185,7 @@ def tree_changes_ok(p, store, mid, base, sha, initial=False):
         parts.pop()
     if len(parts) % 2:
         raise SyncRefused('the remote diff could not be read')
+    additions = {}
     for meta, path in zip(parts[0::2], parts[1::2]):
         fields = meta.lstrip(':').split()
         if initial and path == 'store.yml' and fields[:2] == ['000000', '100644'] and fields[4:] == ['A']:
@@ -1030,6 +1197,35 @@ def tree_changes_ok(p, store, mid, base, sha, initial=False):
             if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
                 raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
             raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
+        additions[path] = fields[3]
+    return additions
+
+
+def prepare_partial_checkout(p, mid, additions):
+    """Keep identical notes in place and let the fast-forward recreate only missing copies."""
+    for path, oid in additions.items():
+        _, tracked, _ = git(p, mid, 'ls-tree', 'HEAD', '--', path)
+        if tracked:
+            continue
+        _, staged, _ = git(p, mid, 'ls-files', '--stage', '-z', '--', path)
+        if staged and staged != f'100644 {oid} 0\t{path}\0'.encode():
+            raise SyncRefused(f'staged note differs from the remote ({path})')
+        dest = p['repo'] / path
+        try:
+            for directory in (dest.parent.parent, dest.parent):
+                if not stat.S_ISDIR(directory.lstat().st_mode):
+                    raise SyncRefused(f'checkout note directory is a link or a file ({path})')
+            if not stat.S_ISREG(dest.lstat().st_mode):
+                raise SyncRefused(f'checkout note is not a plain file ({path})')
+        except FileNotFoundError:
+            if staged:
+                git(p, mid, 'update-index', '--force-remove', '--', path)
+            continue
+        _, local, _ = git(p, mid, 'hash-object', '--no-filters', '--', path)
+        if local.decode().strip() != oid:
+            raise SyncRefused(f'checkout note differs from the remote ({path})')
+        if not staged:
+            git(p, mid, 'update-index', '--add', '--cacheinfo', '100644', oid, path)
 
 
 def pull_and_push(p, store, mid, tries):
@@ -1042,13 +1238,23 @@ def pull_and_push(p, store, mid, tries):
             raise Offline(kind, str(e))
         _, out, _ = git(p, mid, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
         sha = out.decode().strip()
-        upstream_ok(p, store, mid, sha)
+        additions = upstream_ok(p, store, mid, sha)
         code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', sha, 'HEAD', ok=(0, 1))
         if code != 0:
             try:
-                git(p, mid, 'merge', '-q', '--no-edit', '--no-verify', sha)
+                # Merge commits only. A normal divergent merge tries to stash even unreadable checkout copies.
+                target = sha
+                code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', 'HEAD', sha, ok=(0, 1))
+                if code != 0:
+                    code, tree, _ = git(p, mid, 'merge-tree', '--write-tree', 'HEAD', sha, ok=(0, 1))
+                    if code:
+                        raise Broken('conflicting notes in the checkout and on the remote')
+                    _, commit, _ = git(p, mid, 'commit-tree', tree.decode().strip(), '-p', 'HEAD', '-p', sha,
+                                       '-m', 'Merge remote notes')
+                    target = commit.decode().strip()
+                prepare_partial_checkout(p, mid, additions)
+                git(p, mid, 'merge', '-q', '--ff-only', target)
             except Broken as e:
-                git(p, mid, 'merge', '--abort', ok=(0, 1, 128))
                 raise SyncRefused(f'the merge failed ({e})')
         write_atomic(p['state'] / 'accepted', (sha + '\n').encode())
         _, ahead, _ = git(p, mid, 'rev-list', '--count', f'{sha}..HEAD')
@@ -1103,6 +1309,8 @@ def sync(quick=False):
             _, branch, _ = git(p, mid, 'symbolic-ref', '--short', 'HEAD', ok=(0, 128))
             if branch.decode().strip() != 'main':
                 raise Broken('the checkout is not on main')
+            if not quick and 'memory' in store['areas']:
+                collect_memory(p, mid)
             moved, left = move_spool(p, store, mid)
         except Offline as e:
             return offline_exit(p, e)
@@ -1192,6 +1400,7 @@ def main(argv=None):
     r.add_argument('--latest', action='store_true')
     r.add_argument('--own-latest', action='store_true')
     r.add_argument('--json', action='store_true')
+    sub.add_parser('restore').add_argument('--area', choices=['memory'], required=True)
     sub.add_parser('check')
     y = sub.add_parser('sync')
     y.add_argument('--quick', action='store_true')
@@ -1203,6 +1412,8 @@ def main(argv=None):
             print(append(args.area, args.id, args.event, sys.stdin.buffer.read(CLI_CAP + 1)))
         elif args.cmd == 'read':
             read_notes(args.area, args.id, args.since, args.latest, own_latest=args.own_latest)
+        elif args.cmd == 'restore':
+            restore_memory()
         elif args.cmd == 'sync':
             return sync(args.quick)
         elif args.cmd == 'check':
