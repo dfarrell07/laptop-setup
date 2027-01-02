@@ -446,6 +446,16 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertNotIn('pending', self.ledger())
 
+    def test_legacy_pending_without_confirmation_reports_manual_recovery(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        pending = {'session': NAME, 'id': OLD, 'pid': self.ended(), 'at': time.time()}
+        ledger.write_text(json.dumps({str(self.handoff): {'pending': pending}}))
+        result = self.run_it()
+        self.assertIn(f'agent-start resume {NAME} --session-id {OLD}', result.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn('pending', self.ledger())
+
     def test_a_fresh_harness_that_ended_is_replaced_by_the_old_conversation(self):
         (self.home / 'new.pid').write_text(str(self.ended()))
         self.marker()
@@ -510,7 +520,7 @@ class RestartTests(unittest.TestCase):
     def test_recovery_matches_reap_after_a_backward_clock_step_and_at_expiry(self):
         ledger = self.home / '.local/state/agentd/restarts.json'
         ledger.parent.mkdir(parents=True)
-        pending = {'session': NAME, 'id': OLD, 'pid': self.ended()}
+        pending = {'session': NAME, 'id': OLD, 'pid': self.ended(), 'signalled': True}
         for offset in (-6 * 3600, 120, 30):
             with self.subTest(offset=offset):
                 pending['at'] = time.time() + offset
@@ -529,7 +539,7 @@ class RestartTests(unittest.TestCase):
         ledger.parent.mkdir(parents=True)
         local = subprocess.check_output(['ps', '-o', 'lstart=', '-p', str(self.old)], text=True,
                                         env=dict(os.environ, LC_ALL='C', TZ='EST5')).strip()
-        pending = {'session': NAME, 'id': OLD, 'pid': self.old, 'started': local, 'at': time.time()}
+        pending = {'session': NAME, 'id': OLD, 'pid': self.old, 'started': local, 'signalled': True, 'at': time.time()}
         ledger.write_text(json.dumps({str(self.handoff): {'pending': pending}}))
         result = self.run_it()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -540,7 +550,7 @@ class RestartTests(unittest.TestCase):
         ledger = self.home / '.local/state/agentd/restarts.json'
         ledger.parent.mkdir(parents=True)
         ledger.write_text(json.dumps({str(self.handoff): {'pending': {
-            'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'at': time.time()}}}))
+            'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'signalled': True, 'at': time.time()}}}))
         self.assertIn('the old conversation is resumed', self.run_it().stdout)
         self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old} --generation -'])
 
@@ -579,7 +589,7 @@ class RestartTests(unittest.TestCase):
                    'NUL in the id': {'pending': {'session': 's', 'id': 'bad\0id', 'pid': gone, 'at': time.time()}},
                    'surrogate in the session': {'pending': {'session': 'bad\ud800name', 'id': OLD, 'pid': gone, 'at': time.time()}}}
         ledger.write_text(json.dumps({**damaged, str(self.handoff): {'pending': {
-            'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'at': time.time()}}}))
+            'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'signalled': True, 'at': time.time()}}}))
         result = self.run_it()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('the old conversation is resumed', result.stdout)

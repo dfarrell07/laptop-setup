@@ -140,6 +140,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   - `restart [SELECTOR] [--dry-run]` is `agentd-restart`, for running by hand what its timer runs
     ([Restart before compaction](agent-config.md)). It reserves the session before the stop. Only a confirmed SIGTERM
     permits fallback to the old conversation. A refusal or an interrupted request without confirmation cancels recovery.
+    For older pending entries without confirmation, the executor prints a manual resume command to use if stopped.
     The pending entry carries the generation of the run it checked. Reusing a session name cancels recovery of
     the earlier run when the launcher checks the generation under the run lock.
     The manager's settings deny this command but allow

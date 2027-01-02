@@ -401,8 +401,10 @@ def reconcile(ledger, opts, only=None):
             continue
         said = None
         # Match agent-start reap: it may remove the session outside this window.
-        if was.get("signalled") is False:
+        if was.get("signalled") is not True:
             said = "cancelled unfinished restart without a confirmed stop"
+            if "signalled" not in was:
+                said += "; if stopped, recover manually: agent-start resume %s --session-id %s" % (was["session"], was["id"])
         elif not -handoffs.MARKER_SKEW <= time.time() - was["at"] < PENDING_FOR:
             said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
                 was["session"], was["id"])
