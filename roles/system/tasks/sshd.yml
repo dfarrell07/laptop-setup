@@ -20,56 +20,11 @@
     - _system_sshd_binary.stat.exists
     - not csb_rhel  # CSB: IT manages sshd; non-FIPS algorithms in 00-hardening.conf rejected in FIPS mode
   block:
-    - name: Assert real_user_id is non-empty and not root before deploying AllowUsers
-      ansible.builtin.assert:
-        that:
-          - real_user_id | default('') | length > 0
-          - real_user_id != 'root'
-        fail_msg: >-
-          real_user_id='{{ real_user_id | default("(empty)") }}' — AllowUsers in sshd would
-          lock out all SSH users. Run as your normal user with -K (make all), not as root.
-          'sudo -i && make all' sets USER=root and would write 'AllowUsers root'.
-
-    - name: Assert real_user_id matches valid Linux username character set
-      ansible.builtin.assert:
-        that:
-          - real_user_id is regex('^[a-z_][a-z0-9_.@-]{0,31}$')
-        fail_msg: >-
-          real_user_id='{{ real_user_id }}' contains characters outside the allowed set
-          [a-z0-9_.@-] or exceeds 32 characters. A newline or space in USER would inject
-          arbitrary directives into the sshd drop-in. Unset or correct the USER environment
-          variable before re-running.
-
-    - name: Assert system_ssh_allow_tcp_forwarding is a recognised sshd value
-      ansible.builtin.assert:
-        that:
-          # an unquoted yes/no is a YAML boolean, which the template writes as yes/no
-          - system_ssh_allow_tcp_forwarding is boolean or system_ssh_allow_tcp_forwarding in ['yes', 'no', 'all', 'local', 'remote']
-        fail_msg: >-
-          system_ssh_allow_tcp_forwarding='{{ system_ssh_allow_tcp_forwarding }}' is not a
-          valid AllowTcpForwarding value. Accepted: yes, no, all, local, remote.
-
-    - name: Assert system_ssh_allow_agent_forwarding is a recognised sshd value
-      ansible.builtin.assert:
-        that:
-          - system_ssh_allow_agent_forwarding is boolean or system_ssh_allow_agent_forwarding in ['yes', 'no']
-        fail_msg: >-
-          system_ssh_allow_agent_forwarding='{{ system_ssh_allow_agent_forwarding }}' is not
-          a valid AllowAgentForwarding value. Accepted: yes, no.
-
     - name: Create /etc/ssh/sshd_config.d directory
       ansible.builtin.file:
         path: /etc/ssh/sshd_config.d
         state: directory
         mode: "0700"
-
-    - name: Include sshd_config.d glob in sshd_config (rpmnew guard)
-      ansible.builtin.lineinfile:
-        path: /etc/ssh/sshd_config
-        line: 'Include /etc/ssh/sshd_config.d/*.conf'
-        insertbefore: BOF
-        state: present
-        backup: true
 
     - name: Warn if unreviewed sshd_config.rpmnew is present
       ansible.builtin.stat:
@@ -103,7 +58,135 @@
   when:
     - _system_sshd_binary.stat.exists
     - not csb_rhel  # CSB: IT manages sshd via Satellite/SCAP; AllowUsers + non-FIPS algorithms conflict
+  vars:
+    _sshd_port_change: "{{ ssh_port | int | string not in _sshd_old.stdout_lines }}"
+    _sshd_reload_needed: "{{ _sshd_port_change or _sshd_include is changed or _sshd_moved is changed or _sshd_template is changed }}"
   block:
+    # Remember the live ports, even if an interrupted run left different settings on disk.
+    - name: Record current sshd listeners before changing configuration
+      ansible.builtin.shell: &sshd_listeners
+        cmd: |
+          set -o pipefail
+          systemctl is-active --quiet {{ 'ssh' if is_apt else 'sshd' }} || exit 1
+          ss -Htlpn | awk '/\("sshd",pid=/ { sub(/^.*:/, "", $4); print $4 }' | sort -u
+        executable: /bin/bash
+      register: _sshd_old
+      changed_when: false
+      until: _sshd_old.rc == 0 and _sshd_old.stdout_lines | length > 0
+      retries: 5
+      delay: 1
+      when: &live_sshd not system_is_container and not ansible_check_mode
+
+    # With zone management off only the default zone gets a permanent rule.
+    # Check both policies in other ingress zones without changing either,
+    # including configured tcp port ranges (permanent queryPort checks exact entries only).
+    - name: Check the new SSH port in unmanaged access zones
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - |
+            import subprocess, sys
+            zone, port = sys.argv[1], int(sys.argv[2])
+            def allows(extra):
+                out = subprocess.check_output(['firewall-cmd', *extra, f'--zone={zone}', '--list-ports'], text=True)
+                for entry in out.split():
+                    spec, _, proto = entry.partition('/')
+                    parts = spec.split('-')
+                    if proto == 'tcp' and len(parts) in (1, 2) and all(p.isascii() and p.isdigit() for p in parts):
+                        lo, hi = int(parts[0]), int(parts[-1])
+                        if min(lo, hi) <= port <= max(lo, hi):
+                            return True
+                return False
+            if not (allows([]) and allows(['--permanent'])):
+                print('missing')
+          - "{{ item.key }}"
+          - "{{ ssh_port | int }}"
+      vars: &sshd_access_vars
+        _sshd_zones: "{{ system_firewall_info.firewalld_info.zones | default({}) | dict2items }}"
+        _sshd_allows_old: >-
+          {%- set access = namespace(found=false) -%}
+          {%- for (spec, proto), port in item.value.ports | product(_sshd_old.stdout_lines) if proto == 'tcp' -%}
+            {%- set bounds = spec.split('-') | map('int') | list -%}
+            {%- if bounds | min <= port | int <= bounds | max %}{% set access.found = true %}{% endif -%}
+          {%- endfor -%}
+          {{ access.found }}
+      loop: "{{ _sshd_zones }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: _sshd_unmanaged
+      changed_when: false
+      when:
+        - *live_sshd
+        - system_firewalld_running | bool
+        - not (system_firewall_manage_zone | bool)
+        - _sshd_port_change
+        - item.key not in ['trusted', 'libvirt']
+        - item.key != system_firewall_info.firewalld_info.default_zone or item.key == 'drop'
+        - &_sshd_access_zone >-
+          item.key == system_firewall_info.firewalld_info.default_zone or
+          item.value.interfaces | intersect(_system_physical_interfaces) | length > 0 or
+          (system_firewall_manage_zone | bool and item.key == 'drop' and item.value.sources | default([], true) | length > 0) or
+          ((item.value.interfaces or item.value.sources) | length > 0 and
+           ('ssh' in item.value.services or _sshd_allows_old))
+
+    - name: Refuse a port change that would cut off unmanaged SSH access
+      ansible.builtin.assert:
+        that: _sshd_unmanaged_missing | length == 0
+        fail_msg: >-
+          Firewall zone management is disabled.
+          In {{ _sshd_unmanaged_missing | join(', ') }},
+          allow {{ ssh_port }}/tcp in both runtime and permanent rules before changing the SSH port.
+      vars:
+        _sshd_unmanaged_missing: >-
+          {{ _sshd_unmanaged.results | default([])
+             | selectattr('stdout', 'defined') | selectattr('stdout', 'equalto', 'missing')
+             | map(attribute='item.key') | list }}
+
+    - name: Refuse a managed SSH port change when non-excluded zones have sources
+      ansible.builtin.assert:
+        that: _sshd_source_zones | length == 0
+        fail_msg: >-
+          Source-bound firewall zones ({{ _sshd_source_zones | join(', ') }}) keep their bindings
+          after switching to drop and could cut off SSH on {{ ssh_port }}/tcp.
+          Remove those source bindings, or set system_firewall_manage_zone: false and allow
+          {{ ssh_port }}/tcp in both runtime and permanent rules before changing the SSH port.
+      vars:
+        _sshd_source_zones: >-
+          {{ system_firewall_info.firewalld_info.zones | default({}) | dict2items
+             | rejectattr('key', 'in', ['drop', 'trusted', 'libvirt'])
+             | selectattr('value.sources', 'defined') | selectattr('value.sources')
+             | map(attribute='key') | sort | list }}
+      when:
+        - *live_sshd
+        - system_firewalld_running | bool
+        - system_firewall_manage_zone | bool
+        - _sshd_port_change
+
+    # A reboot can load any on-disk change. Open the port before taking the config
+    # snapshot so a failed opening needs no file restoration. Separate writes let
+    # rescue preserve rules that already existed in just one policy.
+    - name: Permit the new port in current access zones before changing sshd configuration
+      ansible.posix.firewalld:
+        zone: "{{ item.key }}"
+        port: "{{ ssh_port }}/tcp"
+        permanent: "{{ item.permanent }}"
+        immediate: "{{ not item.permanent }}"
+        state: enabled
+      vars: *sshd_access_vars
+      loop: "{{ _sshd_zones | product([{'permanent': true}, {'permanent': false}]) | map('combine') }}"
+      loop_control:
+        label: "{{ item.key }} ({{ 'permanent' if item.permanent else 'runtime' }})"
+      register: _sshd_opened
+      when:
+        - *live_sshd
+        - system_firewalld_running | bool
+        - _sshd_port_change
+        - item.key not in ['trusted', 'libvirt']
+        - system_firewall_manage_zone | bool or (item.key == system_firewall_info.firewalld_info.default_zone and item.key != 'drop')
+        - *_sshd_access_zone
+
     - name: Check for an existing SSH hardening drop-in
       ansible.builtin.stat:
         path: /etc/ssh/sshd_config.d/00-hardening.conf
@@ -115,38 +198,44 @@
       register: _sshd_previous
       when: _sshd_before.stat.exists
 
-    # Label first: a failed label leaves the working drop-in untouched.
+    # seport can replace a local policy entry. Remember its type and MLS range for rollback.
+    - name: Read the previous local SELinux port label
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - |
+            import json, seobject, sys
+            port = int(sys.argv[1])
+            print(json.dumps(seobject.portRecords().get_all(locallist=1).get((port, port, 'tcp'))))
+          - "{{ ssh_port }}"
+      register: _sshd_local_label
+      changed_when: false
+      check_mode: false
+      when: &label_ssh
+        - ssh_port | int != 22
+        - ansible_facts['selinux'].status | default('') == 'enabled'
+
     - name: Apply SELinux port label for non-default SSH port
       community.general.seport:
         ports: "{{ ssh_port }}"
         proto: tcp
         setype: ssh_port_t
         state: present
-      when:
-        - ssh_port | int != 22
-        - ansible_facts['selinux'].status | default('') == 'enabled'
-        - not csb_rhel
+      register: _sshd_label
+      when: *label_ssh
 
-    - name: Remove unauthorized drop-ins from /etc/ssh/sshd_config.d  # noqa: command-instead-of-module
+    - name: Find unauthorized drop-ins in /etc/ssh/sshd_config.d
       ansible.builtin.find:
         paths: /etc/ssh/sshd_config.d
         patterns: "*.conf"
         file_type: file
+        # Keep package crypto policy and the hybrid CSB drop-in that IT rewrites from cron.
+        excludes: >-
+          {{ ['00-hardening.conf', '40-redhat-crypto-policies.conf', '50-redhat.conf']
+             + (['99-csb-remote-access.conf'] if csb_detected | default(false) else []) }}
       register: _sshd_dropin_files
-
-    - name: Delete drop-ins that are not 00-hardening.conf
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: absent
-      loop: "{{ _sshd_dropin_files.files | default([]) }}"
-      # Hybrid CSB: IT's remote-access role rewrites its drop-in from cron (PermitRootLogin no,
-      # also set here); 00-hardening.conf sorts first, so its directives still win.
-      # 40-redhat-crypto-policies.conf and 50-redhat.conf are package-owned: deleting them would
-      # change every run and drop the crypto-policy Include; 00-hardening.conf wins by order.
-      when: >-
-        item.path | basename not in
-        (['00-hardening.conf', '40-redhat-crypto-policies.conf', '50-redhat.conf']
-         + (['99-csb-remote-access.conf'] if csb_detected | default(false) else []))
 
     # The kept IT drop-in is trusted by name only; IT's template sets just PermitRootLogin.
     # Anything else (Match, ForceCommand, AuthorizedKeysCommand, ...) would be read by sshd and
@@ -173,6 +262,179 @@
         - _sshd_csb_dropin.content is defined
         - _sshd_csb_extra | length > 0
 
+    - name: Generate missing SSH host keys so sshd -t can run  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: ssh-keygen -A
+      changed_when: false
+      check_mode: false  # idempotent; must run in check mode so sshd -t below succeeds
+      when: system_is_container  # containers skip sshd.service start, so sshd-keygen.service never runs
+
+    # Move out of the Include glob on the same filesystem, preserving labels, ownership and mode.
+    - name: Create a private directory for SSH drop-ins pending validation
+      ansible.builtin.tempfile:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        prefix: .pending-
+      register: _sshd_pending
+      when: _sshd_dropin_files.matched > 0
+
+    # A reboot must not fall back to port 22: ours is installed, then included, and only then are the old ones moved.
+    - name: Deploy sshd hardening drop-in atomically
+      ansible.builtin.template:
+        src: sshd-hardening.conf.j2
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        owner: root
+        group: root
+        mode: "0600"
+      register: _sshd_template
+
+    - name: Include sshd_config.d glob in sshd_config (rpmnew guard)
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: 'Include /etc/ssh/sshd_config.d/*.conf'
+        insertbefore: BOF
+        state: present
+        backup: true
+      register: _sshd_include
+
+    - name: Set aside unauthorized SSH drop-ins until validation succeeds
+      ansible.builtin.command:
+        argv: [mv, --, "{{ item.path }}", "{{ _sshd_pending.path }}/"]
+        expand_argument_vars: false
+      loop: "{{ _sshd_dropin_files.files }}"
+      register: _sshd_moved
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Validate sshd config after deploying new drop-in
+      ansible.builtin.command:
+        cmd: sshd -t
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Require a safe session for a live sshd reload
+      ansible.builtin.assert:
+        that: >-
+          ansible_connection != 'ssh' or (_pf_is_molecule | default(false) | bool) or
+          lookup('env', 'TMUX') != '' or lookup('env', 'STY') != ''
+        fail_msg: Run SSH changes from the console or inside tmux or screen.
+      when: &reload_needed
+        - *live_sshd
+        - _sshd_reload_needed
+
+    # Handler failures cannot be rescued. Reload here, including when a previous
+    # run wrote the port but never applied it.
+    - name: Reload sshd with the candidate configuration  # noqa: no-handler
+      ansible.builtin.systemd: &reload_sshd
+        name: "{{ 'ssh' if is_apt else 'sshd' }}"
+        state: reloaded
+      register: _sshd_reload
+      when: *reload_needed
+
+    - name: Require the new sshd listener before committing the change
+      ansible.builtin.shell: *sshd_listeners
+      register: _sshd_live
+      changed_when: false
+      until: _sshd_live.rc == 0 and ssh_port | int | string in _sshd_live.stdout_lines
+      retries: 5
+      delay: 1
+      when: *live_sshd
+
+  rescue:
+    - name: Restore sshd_config before the Include edit
+      ansible.builtin.command:
+        argv: [mv, --, "{{ _sshd_include.backup }}", /etc/ssh/sshd_config]
+        expand_argument_vars: false
+      changed_when: true
+      when: _sshd_include.backup | default('') | length > 0
+
+    - name: Restore each SSH drop-in that was moved
+      ansible.builtin.command:
+        argv: [mv, --, "{{ _sshd_pending.path }}/{{ item.item.path | basename }}", "{{ item.item.path }}"]
+        expand_argument_vars: false
+      loop: "{{ _sshd_moved.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+      when: item.rc | default(1) == 0
+      changed_when: true
+
+    - name: Restore the previous SSH hardening drop-in
+      ansible.builtin.copy:
+        content: "{{ _sshd_previous.content | b64decode }}"
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        owner: "{{ _sshd_before.stat.uid }}"
+        group: "{{ _sshd_before.stat.gid }}"
+        mode: "{{ _sshd_before.stat.mode }}"
+      when: _sshd_previous.content is defined
+
+    - name: Remove the failed first deployment of the SSH hardening drop-in
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-hardening.conf
+        state: absent
+      when: _sshd_before.stat.exists is defined and not _sshd_before.stat.exists
+
+    - name: Reload the restored sshd configuration
+      ansible.builtin.systemd: *reload_sshd
+      when: _sshd_reload is defined
+
+    - name: Verify that the previous sshd listeners returned
+      ansible.builtin.shell: *sshd_listeners
+      register: _sshd_restored
+      changed_when: false
+      until: _sshd_restored.rc == 0 and _sshd_old.stdout_lines | difference(_sshd_restored.stdout_lines) | length == 0
+      retries: 5
+      delay: 1
+      when: _sshd_reload is defined
+
+    - name: Withdraw only the SSH rules added by this run
+      ansible.posix.firewalld:
+        zone: "{{ item.key }}"
+        port: "{{ ssh_port }}/tcp"
+        permanent: "{{ item.permanent }}"
+        immediate: "{{ not item.permanent }}"
+        state: disabled
+      loop: "{{ _sshd_opened.results | default([]) | selectattr('changed') | map(attribute='item') }}"
+      loop_control:
+        label: "{{ item.key }} ({{ 'permanent' if item.permanent else 'runtime' }})"
+
+    # seport cannot restore a non-default MLS range.
+    - name: Restore the previous SELinux port label
+      ansible.builtin.command:
+        argv: >-
+          {{ ['semanage', 'port'] +
+             (['-m', '-t', _prior[0], '-r', _prior[1]] if _prior else ['-d']) +
+             ['-p', 'tcp', ssh_port | string] }}
+      vars:
+        _prior: "{{ _sshd_local_label.stdout | from_json }}"
+      changed_when: true
+      when: _sshd_label is defined and _sshd_label is changed
+
+    # rmdir cannot discard files even if a move succeeded without reporting its result.
+    - name: Remove the empty SSH staging directory after rollback
+      ansible.builtin.command:
+        argv: [rmdir, --, "{{ _sshd_pending.path }}"]
+      changed_when: true
+      when: _sshd_pending.path is defined
+
+    - name: Report the failed SSH change after rollback
+      ansible.builtin.fail:
+        msg: >-
+          SSH configuration rolled back after '{{ ansible_failed_task.name | default('unknown') }}' failed.
+          {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('unknown')) | truncate(300) }}
+
+# Outside the rollback block: never discard staged files on a failed restoration.
+- name: Discard staged SSH drop-ins after successful validation
+  ansible.builtin.file:
+    path: "{{ _sshd_pending.path }}"
+    state: absent
+  when: _sshd_pending.path is defined
+
+# These do not affect sshd -t. Leave them in place until the config passes.
+- name: Clean up SSH service overrides after validation
+  when:
+    - _system_sshd_binary.stat.exists
+    - not csb_rhel
+  block:
     - name: Check whether sshd.service.d exists
       ansible.builtin.stat:
         path: /etc/systemd/system/sshd.service.d
@@ -193,77 +455,9 @@
       loop: "{{ _sshd_unit_dropin_files.files | default([]) }}"
       notify: Restart sshd
 
-    - name: Generate missing SSH host keys so sshd -t can run  # noqa: command-instead-of-module
-      ansible.builtin.command:
-        cmd: ssh-keygen -A
-      changed_when: false
-      check_mode: false  # idempotent; must run in check mode so sshd -t below succeeds
-      when: system_is_container  # containers skip sshd.service start, so sshd-keygen.service never runs
-
-    - name: Deploy sshd hardening drop-in atomically
-      ansible.builtin.template:
-        src: sshd-hardening.conf.j2
-        dest: /etc/ssh/sshd_config.d/00-hardening.conf
-        owner: root
-        group: root
-        mode: "0600"
-      notify: Restart sshd
-
-    - name: Validate sshd config after deploying new drop-in
-      ansible.builtin.command:
-        cmd: sshd -t
-      changed_when: false
-      when: not ansible_check_mode
-
-  rescue:
-    - name: Restore the previous SSH hardening drop-in
-      ansible.builtin.copy:
-        content: "{{ _sshd_previous.content | b64decode }}"
-        dest: /etc/ssh/sshd_config.d/00-hardening.conf
-        owner: root
-        group: root
-        mode: "0600"
-      when: _sshd_previous.content is defined
-
-    - name: Remove the failed first deployment of the SSH hardening drop-in
-      ansible.builtin.file:
-        path: /etc/ssh/sshd_config.d/00-hardening.conf
-        state: absent
-      when: _sshd_before.stat.exists is defined and not _sshd_before.stat.exists
-
-    # Port 22 is not reopened in the firewall: a failed first move leaves remote SSH closed until a rerun (provision
-    # at the console, docs/first-provision.md), which beats a permanent rule for whatever listens there later.
-    - name: Fail after rolling back the sshd drop-in
-      ansible.builtin.fail:
-        msg: >-
-          Deploying or validating 00-hardening.conf failed in '{{ ansible_failed_task.name | default('unknown') }}'.
-          {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('unknown')) | truncate(300) }}
-
 # Mask the SSH socket unit (ssh.socket on Debian, sshd.socket elsewhere) to prevent port-22 socket
 # activation (sshd.service on port 722 is authoritative).
 # Without masking, 'systemctl start sshd.socket' would reopen port 22 bypassing the drop-in.
-- name: Select SSH socket unit name
-  ansible.builtin.set_fact:
-    _system_ssh_socket_unit: "{{ 'ssh.socket' if is_apt else 'sshd.socket' }}"
-
-- name: Inspect SSH socket availability independently of service facts
-  ansible.builtin.command:
-    argv: [systemctl, show, --property=LoadState, --value, "{{ _system_ssh_socket_unit }}"]
-  register: _system_sshd_socket_load
-  changed_when: false
-  check_mode: false
-  when:
-    - not csb_rhel
-    - not system_is_container
-
-- name: Require a valid SSH socket load state before masking
-  ansible.builtin.assert:
-    that: _system_sshd_socket_load.stdout in ['loaded', 'masked', 'not-found']
-    fail_msg: "Unexpected SSH socket load state: {{ _system_sshd_socket_load.stdout }}"
-  when:
-    - not csb_rhel
-    - not system_is_container
-
 - name: Mask SSH socket to prevent port-22 socket activation
   ansible.builtin.systemd:
     name: "{{ _system_ssh_socket_unit }}"
@@ -275,69 +469,3 @@
     - not csb_rhel
     - not system_is_container  # masking sshd.socket kills the container SSH connection
     - _system_sshd_socket_load.stdout in ['loaded', 'masked']
-
-# --- Crypto policy ---
-- name: Check current crypto policy
-  ansible.builtin.command:
-    cmd: update-crypto-policies --show
-  register: system_crypto_policy
-  changed_when: false
-  failed_when: false
-  check_mode: false  # read-only probe — must run in check mode
-  when:
-    - not csb_rhel
-    - is_dnf
-
-# NOTE: this policy sets 40-redhat-crypto-policies.conf, but it does NOT affect
-# sshd's negotiated algorithms. 00-hardening.conf (written by the sshd_config
-# template) sorts before 40-redhat-crypto-policies.conf and its explicit
-# Ciphers/MACs/KexAlgorithms directives take precedence via first-occurrence
-# semantics. To change sshd's algorithm negotiation, adjust ssh_ciphers,
-# ssh_macs, and ssh_kex_algorithms — not system_crypto_policy_target.
-- name: Set crypto policy to {{ system_crypto_policy_target }}
-  ansible.builtin.command:
-    cmd: update-crypto-policies --set {{ system_crypto_policy_target }}
-  when:
-    - system_crypto_policy.rc | default(-1) == 0
-    - system_crypto_policy.stdout | default('') != system_crypto_policy_target
-    # Fedora CSB: IT's infosec role resets the policy to DEFAULT on every csb-cron run, so
-    # setting it here only flip-flops (and re-notifies sshd/chronyd each make all).
-    - not csb_detected
-    - is_dnf
-  register: system_crypto_policy_set
-  changed_when: system_crypto_policy_set.rc == 0
-  failed_when: false
-  notify:
-    - Restart sshd
-    - Restart chronyd
-
-- name: Warn if crypto policy update failed (SHA1 may remain active)
-  ansible.builtin.debug:
-    msg: >-
-      WARNING: update-crypto-policies --set {{ system_crypto_policy_target }} failed
-      (rc={{ system_crypto_policy_set.rc }}). SHA1-based cipher suites
-      may remain permitted — CIS {{ system_crypto_policy_target }} policy not enforced.
-  when:
-    - system_crypto_policy_set.rc | default(0) != 0
-
-# force_handlers is false: if an earlier run failed after writing the drop-in, that run's restart
-# was lost and this run sees no change. Restart whenever sshd is up but not on the configured port.
-- name: Detect sshd not yet listening on the configured port (interrupted earlier run)  # noqa: command-instead-of-module
-  ansible.builtin.shell:
-    cmd: |
-      set -o pipefail
-      systemctl is-active --quiet {{ 'ssh' if is_apt else 'sshd' }} || exit 0
-      ss -Htlpn "sport = :{{ ssh_port | int }}" |
-        awk -v port={{ ssh_port | int }} '$4 ~ (":" port "$") && /\("sshd",pid=/ { found=1 } END { exit !found }' || echo not-listening
-    executable: /bin/bash
-  register: _sshd_port_live
-  changed_when: "'not-listening' in _sshd_port_live.stdout"
-  failed_when: false
-  check_mode: false
-  notify: Restart sshd
-  when:
-    - not system_is_container
-    - not csb_rhel  # IT owns sshd and its port; the 722 drop-in is not deployed
-
-- name: Flush sshd restart handler immediately
-  ansible.builtin.meta: flush_handlers

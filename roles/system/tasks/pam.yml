@@ -92,7 +92,8 @@
     - name: Verify pam_faillock.so authfail appears after pam_unix.so in system-auth (authselect)
       ansible.builtin.shell:
         cmd: >-
-          awk '/pam_faillock\.so preauth/{pre=NR} /^auth.*pam_unix\.so/ && !unix {unix=NR} /pam_faillock\.so authfail/{fail=NR}
+          awk '/pam_faillock\.so preauth/{pre=NR} $1 ~ /^-?auth$/ && /pam_unix\.so/ && !unix {unix=NR}
+               /pam_faillock\.so authfail/{fail=NR}
                END{exit !(pre>0 && unix>0 && fail>0 && pre<unix && unix<fail)}' /etc/pam.d/system-auth
       changed_when: false
       register: system_pam_faillock_authselect_order_check
@@ -126,10 +127,10 @@
           set -o pipefail
           set -e
           # Verify preauth has 'required' control flag (not 'optional' which would disable lockout)
-          grep -E '^auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+preauth' /etc/pam.d/system-auth >/dev/null
+          grep -E '^[[:space:]]*-?auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+preauth' /etc/pam.d/system-auth >/dev/null
           # Verify authfail exists with a control flag that causes failure propagation
           # (either 'required' or '[default=die]' — both enforce the lockout)
-          grep -E '^auth[[:space:]]+(required|\[default=die\])[[:space:]]+pam_faillock\.so[[:space:]]+authfail' \
+          grep -E '^[[:space:]]*-?auth[[:space:]]+(required|\[default=die\])[[:space:]]+pam_faillock\.so[[:space:]]+authfail' \
             /etc/pam.d/system-auth >/dev/null
         executable: /bin/bash
       changed_when: false
@@ -210,7 +211,8 @@
           trap 'rm -f "$tmp"' EXIT
           result=$(/usr/bin/python3 -I -c "$PAM_FAILLOCK_CONVERT" "$path" "$tmp")
           # Validate temp file BEFORE committing
-          if ! awk '/pam_faillock\.so preauth/{p=NR} /^auth.*pam_unix\.so/ && !u {u=NR} /pam_faillock\.so authfail/{f=NR} \
+          if ! awk '/pam_faillock\.so preauth/{p=NR} $1 ~ /^-?auth$/ && /pam_unix\.so/ && !u {u=NR}
+               /pam_faillock\.so authfail/{f=NR} \
                      END{exit !(p>0 && u>0 && f>0 && p<u && u<f)}' "$tmp"; then
             echo "ERROR: Generated PAM config missing required faillock lines or incorrect ordering" >&2
             exit 1
@@ -237,7 +239,8 @@
     - name: Verify pam_faillock.so authfail appears after pam_unix.so in common-auth (Debian)
       ansible.builtin.shell:
         cmd: >-
-          awk '/pam_faillock\.so preauth/{pre=NR} /^auth.*pam_unix\.so/ && !unix {unix=NR} /pam_faillock\.so authfail/{fail=NR}
+          awk '/pam_faillock\.so preauth/{pre=NR} $1 ~ /^-?auth$/ && /pam_unix\.so/ && !unix {unix=NR}
+               /pam_faillock\.so authfail/{fail=NR}
                END{exit !(pre>0 && unix>0 && fail>0 && pre<unix && unix<fail)}' /etc/pam.d/common-auth
       changed_when: false
       register: system_pam_faillock_order_check
@@ -248,8 +251,7 @@
       ansible.builtin.fail:
         msg: >-
           pam_faillock.so authfail is not in the correct position in /etc/pam.d/common-auth.
-          Required order: preauth < pam_unix.so < authfail. The insertafter pattern
-          '^auth.*pam_unix\.so' found no matching line (distro PAM refactor?).
+          Required order: preauth < pam_unix.so < authfail.
           Out-of-order placement breaks faillock semantics. Inspect common-auth
           and re-run after correcting the PAM stack.
       when: system_pam_faillock_order_check.rc | default(1) != 0

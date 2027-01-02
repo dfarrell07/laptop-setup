@@ -4766,10 +4766,10 @@ class YesNoOptionTests(unittest.TestCase):
                      ('roles/system/tasks/journald.yml', 'Assert system_journald_compress is a boolean or a size')),
         'sshd_agent': ('roles/system/templates/sshd-hardening.conf.j2', 'template',
                        {'system_ssh_allow_agent_forwarding': 'AllowAgentForwarding '}, [],
-                       ('roles/system/tasks/sshd.yml', 'Assert system_ssh_allow_agent_forwarding is a recognised sshd value')),
+                       ('roles/system/tasks/main.yml', 'Assert system_ssh_allow_agent_forwarding is a recognised sshd value')),
         'sshd_tcp': ('roles/system/templates/sshd-hardening.conf.j2', 'template',
                      {'system_ssh_allow_tcp_forwarding': 'AllowTcpForwarding '}, [('local', 'local')],
-                     ('roles/system/tasks/sshd.yml', 'Assert system_ssh_allow_tcp_forwarding is a recognised sshd value')),
+                     ('roles/system/tasks/main.yml', 'Assert system_ssh_allow_tcp_forwarding is a recognised sshd value')),
         'macos_sshd': ('roles/desktop/templates/sshd-macos.conf.j2', 'template', {
             'desktop_macos_ssh_allow_agent_forwarding': 'AllowAgentForwarding ',
             'desktop_macos_ssh_allow_tcp_forwarding': 'AllowTcpForwarding '}, [],
@@ -4984,6 +4984,22 @@ esac
 
 
 class SystemSafetyTests(unittest.TestCase):
+    def test_ssh_validation_and_listener_precede_firewall_cutover(self):
+        directory = ROOT / 'roles/system/tasks'
+        core = yaml.safe_load((directory / 'hardening_core.yml').read_text())
+        order = [t.get('ansible.builtin.import_tasks') or t.get('ansible.builtin.include_tasks') for t in core]
+        self.assertEqual(core[order.index('firewall.yml')]['tags'], ['sys_remote_access'])
+        self.assertLess(order.index('firewall.yml'), order.index('crypto_policy.yml'))
+        firewall = yaml.safe_load((directory / 'firewall.yml').read_text())
+        names = [t['name'] for t in firewall]
+        deploy = next(i for i, t in enumerate(firewall) if t.get('ansible.builtin.import_tasks') == 'sshd.yml')
+        self.assertLess(names.index('Check current default firewall zone'), deploy)
+        self.assertLess(deploy, names.index('Open SSH port in firewall'))
+        self.assertLess(names.index('Open SSH port in firewall'), names.index('Set default firewall zone to drop'))
+        ssh = (directory / 'sshd.yml').read_text()
+        self.assertNotIn('flush_handlers', ssh)
+        self.assertNotIn('update-crypto-policies', ssh)
+
     def test_ssh_port_22_connection_guard_precedes_firewall_hardening(self):
         """Firewall hardening switches the default zone to drop and opens only ssh_port: the bare port-22 SSH guard
         must run before hardening_core.yml, not in sshd.yml after the firewall has already blocked port 22."""
@@ -4999,6 +5015,316 @@ class SystemSafetyTests(unittest.TestCase):
         self.assertEqual(main_tasks[fail_idx].get('tags'), ['sys_remote_access'])
         sshd_names = [t.get('name', '') for t in yaml.safe_load((ROOT / 'roles/system/tasks/sshd.yml').read_text())]
         self.assertNotIn(names[fail_idx], sshd_names)
+
+    def test_ssh_inputs_checked_before_firewall(self):
+        tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())
+        core = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.import_tasks') == 'hardening_core.yml')
+        guards = [t for t in tasks[:core] if 'system_ssh_extra_allow_users' in t['name'] or 'sshd inputs' in t['name']]
+        valid = dict(csb_rhel=False, system_is_container=True, is_apt=False, real_user_id='operator', system_ssh_extra_allow_users=['friend'],
+                     system_ssh_allow_agent_forwarding=False, system_ssh_allow_tcp_forwarding='local')
+        for key, bad in [('system_ssh_extra_allow_users', ['bad name']), ('real_user_id', 'root'),
+                         ('system_ssh_allow_tcp_forwarding', 'maybe'), ('system_ssh_allow_agent_forwarding', 'all')]:
+            with self.subTest(key=key), self.assertRaisesRegex(AssertionError, key):
+                run_tasks(guards, {**valid, key: bad})
+        run_tasks(guards, valid)
+        # Socket load-state validation can also abort the change. Substitute a failed unit probe.
+        for guard in guards:
+            for task in guard.get('block', []):
+                if task.get('register') == '_system_sshd_socket_load':
+                    task['ansible.builtin.command'] = {'argv': ['echo', 'error']}
+        with self.assertRaisesRegex(AssertionError, 'Unexpected SSH socket'):
+            run_tasks(guards, dict(valid, system_is_container=False))
+
+    def test_tmp_dropin_respects_fstab(self):
+        tasks = yaml.safe_load((ROOT / 'roles/system/tasks/mounts.yml').read_text())
+        tasks = tasks[:next(i for i, t in enumerate(tasks) if t.get('register') == 'system_tmp_opts')]
+        self.assertNotIn('--property=Type', json.dumps(tasks),
+                         'tmpfs override must be decided from on-disk unit/fstab, not in-memory Type')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / 'tmp.mount.d/hardening.conf'
+            fstab = root / 'fstab'
+            native_file = root / 'tmp.mount'
+            reloaded = root / 'reloaded'
+            tasks = json.loads(json.dumps(tasks).replace('/etc/systemd/system', directory)
+                               .replace('findmnt ', f'findmnt --tab-file {fstab} '))
+            def iter_tasks(task_list):
+                for task in task_list:
+                    yield task
+                    if 'block' in task:
+                        yield from iter_tasks(task['block'])
+
+            for task in iter_tasks(tasks):
+                if 'ansible.builtin.systemd' in task:
+                    task.pop('ansible.builtin.systemd')
+                    task['ansible.builtin.shell'] = f'touch {reloaded}'
+
+            def run_case(entry, unit_text, state_lines, native_exists=False, pre_hardening=None, reload_fails=False):
+                reloaded.unlink(missing_ok=True)
+                native_file.unlink(missing_ok=True)
+                if native_exists:
+                    native_file.write_text(unit_text)
+                if pre_hardening is None:
+                    dest.unlink(missing_ok=True)
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(pre_hardening)
+                fstab.write_text(entry + ' 0 0\n')
+                case_tasks = json.loads(json.dumps(tasks))
+                for task in iter_tasks(case_tasks):
+                    if reload_fails and task.get('name') == 'Reload systemd before reading persistent tmp.mount settings':
+                        task['ansible.builtin.shell'] = 'false'
+                    if task.get('register') == '_tmp_unit_state':
+                        task['ansible.builtin.command'] = {'argv': ['printf', '%s\n', *state_lines]}
+                    if task.get('register') == '_tmp_unit_config':
+                        if callable(unit_text):
+                            task.pop('ansible.builtin.command')
+                            task['ansible.builtin.shell'] = unit_text(reloaded)
+                        elif unit_text is None:
+                            task['ansible.builtin.command'] = {'argv': ['false']}
+                        else:
+                            task['ansible.builtin.command'] = {'argv': ['printf', '%s', unit_text]}
+                results = run_tasks(case_tasks, dict(system_is_container=False, csb_rhel=False, system_tmp_noexec=True,
+                                                     ansible_managed='Ansible managed — do not edit'))
+                self.assertEqual(fstab.read_text(), entry + ' 0 0\n')
+                return results, [r['msg'] for r in results if 'WARNING: /tmp' in r.get('msg', '')]
+
+            vendor_tmpfs = '# /usr/lib/systemd/system/tmp.mount\n[Mount]\nType=tmpfs\nOptions=mode=1777\n'
+            native_tmpfs = f'# {directory}/tmp.mount\n[Mount]\nType=tmpfs\nOptions=mode=1777\n'
+            native_xfs = f'# {directory}/tmp.mount\n[Mount]\nType=xfs\nOptions=nosuid,nodev\n'
+            native_ext4 = f'# {directory}/tmp.mount\n[Mount]\nType=ext4\nOptions=nosuid,nodev,noexec\n'
+            gen_ext4 = '# /run/systemd/generator/tmp.mount\n[Mount]\nType=ext4\nOptions=defaults\n'
+            gen_tmpfs = '# /run/systemd/generator/tmp.mount\n[Mount]\nType=tmpfs\nOptions=defaults\n'
+            masked = '# Unit tmp.mount is masked.\n'
+
+            for label, entry, unit, state, native_exists, expected, missing, source in [
+                    # Native /etc unit with Type=tmpfs overrides disk-backed fstab: writes override, no warning
+                    ('native tmpfs overrides fstab ext4', '/dev/test /tmp ext4 defaults', native_tmpfs,
+                     ['NeedDaemonReload=no', f'FragmentPath={directory}/tmp.mount'], True, True, '', None),
+                    # Generated disk unit from fstab: no override, warns naming /etc/fstab
+                    ('fstab ext4 generated', '/dev/test /tmp ext4 defaults', gen_ext4,
+                     ['NeedDaemonReload=no', 'FragmentPath=/run/systemd/generator/tmp.mount'], False, False,
+                     'nosuid,nodev,noexec', '/etc/fstab'),
+                    # Unreloaded vendor tmpfs unit with disk-backed fstab: fstab wins (even if reload couldn't run)
+                    ('fstab ext4 beats vendor tmpfs', '/dev/test /tmp ext4 defaults', vendor_tmpfs,
+                     ['NeedDaemonReload=no', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'], False, False,
+                     'nosuid,nodev,noexec', '/etc/fstab'),
+                    # No unit on disk, fstab disk-backed with all options: no override, no warning
+                    ('fstab ext4 hardened no unit', '/dev/test /tmp ext4 nosuid,nodev,noexec', None,
+                     ['NeedDaemonReload=no', 'FragmentPath='], False, False, '', None),
+                    # Native disk unit overrides tmpfs fstab: no override, warns naming tmp.mount
+                    ('native xfs overrides fstab tmpfs', 'tmpfs /tmp tmpfs defaults', native_xfs,
+                     ['NeedDaemonReload=no', f'FragmentPath={directory}/tmp.mount'], True, False, 'noexec', 'tmp.mount'),
+                    # Generated tmpfs from fstab: writes override
+                    ('fstab tmpfs generated', 'tmpfs /tmp tmpfs defaults', gen_tmpfs,
+                     ['NeedDaemonReload=no', 'FragmentPath=/run/systemd/generator/tmp.mount'], False, True, '', None),
+                    # Native disk unit overrides hardened fstab: warns about unit's missing noexec
+                    ('native xfs overrides hardened fstab', '/dev/test /tmp xfs nosuid,nodev,noexec,quota', native_xfs,
+                     ['NeedDaemonReload=no', f'FragmentPath={directory}/tmp.mount'], True, False, 'noexec', 'tmp.mount'),
+                    # Native fully hardened disk unit: no override, no warning
+                    ('native ext4 hardened', '/dev/test /tmp xfs defaults', native_ext4,
+                     ['NeedDaemonReload=no', f'FragmentPath={directory}/tmp.mount'], True, False, '', None),
+                    # Vendor tmpfs with no fstab entry: writes override
+                    ('vendor tmpfs no fstab', '/dev/test / ext4 defaults', vendor_tmpfs,
+                     ['NeedDaemonReload=no', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'], False, True, '', None),
+                    # Native disk unit with no fstab entry: warns
+                    ('native xfs no fstab', '/dev/test / ext4 defaults', native_xfs,
+                     ['NeedDaemonReload=no', f'FragmentPath={directory}/tmp.mount'], True, False, 'noexec', 'tmp.mount'),
+                    # Masked tmp.mount: no override, no warning
+                    ('masked unit', '/dev/test / ext4 defaults', masked,
+                     ['NeedDaemonReload=no', f'FragmentPath={directory}/tmp.mount'], True, False, '', None),
+                    # No unit and no fstab entry (RHEL default): no override, no warning
+                    ('no unit no fstab', '/dev/test / ext4 defaults', None,
+                     ['NeedDaemonReload=no', 'FragmentPath='], False, False, '', None)]:
+                with self.subTest(label=label):
+                    _, warnings = run_case(entry, unit, state, native_exists=native_exists)
+                    self.assertEqual(bool(warnings), bool(missing), warnings)
+                    if missing:
+                        self.assertIn(missing, warnings[0])
+                        self.assertIn(source, warnings[0])
+                    self.assertEqual(dest.exists(), expected)
+                    if expected:
+                        self.assertIn('Options=mode=1777', dest.read_text())
+
+            # Stale systemd state (NeedDaemonReload=yes): daemon-reload must run BEFORE reading tmp.mount
+            with self.subTest(label='reloads before reading stale unit'):
+                def cat_after_reload(flag):
+                    return (f'if [ -f "{flag}" ]; then printf "%s" "{gen_ext4}"; '
+                            f'else printf "%s" "{vendor_tmpfs}"; fi')
+                _, warnings = run_case('/dev/test /tmp ext4 defaults', cat_after_reload,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'])
+                self.assertTrue(reloaded.exists())
+                self.assertFalse(dest.exists())
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('nosuid,nodev,noexec', warnings[0])
+
+            # Removing a stale unmodified role drop-in on a disk-backed /tmp must still warn (not credit deleted drop-in)
+            with self.subTest(label='removes stale role drop-in and still warns'):
+                run_case('/dev/test / ext4 defaults', vendor_tmpfs,
+                         ['NeedDaemonReload=no', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'])
+                shipped = dest.read_text()
+                combined = gen_ext4 + f'\n# {dest}\n' + shipped
+                _, warnings = run_case('/dev/test /tmp ext4 defaults', combined,
+                                       ['NeedDaemonReload=no', 'FragmentPath=/run/systemd/generator/tmp.mount'],
+                                       pre_hardening=shipped)
+                self.assertFalse(dest.exists())
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('nosuid,nodev,noexec', warnings[0])
+
+            # Hand-edited drop-in on a disk-backed /tmp is kept and its options are honored
+            with self.subTest(label='preserves edited drop-in'):
+                edited = '[Mount]\nOptions=nosuid,nodev,noexec\n'
+                combined = gen_ext4 + f'\n# {dest}\n' + edited
+                _, warnings = run_case('/dev/test /tmp ext4 defaults', combined,
+                                       ['NeedDaemonReload=no', 'FragmentPath=/run/systemd/generator/tmp.mount'],
+                                       pre_hardening=edited)
+                self.assertEqual(dest.read_text(), edited)
+                self.assertEqual(warnings, [])
+
+            # If a needed daemon-reload fails, suppress new drop-in writes, warn, and still remove
+            # the role's unmodified tmpfs drop-in when on-disk config shows /tmp is disk-backed.
+            with self.subTest(label='reload failure does not write drop-in'):
+                _, warnings = run_case('/dev/test / ext4 defaults', vendor_tmpfs,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'],
+                                       reload_fails=True)
+                self.assertFalse(dest.exists())
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('daemon-reload', warnings[0])
+
+            with self.subTest(label='reload failure removes role drop-in for disk-backed fstab'):
+                _, warnings = run_case('/dev/test /tmp ext4 defaults', vendor_tmpfs,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'],
+                                       pre_hardening=shipped, reload_fails=True)
+                self.assertFalse(dest.exists())
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('daemon-reload', warnings[0])
+
+            with self.subTest(label='reload failure removes role drop-in for disk-backed native unit'):
+                _, warnings = run_case('tmpfs /tmp tmpfs defaults', native_xfs,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'],
+                                       native_exists=True, pre_hardening=shipped, reload_fails=True)
+                self.assertFalse(dest.exists())
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('daemon-reload', warnings[0])
+
+            with self.subTest(label='reload failure preserves edited drop-in for disk-backed fstab'):
+                edited = '[Mount]\nOptions=nosuid,nodev,noexec\n'
+                _, warnings = run_case('/dev/test /tmp ext4 defaults', vendor_tmpfs,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'],
+                                       pre_hardening=edited, reload_fails=True)
+                self.assertTrue(dest.exists())
+                self.assertEqual(dest.read_text(), edited)
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('daemon-reload', warnings[0])
+
+            with self.subTest(label='reload failure keeps role drop-in when native unit is tmpfs'):
+                _, warnings = run_case('/dev/test /tmp ext4 defaults', native_tmpfs,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'],
+                                       native_exists=True, pre_hardening=shipped, reload_fails=True)
+                self.assertTrue(dest.exists())
+                self.assertEqual(dest.read_text(), shipped)
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('daemon-reload', warnings[0])
+
+            with self.subTest(label='reload failure keeps role drop-in when no on-disk disk config'):
+                _, warnings = run_case('/dev/test / ext4 defaults', vendor_tmpfs,
+                                       ['NeedDaemonReload=yes', 'FragmentPath=/usr/lib/systemd/system/tmp.mount'],
+                                       pre_hardening=shipped, reload_fails=True)
+                self.assertTrue(dest.exists())
+                self.assertEqual(dest.read_text(), shipped)
+                self.assertEqual(len(warnings), 1)
+                self.assertIn('daemon-reload', warnings[0])
+
+    def test_stale_marker_cannot_rebuild_a_disabled_aide_database(self):
+        plays = yaml.safe_load((ROOT / 'site.yml').read_text())
+        probe = next(t for play in plays for t in play.get('post_tasks', []) if t.get('register') == '_aide_rebaseline_marker')
+        probe.pop('become')
+        probe.pop('ansible.builtin.stat')
+        probe['ansible.builtin.debug'] = {'msg': 'would check marker'}
+        self.assertTrue(run_tasks([probe], {'ansible_facts': {'system': 'Linux'}})[0].get('skipped'))
+
+    def test_disabled_aide_only_removes_shipped_dnf_hooks(self):
+        block = yaml.safe_load((ROOT / 'roles/system/tasks/aide_cleanup.yml').read_text())[0]
+        # Include warnings from the following setup file. A disabled role can still have a running timer.
+        setup = yaml.safe_load((ROOT / 'roles/system/tasks/aide.yml').read_text())
+        warnings = [t for t in setup if 'ansible.builtin.debug' in t and 'not system_aide_enabled' in str(t.get('when'))]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            units = root / 'etc/systemd/system'
+            units.mkdir(parents=True)
+            owned = units / 'aide-check.service'
+            shutil.copyfile(ROOT / 'roles/system/files' / owned.name, owned)
+            # Rendered by c72cb6d17. A one-byte change must prevent deletion.
+            legacy = """# Ansible managed — do not edit
+# Run aide --update after dnf-automatic applies security updates.
+# Without this, every update causes AIDE false-positive alerts that
+# train operators to ignore them, defeating the purpose of AIDE.
+# The '-' prefix makes this advisory — AIDE failures won't block updates.
+[Service]
+ExecStartPost=-/usr/bin/bash -c 'aide --update; [ -f /var/lib/aide/aide.db.new.gz ] && mv /var/lib/aide/aide.db.new.gz /var/lib/aide/aide.db.gz'
+"""
+            hook = units / 'dnf-automatic.service.d/aide-update.conf'
+            edited = units / 'dnf5-automatic.service.d/aide-update.conf'
+            for path in (hook, edited):
+                path.parent.mkdir()
+            edited.write_text(legacy.rstrip())
+            keep = [root / 'var/lib/aide/aide.db.gz', root / 'var/lib/aide/aide.db.new.gz',
+                    root / 'etc/aide.conf', root / 'etc/aide.conf.rpmsave']
+            for path in keep:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('site data')
+            block = json.loads(json.dumps(block).replace('/etc/', directory + '/etc/').replace('/var/lib/', directory + '/var/lib/'))
+            for task in block['block']:
+                self.assertNotIn('ansible.builtin.dnf', task)
+                if 'ansible.builtin.import_tasks' in task:
+                    task['ansible.builtin.import_tasks'] = str(ROOT / 'roles/system/tasks' / task['ansible.builtin.import_tasks'])
+                if 'ansible.builtin.systemd' in task:
+                    self.assertEqual(task.pop('ansible.builtin.systemd'), {'daemon_reload': True})
+                    task['ansible.builtin.debug'] = {'msg': 'reload'}
+            variables = dict(is_dnf=True, system_aide_enabled=False, csb_rhel=False, system_is_container=False,
+                             role_path=str(ROOT / 'roles/system'), ansible_managed='Ansible managed — do not edit',
+                             system_aide_check_calendar='daily', system_aide_check_random_delay='15m')
+            timer = units / 'aide-check.timer'
+            template = ROOT / 'roles/system/templates/aide-check.timer.j2'
+            run_tasks([{'ansible.builtin.template': {'src': str(template), 'dest': str(timer)}}], variables)
+            notify = units / 'aide-notify@.service'
+            for unit in (notify, units / 'aide-rebaseline.service'):
+                shutil.copyfile(ROOT / 'roles/system/files' / unit.name, unit)
+            installed = [timer, owned, notify, units / 'aide-rebaseline.service']
+            before = {p: p.read_bytes() for p in [*keep, *installed, edited]}
+            for version in (legacy, (ROOT / 'roles/system/files/aide-update.conf').read_text()):
+                hook.write_text(version)
+                results = run_tasks([block, *warnings], variables)
+                self.assertFalse(hook.exists())
+                self.assertEqual({p: p.read_bytes() for p in before}, before)
+                notices = [r['msg'] for r in results if 'AIDE' in r.get('msg', '') or 'system_aide_enabled' in r.get('msg', '')]
+                self.assertEqual(len(notices), 1)
+                self.assertIn('disable --now aide-check.timer', notices[0])
+            for unit in installed:
+                unit.unlink()
+            results = run_tasks([block], variables)
+            self.assertFalse(any('disable --now' in r.get('msg', '') for r in results))
+
+    def test_download_only_preserves_edited_aide_hook(self):
+        task = production_task('roles/system/tasks/dnf_automatic.yml', 'Remove AIDE update hook when dnf-automatic is download-only')
+        task.pop('notify', None)
+        task['ansible.builtin.import_tasks'] = str(ROOT / 'roles/system/tasks' / task['ansible.builtin.import_tasks'])
+        with tempfile.TemporaryDirectory() as directory:
+            service = 'dnf5-automatic.service'
+            hook = Path(directory) / (service + '.d') / 'aide-update.conf'
+            hook.parent.mkdir()
+            task = json.loads(json.dumps(task).replace('/etc/systemd/system', directory))
+            variables = dict(is_dnf=True, system_is_container=False, system_aide_enabled=True,
+                             system_dnf_automatic_apply_updates=False, _dnf_auto_svc=service,
+                             role_path=str(ROOT / 'roles/system'))
+            shipped = (ROOT / 'roles/system/files/aide-update.conf').read_bytes()
+            hook.write_bytes(shipped + b'# local\n')
+            run_tasks([task], variables)
+            self.assertTrue(hook.exists())
+            self.assertEqual(hook.read_bytes(), shipped + b'# local\n')
+            hook.write_bytes(shipped)
+            run_tasks([task], variables)
+            self.assertFalse(hook.exists())
 
     def test_usbguard_rejects_empty_candidate_before_replacing_rules(self):
         block = production_task('roles/system/tasks/usbguard.yml', 'Install and enable USBGuard')['block']
@@ -5022,33 +5348,359 @@ class SystemSafetyTests(unittest.TestCase):
             run_tasks(tasks, dict(variables, system_usbguard_extra_rules=[good]))
             self.assertIn(good, dest.read_text().splitlines())
 
-    def test_sshd_failed_validation_preserves_previous_config(self):
+    def test_sshd_opens_ports_before_changing_config_on_disk(self):
+        block = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')['block']
+        openings = [i for i, task in enumerate(block) if task.get('ansible.posix.firewalld', {}).get('state') == 'enabled']
+        self.assertTrue(openings)
+        registers = [task.get('register') for task in block]
+        changes = [registers.index(name) for name in ('_sshd_template', '_sshd_include', '_sshd_moved')]
+        self.assertLess(max(openings), changes[0])
+        self.assertEqual(changes, sorted(changes))
+
+    def test_sshd_cutover_and_rollback(self):
         deploy = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')
+        cleanup = production_task('roles/system/tasks/sshd.yml', 'Discard staged SSH drop-ins after successful validation')
         with tempfile.TemporaryDirectory() as directory:
-            dest = Path(directory) / '00-hardening.conf'
-            candidate = Path(directory) / 'candidate'
-            candidate.write_text('broken\n')
-            # Isolate the drop-in transaction, including the production rescue.
-            keys = next(i for i, t in enumerate(deploy['block']) if 'Generate missing SSH host keys' in t['name'])
-            before = next(t for t in deploy['block'] if t['name'] == 'Check for an existing SSH hardening drop-in')
-            keep = next(t for t in deploy['block'] if t['name'].startswith('Preserve the previous SSH hardening'))
-            deploy['block'] = [before, keep] + deploy['block'][keys + 1:]
-            deploy.pop('when')
-            deploy = json.loads(json.dumps(deploy).replace('/etc/ssh/sshd_config.d', directory)
+            root = Path(directory)
+            dest = root / 'sshd_config.d/00-hardening.conf'
+            dest.parent.mkdir()
+            main = root / 'sshd_config'
+            main.write_text('# site config\n')
+            candidate = root / 'candidate'
+            candidate.write_text('Port 722\n')
+            extras = [dest.parent / '10-local.conf', dest.parent / '20-local.conf']
+            kept = dest.parent / '50-redhat.conf'
+            kept.write_text('package')
+            for path in extras:
+                path.write_text(path.name)
+                path.chmod(0o640)
+            log = root / 'log'
+            bindir = root / 'bin'
+            bindir.mkdir()
+            fw_stub = bindir / 'firewall-cmd'
+            fw_stub.write_text('#!/usr/bin/python3\nimport sys\n'
+                               'zone = next(a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--zone="))\n'
+                               'print("2022/tcp" if zone == "work" else "722/tcp")\n')
+            fw_stub.chmod(0o755)
+            # Substitute only the privileged operations. Observe actual files on each reload.
+            deploy = json.loads(json.dumps(deploy).replace('/etc/ssh/', directory + '/')
                                 .replace('sshd-hardening.conf.j2', str(candidate)))
+            deploy.pop('when')
             for task in deploy['block'] + deploy['rescue']:
                 task.pop('notify', None)
                 for module in ('ansible.builtin.template', 'ansible.builtin.copy'):
                     for field in ('owner', 'group'):
                         task.get(module, {}).pop(field, None)
-                if task['name'].startswith('Validate sshd config'):
-                    task['ansible.builtin.command']['cmd'] = '/usr/bin/false'
-            for old in (None, 'Port 722\nPasswordAuthentication no\n'):
-                if old:
-                    dest.write_text(old)
-                with self.assertRaisesRegex(AssertionError, 'validating 00-hardening'):
-                    run_tasks([deploy], {})
-                self.assertEqual(dest.read_text() if dest.exists() else None, old)
+                if task.get('register') == '_sshd_unmanaged':
+                    task['environment'] = {'PATH': f"{bindir}:{os.environ['PATH']}"}
+                if 'ansible.builtin.systemd' in task:
+                    self.assertEqual(task.pop('ansible.builtin.systemd')['state'], 'reloaded')
+                    task['ansible.builtin.shell'] = (
+                        f'if grep -q Include {main}; then echo reload >> {log}; test "{{{{ fault }}}}" != reload; '
+                        f'else test -f {extras[0]} && grep -q "Port 2022" {dest} && echo restore >> {log}; fi')
+                if task.get('register') == '_sshd_local_label':
+                    task['ansible.builtin.command'] = {'argv': ['echo', '{{ previous_label | to_json }}']}
+                if 'community.general.seport' in task:
+                    task.pop('community.general.seport')
+                    task['ansible.builtin.command'] = {'cmd': 'true'}
+                if 'semanage' in str(task.get('ansible.builtin.command')):
+                    args = task['ansible.builtin.command']
+                    args['argv'] = args['argv'].replace("'semanage'", "'echo'")
+                    task['register'] = '_restore_label'
+                    task['failed_when'] = "('site_port_t' if previous_label else '-d') not in _restore_label.stdout"
+                if 'ansible.posix.firewalld' in task:
+                    args = task.pop('ansible.posix.firewalld')
+                    self.assertEqual(args['port'], '{{ ssh_port }}/tcp')
+                    self.assertNotIn('timeout', args)
+                    task.setdefault('vars', {})['rule'] = args
+                    task['ansible.builtin.shell'] = (
+                        "echo {{ rule.state }} {{ rule.zone }} {{ 'permanent' if rule.permanent else 'runtime' }} "
+                        f">> {log}")
+                    task['failed_when'] = 'rule.permanent == rule.immediate'
+                    if args['state'] == 'enabled':
+                        task['failed_when'] += " or (fault == 'firewall' and rule.zone == 'live' and rule.immediate)"
+                        task['changed_when'] = "rule.zone not in (['work', 'saved'] if rule.permanent else ['work', 'live'])"
+                if task.get('ansible.builtin.command', {}).get('cmd') == 'sshd -t':
+                    task.pop('ansible.builtin.command')
+                    task['ansible.builtin.shell'] = f'echo validate >> {log}; test "{{{{ fault }}}}" != syntax'
+                if 'ss -Htlpn' in str(task.get('ansible.builtin.shell')):
+                    task['retries'] = 1
+                    task['delay'] = 0
+                    task['ansible.builtin.shell']['cmd'] = (
+                        'systemctl() { :; }\nss() {\n'
+                        f'  port=2022; if grep -q Include {main}; then port=722; fi\n'
+                        f'  echo probe-$port >> {log}\n'
+                        '  proc=sshd; if [ "$port" = 722 ] && [ "{{ fault }}" = bind ]; then proc=other; fi\n'
+                        '  echo "LISTEN 0 128 [::]:$port *:* users:((\\"$proc\\",pid=1,fd=3))"\n}\n'
+                        + task['ansible.builtin.shell']['cmd'])
+            zones = dict(public=dict(interfaces=[], sources=[], services=['ssh'], ports=[]),
+                         work=dict(interfaces=['eth0'], sources=[], services=[], ports=[['2022', 'tcp']]),
+                         saved=dict(interfaces=['eth1'], sources=[], services=['ssh'], ports=[]),
+                         live=dict(interfaces=['eth2'], sources=[], services=['ssh'], ports=[]))
+            variables = dict(csb_detected=False, csb_rhel=False, is_apt=False, system_is_container=False, ssh_port=722,
+                             ansible_facts={'selinux': {'status': 'enabled'}}, system_firewalld_running=True,
+                             system_firewall_manage_zone=True, _system_physical_interfaces=[],
+                             system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones)))
+            for fault in ('syntax', 'unmanaged', 'firewall', 'reload', 'bind', ''):
+                with self.subTest(fault=fault):
+                    log.write_text('')
+                    variables['previous_label'] = ['site_port_t', 's0'] if fault == 'bind' else None
+                    if fault != 'syntax':
+                        dest.write_text('Port 2022\n')
+                    if not fault:
+                        run_tasks([deploy, cleanup], dict(variables, fault=fault))
+                        self.assertEqual(dest.read_text(), candidate.read_text())
+                        self.assertFalse(any(p.exists() for p in extras))
+                        self.assertIn('Include', main.read_text())
+                    else:
+                        message = 'work.*722/tcp' if fault == 'unmanaged' else 'SSH configuration rolled back'
+                        with self.assertRaisesRegex(AssertionError, message):
+                            run_tasks([deploy, cleanup], dict(variables, fault=fault, system_firewall_manage_zone=fault != 'unmanaged'))
+                        self.assertEqual(main.read_text(), '# site config\n')
+                        self.assertEqual(dest.read_text() if dest.exists() else None, None if fault == 'syntax' else 'Port 2022\n')
+                        for path in extras:
+                            self.assertEqual(path.read_text(), path.name)
+                            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+                    self.assertFalse(list(dest.parent.glob('.pending-*')))
+                    self.assertEqual(kept.read_text(), 'package')
+                    events = log.read_text().splitlines()
+                    if fault == 'unmanaged':
+                        self.assertNotIn('reload', events)
+                        continue
+                    self.assertCountEqual([e for e in events if e.startswith('disabled ')],
+                                          ['disabled public permanent', 'disabled public runtime',
+                                           'disabled saved runtime', 'disabled live permanent'] if fault else [])
+                    before_reload = events[:events.index('reload')] if 'reload' in events else events
+                    self.assertCountEqual([e for e in before_reload if e.startswith('enabled ')],
+                                          [f'enabled {z} {scope}' for z in zones for scope in ('permanent', 'runtime')])
+                    if fault == 'firewall':
+                        self.assertNotIn('validate', events)
+                    if fault in ('syntax', 'firewall'):
+                        self.assertNotIn('reload', events)
+                        continue
+                    self.assertLess(events.index('validate'), events.index('reload'))
+                    if fault != 'reload':
+                        self.assertIn('probe-722', events)
+                    if fault:
+                        self.assertIn('probe-2022', events[events.index('restore') + 1:])
+
+    def test_sshd_unmanaged_zone_guards(self):
+        deploy = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / 'sshd_config.d/00-hardening.conf'
+            dest.parent.mkdir()
+            main = root / 'sshd_config'
+            main.write_text('# site config\n')
+            candidate = root / 'candidate'
+            candidate.write_text('Port 722\n')
+            log = root / 'log'
+            bindir = root / 'bin'
+            bindir.mkdir()
+            fw_stub = bindir / 'firewall-cmd'
+            fw_stub.write_text('#!/usr/bin/python3\nimport os\n'
+                               'print("" if os.environ.get("PORT_MISSING") == "1" else "722/tcp")\n')
+            fw_stub.chmod(0o755)
+            deploy = json.loads(json.dumps(deploy).replace('/etc/ssh/', directory + '/')
+                                .replace('sshd-hardening.conf.j2', str(candidate)))
+            deploy.pop('when')
+            for task in deploy['block'] + deploy['rescue']:
+                task.pop('notify', None)
+                for module in ('ansible.builtin.template', 'ansible.builtin.copy'):
+                    for field in ('owner', 'group'):
+                        task.get(module, {}).pop(field, None)
+                if task.get('register') == '_sshd_unmanaged':
+                    task['environment'] = {
+                        'PATH': f"{bindir}:{os.environ['PATH']}",
+                        'PORT_MISSING': "{{ '1' if (port_missing | bool) else '0' }}",
+                    }
+                if 'ansible.builtin.systemd' in task:
+                    task.pop('ansible.builtin.systemd')
+                    task['ansible.builtin.shell'] = f'echo reload >> {log}'
+                if task.get('register') == '_sshd_local_label':
+                    task['ansible.builtin.command'] = {'argv': ['echo', 'null']}
+                if 'community.general.seport' in task:
+                    task.pop('community.general.seport')
+                    task['ansible.builtin.command'] = {'cmd': 'true'}
+                if 'ansible.posix.firewalld' in task:
+                    args = task.pop('ansible.posix.firewalld')
+                    task['ansible.builtin.shell'] = f"echo {args['state']} {args['zone']} >> {log}"
+                if task.get('ansible.builtin.command', {}).get('cmd') == 'sshd -t':
+                    task.pop('ansible.builtin.command')
+                    task['ansible.builtin.shell'] = f'echo validate >> {log}'
+                if 'ss -Htlpn' in str(task.get('ansible.builtin.shell')):
+                    task['retries'] = 1
+                    task['delay'] = 0
+                    task['ansible.builtin.shell']['cmd'] = (
+                        'systemctl() { :; }\nss() {\n'
+                        f'  port=2022; if grep -q Include {main}; then port=722; fi\n'
+                        '  echo "LISTEN 0 128 [::]:$port *:* users:((\\"sshd\\",pid=1,fd=3))"\n}\n'
+                        + task['ansible.builtin.shell']['cmd'])
+
+            base = dict(csb_detected=False, csb_rhel=False, is_apt=False, system_is_container=False, ssh_port=722,
+                        ansible_facts={'selinux': {'status': 'disabled'}}, system_firewalld_running=True,
+                        _system_physical_interfaces=['eth0'], port_missing=True)
+
+            # Item 1: unmanaged-zone check excludes libvirt just like the permit task does.
+            with self.subTest('unmanaged excludes libvirt'):
+                main.write_text('# site config\n')
+                dest.write_text('Port 2022\n')
+                log.write_text('')
+                zones = dict(public=dict(interfaces=[], sources=[], services=['ssh'], ports=[]),
+                             trusted=dict(interfaces=['tailscale0'], sources=[], services=['ssh'], ports=[]),
+                             libvirt=dict(interfaces=['virbr0'], sources=[], services=['ssh'], ports=[]))
+                run_tasks([deploy], dict(base, system_firewall_manage_zone=False,
+                                         system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+                events = log.read_text().splitlines()
+                self.assertIn('reload', events)
+                self.assertNotIn('enabled libvirt', events)
+
+            # Managed zone with SSH port change refuses ANY zone other than drop, trusted and libvirt
+            # that has sources, regardless of services/ports or whether the new port is already open.
+            for label, extra_zones, expected_names in [
+                    ('source zone with ssh service',
+                     dict(office=dict(interfaces=[], sources=['10.0.0.0/8'], services=['ssh'], ports=[])),
+                     ['office']),
+                    ('non-ssh source zone',
+                     dict(printers=dict(interfaces=[], sources=['10.2.0.0/24'], services=['ipp'], ports=[])),
+                     ['printers']),
+                    ('source zone already permitting new port',
+                     dict(office=dict(interfaces=[], sources=['10.0.0.0/8'], services=[], ports=[['722', 'tcp']])),
+                     ['office'])]:
+                with self.subTest(label):
+                    main.write_text('# site config\n')
+                    dest.write_text('Port 2022\n')
+                    log.write_text('')
+                    zones = dict(public=dict(interfaces=[], sources=[], services=['ssh'], ports=[]), **extra_zones)
+                    with self.assertRaises(AssertionError) as ctx:
+                        run_tasks([deploy], dict(base, system_firewall_manage_zone=True,
+                                                 port_missing=label != 'source zone already permitting new port',
+                                                 system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+                    msg = str(ctx.exception)
+                    for name in expected_names:
+                        self.assertIn(name, msg)
+                    self.assertIn('system_firewall_manage_zone: false', msg)
+                    self.assertEqual(main.read_text(), '# site config\n')
+                    self.assertEqual(dest.read_text(), 'Port 2022\n')
+                    self.assertEqual(log.read_text(), '')
+
+            # Excluded zones (drop, trusted, libvirt) with sources and interface-only zones proceed,
+            # and a source-bound drop zone gets the new-port opening before reload even
+            # when its previous access came from a port range rather than an exact port entry.
+            with self.subTest('drop, trusted and libvirt source zones allowed'):
+                main.write_text('# site config\n')
+                dest.write_text('Port 2022\n')
+                log.write_text('')
+                zones = dict(public=dict(interfaces=['eth0'], sources=[], services=['ssh'], ports=[]),
+                             drop=dict(interfaces=[], sources=['10.0.0.0/8'], services=[], ports=[['2000-2100', 'tcp']]),
+                             trusted=dict(interfaces=[], sources=['10.1.0.0/16'], services=['ssh'], ports=[]),
+                             libvirt=dict(interfaces=[], sources=['192.168.122.0/24'], services=['ssh'], ports=[]))
+                run_tasks([deploy], dict(base, system_firewall_manage_zone=True, port_missing=True,
+                                         system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+                events = log.read_text().splitlines()
+                self.assertIn('enabled drop', events)
+                self.assertLess(events.index('enabled drop'), events.index('reload'))
+                self.assertNotIn('enabled trusted', events)
+                self.assertNotIn('enabled libvirt', events)
+
+            # A drop zone without sources (not default, no physical interfaces) is not opened early,
+            # and with zone management off a source-bound drop zone without SSH rules is untouched.
+            with self.subTest('drop without sources or under unmanaged zone is not opened early'):
+                for manage, sources in [(True, []), (False, ['10.0.0.0/8'])]:
+                    main.write_text('# site config\n')
+                    dest.write_text('Port 2022\n')
+                    log.write_text('')
+                    zones = dict(public=dict(interfaces=['eth0'], sources=[], services=['ssh'], ports=[]),
+                                 drop=dict(interfaces=[], sources=sources, services=[], ports=[]))
+                    run_tasks([deploy], dict(base, system_firewall_manage_zone=manage, port_missing=True,
+                                             system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+                    events = log.read_text().splitlines()
+                    self.assertIn('reload', events)
+                    self.assertNotIn('enabled drop', events)
+
+            # Unchanged SSH port does not trigger the source-bound guard.
+            with self.subTest('unchanged port skips source zone guard'):
+                main.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+                dest.write_text('Port 722\n')
+                log.write_text('')
+                zones = dict(public=dict(interfaces=['eth0'], sources=[], services=['ssh'], ports=[]),
+                             office=dict(interfaces=[], sources=['10.0.0.0/8'], services=['ipp'], ports=[]))
+                run_tasks([deploy], dict(base, system_firewall_manage_zone=True, port_missing=True,
+                                         system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+                events = log.read_text().splitlines()
+                self.assertIn('validate', events)
+                self.assertNotIn('enabled office', events)
+
+    def test_sshd_unmanaged_zone_port_ranges(self):
+        check = production_task('roles/system/tasks/sshd.yml', 'Check the new SSH port in unmanaged access zones')
+        refuse = production_task('roles/system/tasks/sshd.yml', 'Refuse a port change that would cut off unmanaged SSH access')
+        self.assertNotIn('ansible.posix.firewalld', check,
+                         'firewalld module permanent queryPort misses port ranges like 700-750/tcp')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            state = root / 'fw-ports.json'
+            stub = bindir / 'firewall-cmd'
+            stub.write_text(
+                '#!/usr/bin/python3\n'
+                'import json, sys\n'
+                f'data = json.loads(open({str(state)!r}).read())\n'
+                'scope = "permanent" if "--permanent" in sys.argv else "runtime"\n'
+                'zone = next(a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--zone="))\n'
+                'assert "--list-ports" in sys.argv, sys.argv\n'
+                'print(data[scope].get(zone, ""))\n')
+            stub.chmod(0o755)
+            check['environment'] = {'PATH': f"{bindir}:{os.environ['PATH']}"}
+            base = dict(system_is_container=False, system_firewalld_running=True, system_firewall_manage_zone=False,
+                        _sshd_port_change=True, _sshd_old={'stdout_lines': ['2022']}, ssh_port=722,
+                        _system_physical_interfaces=['eth0'])
+            src_zone = dict(interfaces=[], sources=['10.0.0.0/8'], services=['ssh'], ports=[])
+
+            # Accepted: exact port or configured tcp range (including boundaries) in both runtime and permanent.
+            accepted = {
+                'range_both': ('700-750/tcp', '700-750/tcp'),
+                'range_perm': ('722/tcp', '700-750/tcp'),
+                'range_rt': ('700-750/tcp', '722/tcp'),
+                'edge_lo': ('722-750/tcp', '722-750/tcp'),
+                'edge_hi': ('700-722/tcp', '700-722/tcp'),
+                'reversed_range': ('750-700/tcp', '750-700/tcp'),
+                'exact': ('22/tcp 722/tcp', '722/tcp'),
+            }
+            state.write_text(json.dumps({
+                'runtime': {z: rt for z, (rt, _) in accepted.items()},
+                'permanent': {z: perm for z, (_, perm) in accepted.items()},
+            }))
+            zones = dict(public=dict(interfaces=[], sources=[], services=['ssh'], ports=[]),
+                         **{z: src_zone for z in accepted})
+            results = run_tasks([check, refuse],
+                                dict(base, system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+            checked = [r['item']['key'] for r in results[0]['results'] if 'rc' in r]
+            self.assertEqual(set(checked), set(accepted))
+
+            # Refused: missing in runtime, missing in permanent, wrong protocol, or outside range.
+            refused = {
+                'perm_only': ('22/tcp', '700-750/tcp'),
+                'rt_only': ('700-750/tcp', '22/tcp'),
+                'udp_range': ('700-750/udp', '700-750/udp'),
+                'outside_range': ('700-721/tcp 723-750/tcp', '700-721/tcp 723-750/tcp'),
+            }
+            combined = {'range_both': accepted['range_both'], **refused}
+            state.write_text(json.dumps({
+                'runtime': {z: rt for z, (rt, _) in combined.items()},
+                'permanent': {z: perm for z, (_, perm) in combined.items()},
+            }))
+            zones = dict(public=dict(interfaces=[], sources=[], services=['ssh'], ports=[]),
+                         **{z: src_zone for z in combined})
+            for name, spec, proto in [('old_range', '2000-2100', 'tcp'), ('outside', '2000-2021', 'tcp'),
+                                      ('udp', '2000-2100', 'udp')]:
+                zones[name] = dict(src_zone, services=[], ports=[[spec, proto]])
+            with self.assertRaises(AssertionError) as ctx:
+                run_tasks([check, refuse],
+                          dict(base, system_firewall_info=dict(firewalld_info=dict(default_zone='public', zones=zones))))
+            fail_msg = json.JSONDecoder().raw_decode(str(ctx.exception))[0]['plays'][0]['tasks'][-1]['hosts']['localhost']['msg']
+            self.assertRegex(fail_msg, r'In old_range, outside_range, perm_only, rt_only, udp_range,\s+allow 722/tcp')
+            self.assertNotIn('range_both', fail_msg)
 
     def test_fips_stops_before_firewall(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())
@@ -5058,15 +5710,6 @@ class SystemSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'FIPS is incompatible'):
             run_tasks(guards, dict(csb_rhel=False, ansible_facts={'fips': True}))
         run_tasks(guards, dict(csb_rhel=False, ansible_facts={'fips': False}))
-
-    def test_ssh_repair_checks_local_port_and_process(self):
-        task = production_task('roles/system/tasks/sshd.yml',
-                               'Detect sshd not yet listening on the configured port (interrupted earlier run)')
-        probe = task['ansible.builtin.shell']['cmd'].replace('{{ ssh_port | int }}', '722').replace("{{ 'ssh' if is_apt else 'sshd' }}", 'sshd')
-        for port, proc, expected in [(722, 'sshd', ''), (722, 'other', 'not-listening'), (1722, 'sshd', 'not-listening')]:
-            line = f'LISTEN 0 128 [::]:{port} *:* users:(("{proc}",pid=1,fd=3))'
-            script = f"systemctl() {{ :; }}\nss() {{ echo '{line}'; }}\n" + probe
-            self.assertEqual(subprocess.check_output(['/bin/bash', '-c', script], text=True).strip(), expected)
 
     def test_identity_comes_from_invoking_uid(self):
         tasks = yaml.safe_load((ROOT / 'pre-flight.yml').read_text())[0]['tasks']

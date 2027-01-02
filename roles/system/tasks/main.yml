@@ -244,9 +244,7 @@
     - (_dbus_unowned.stdout_lines | default([]) | difference(system_dbus_system_d_allowlist) | list) | length > 0
   tags: [always]
 
-# Run before hardening_core.yml: firewall.yml (also tagged sys_remote_access) switches the
-# default zone to drop and opens only ssh_port before sshd.yml runs. Aborting after firewall.yml
-# would leave sshd on port 22 while the firewall blocks port 22.
+# Stop before hardening_core.yml changes either sshd or the firewall.
 - name: Check if provisioning session is over SSH on port 22 (connection safety check)
   ansible.builtin.set_fact:
     _ssh_connection_port: "{{ lookup('env', 'SSH_CONNECTION').split()[-1] | default('') }}"
@@ -283,6 +281,89 @@
   when: not csb_rhel
   tags: [sys_remote_access]
 
+- name: "SECURITY: Validate system_ssh_extra_allow_users entries (sshd AllowUsers injection guard)"
+  ansible.builtin.assert:
+    that:
+      - system_ssh_extra_allow_users | default([]) is sequence
+      - system_ssh_extra_allow_users | default([]) is not string
+      - >-
+        system_ssh_extra_allow_users | default([])
+        | map('string')
+        | reject('match', '^[a-z_][a-z0-9_.@-]{0,31}$') | list | length == 0
+    fail_msg: >-
+      SECURITY: system_ssh_extra_allow_users contains an invalid entry.
+      Threat: a newline-embedded entry like "validuser\nPermitRootLogin yes" passes sshd -t
+      and loads a malicious directive overriding PermitRootLogin no.
+      Input: system_ssh_extra_allow_users={{ system_ssh_extra_allow_users | default([]) | to_json }}.
+      Mechanism: entries are joined verbatim into AllowUsers in sshd_config.d/00-hardening.conf;
+      a newline splits the directive and the next token is parsed as a top-level sshd directive.
+      Impact: PermitRootLogin or other hardened directives silently overridden; root SSH enabled.
+      Fix: each entry must match ^[a-z_][a-z0-9_.@-]{0,31}$ (valid Linux username, 32 chars max).
+      Offending entries: {{ system_ssh_extra_allow_users | default([]) | reject('match', '^[a-z_][a-z0-9_.@-]{0,31}$') | list }}.
+  when:
+    - not csb_rhel
+    - system_ssh_extra_allow_users | default([]) | length > 0
+  tags: [always]
+
+- name: Validate sshd inputs before changing firewall ports
+  tags: [sys_remote_access]
+  when: not csb_rhel
+  block:
+    - name: Assert real_user_id is non-empty and not root before deploying AllowUsers
+      ansible.builtin.assert:
+        that:
+          - real_user_id | default('') | length > 0
+          - real_user_id != 'root'
+        fail_msg: >-
+          real_user_id='{{ real_user_id | default("(empty)") }}' — AllowUsers in sshd would
+          lock out all SSH users. Run as your normal user with -K (make all), not as root.
+          'sudo -i && make all' sets USER=root and would write 'AllowUsers root'.
+
+    - name: Assert real_user_id matches valid Linux username character set
+      ansible.builtin.assert:
+        that:
+          - real_user_id is regex('^[a-z_][a-z0-9_.@-]{0,31}$')
+        fail_msg: >-
+          real_user_id='{{ real_user_id }}' contains characters outside the allowed set
+          [a-z0-9_.@-] or exceeds 32 characters. A newline or space in USER would inject
+          arbitrary directives into the sshd drop-in. Unset or correct the USER environment
+          variable before re-running.
+
+    - name: Assert system_ssh_allow_tcp_forwarding is a recognised sshd value
+      ansible.builtin.assert:
+        that:
+          # an unquoted yes/no is a YAML boolean, which the template writes as yes/no
+          - system_ssh_allow_tcp_forwarding is boolean or system_ssh_allow_tcp_forwarding in ['yes', 'no', 'all', 'local', 'remote']
+        fail_msg: >-
+          system_ssh_allow_tcp_forwarding='{{ system_ssh_allow_tcp_forwarding }}' is not a
+          valid AllowTcpForwarding value. Accepted: yes, no, all, local, remote.
+
+    - name: Assert system_ssh_allow_agent_forwarding is a recognised sshd value
+      ansible.builtin.assert:
+        that:
+          - system_ssh_allow_agent_forwarding is boolean or system_ssh_allow_agent_forwarding in ['yes', 'no']
+        fail_msg: >-
+          system_ssh_allow_agent_forwarding='{{ system_ssh_allow_agent_forwarding }}' is not
+          a valid AllowAgentForwarding value. Accepted: yes, no.
+
+    - name: Select SSH socket unit name
+      ansible.builtin.set_fact:
+        _system_ssh_socket_unit: "{{ 'ssh.socket' if is_apt else 'sshd.socket' }}"
+
+    - name: Inspect SSH socket availability independently of service facts
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=LoadState, --value, "{{ _system_ssh_socket_unit }}"]
+      register: _system_sshd_socket_load
+      changed_when: false
+      check_mode: false
+      when: not system_is_container
+
+    - name: Require a valid SSH socket load state before masking
+      ansible.builtin.assert:
+        that: _system_sshd_socket_load.stdout in ['loaded', 'masked', 'not-found']
+        fail_msg: "Unexpected SSH socket load state: {{ _system_sshd_socket_load.stdout }}"
+      when: not system_is_container
+
 - name: "Hardening core (mounts, firewall, kernel, sysctl, coredumps, modules blacklist, kernel lockdown)"
   ansible.builtin.import_tasks: hardening_core.yml
 
@@ -313,11 +394,6 @@
 - name: "GRUB bootloader password (CIS 1.4.2)"
   ansible.builtin.import_tasks: grub_password.yml
   tags: [sys_optional]
-
-# Apply all handlers queued so far (flush_handlers is play-wide) now: force_handlers is deliberately
-# false, so a later failure would otherwise drop them, and the rerun sees no change and never applies the config.
-- name: Apply pending handlers (GRUB)
-  ansible.builtin.meta: flush_handlers
 
 # --- Auditd ---
 - name: Auditd tasks
@@ -363,34 +439,6 @@
 - name: Firmware updates
   ansible.builtin.import_tasks: firmware.yml
   tags: [sys_baseline]
-
-- name: "SECURITY: Validate system_ssh_extra_allow_users entries (sshd AllowUsers injection guard)"
-  ansible.builtin.assert:
-    that:
-      - system_ssh_extra_allow_users | default([]) is sequence
-      - system_ssh_extra_allow_users | default([]) is not string
-      - >-
-        system_ssh_extra_allow_users | default([])
-        | map('string')
-        | reject('match', '^[a-z_][a-z0-9_.@-]{0,31}$') | list | length == 0
-    fail_msg: >-
-      SECURITY: system_ssh_extra_allow_users contains an invalid entry.
-      Threat: a newline-embedded entry like "validuser\nPermitRootLogin yes" passes sshd -t
-      and loads a malicious directive overriding PermitRootLogin no.
-      Input: system_ssh_extra_allow_users={{ system_ssh_extra_allow_users | default([]) | to_json }}.
-      Mechanism: entries are joined verbatim into AllowUsers in sshd_config.d/00-hardening.conf;
-      a newline splits the directive and the next token is parsed as a top-level sshd directive.
-      Impact: PermitRootLogin or other hardened directives silently overridden; root SSH enabled.
-      Fix: each entry must match ^[a-z_][a-z0-9_.@-]{0,31}$ (valid Linux username, 32 chars max).
-      Offending entries: {{ system_ssh_extra_allow_users | default([]) | reject('match', '^[a-z_][a-z0-9_.@-]{0,31}$') | list }}.
-  when:
-    - not csb_rhel
-    - system_ssh_extra_allow_users | default([]) | length > 0
-  tags: [always]
-
-- name: SSHD hardening, SELinux port label, and crypto policy
-  ansible.builtin.import_tasks: sshd.yml
-  tags: [sys_remote_access]
 
 - name: NetworkManager configuration
   ansible.builtin.import_tasks: nm.yml

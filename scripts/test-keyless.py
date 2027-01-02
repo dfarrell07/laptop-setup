@@ -263,23 +263,19 @@ class StaticTests(unittest.TestCase):
 
     def test_disabled_grub_removal_suppresses_previous_password(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/grub_password.yml').read_text())
-        removal = next(t for t in tasks if 'Remove password lines' in t.get('name', ''))
-        self.assertIs(removal.get('diff'), False)
-        self.assertIs(removal.get('no_log'), True)
+        removal = next(t for t in tasks if 'Remove the dedicated password hook' in t['name'])
+        legacy = next(t for t in tasks if 'Remove only the legacy' in t['name'])
+        for task in (removal, legacy):
+            self.assertIs(task.get('diff'), False)
+            self.assertIs(task.get('no_log'), True)
+            self.assertIn('secret', task['tags'])
         self.assertIn('not system_grub_password_enabled', removal['when'])
-        import re
-        from jinja2 import Environment
-        enable = next(t for t in tasks if 'Set superusers=root' in t.get('name', ''))
-        self.assertEqual(enable['ansible.builtin.copy']['dest'], removal['ansible.builtin.lineinfile']['path'])
+        enable = next(t for t in tasks if 'Add root to superusers' in t['name'])
+        self.assertEqual(enable['ansible.builtin.copy']['dest'], removal['ansible.builtin.file']['path'])
         self.assertIn('system_grub_password_enabled', enable['when'])
-        # Simulate line removal from the enabled template, retaining custom entries.
-        deployed = Environment().from_string(enable['ansible.builtin.copy']['content']).render(
-            _secrets={'vault_grub_password_hash': '.'.join(['grub', 'pbkdf2', 'sha512', '200000', 'ABCD', 'ABCD'])}) + '\nmenuentry fixture {}\n'
-        remaining = '\n'.join(line for line in deployed.splitlines()
-                              if not re.search(removal['ansible.builtin.lineinfile']['regexp'], line))
-        self.assertNotIn('password_pbkdf2', remaining)
-        self.assertNotIn('set superusers=', remaining)
-        self.assertIn('menuentry fixture {}', remaining)
+        # A missing or edited marker must never authorize removing a user's root credentials.
+        stanza = ('set superusers="root"\npassword_pbkdf2 root grub.pbkdf2.sha512.200000.ABCD.ABCD\n')
+        self.assertIsNone(re.search(legacy['ansible.builtin.replace']['regexp'], stanza, re.MULTILINE))
 
     def test_csb_audit_preflight_is_keyless(self):
         source = (ROOT / 'Makefile').read_text()
@@ -384,12 +380,9 @@ class GrubProtectionTests(unittest.TestCase):
         source = yaml.safe_load((ROOT / 'roles/system/tasks/grub_password.yml').read_text())
         with tempfile.TemporaryDirectory(prefix='keyless-grub-disable-') as directory:
             root = Path(directory)
-            tasks = [copy.deepcopy(t) for t in source if any(name in t.get('name', '') for name in
-                     ('Set superusers=root', 'Deploy recovery entry protection script',
-                      'Remove password lines', 'Remove GRUB entry protection config'))]
-            self.assertEqual(len(tasks), 4)
+            tasks = [copy.deepcopy(t) for t in source if 'secret' in t.get('tags', []) and 'ansible.builtin.assert' not in t]
             for task in tasks:
-                for module in ('ansible.builtin.copy', 'ansible.builtin.lineinfile', 'ansible.builtin.file'):
+                for module in ('ansible.builtin.copy', 'ansible.builtin.stat', 'ansible.builtin.replace', 'ansible.builtin.file'):
                     args = task.get(module, {})
                     for field in ('path', 'dest'):
                         if field in args:
@@ -399,23 +392,60 @@ class GrubProtectionTests(unittest.TestCase):
             variables = dict(system_grub_password_enabled=True, system_is_container=False, csb_rhel=False,
                              is_dnf=True, _secrets={'vault_grub_password_hash': '.'.join(
                                  ['grub', 'pbkdf2', 'sha512', '200000', os.urandom(8).hex(), os.urandom(32).hex()])})
-            # A fixture handler makes any regeneration observable without running GRUB.
+            # A GRUB retry must leave unrelated handlers queued until the end of the play.
+            tasks.insert(0, {'ansible.builtin.debug': {'msg': 'queue'}, 'changed_when': True, 'notify': 'Unrelated'})
+            tasks.append({'ansible.builtin.assert': {'that': 'unrelated_ran is not defined'}})
             cfg = root / 'grub.cfg'
             play = root / 'play.yml'
+            regen = yaml.safe_load((ROOT / 'roles/system/tasks/grub_regenerate.yml').read_text())[0]
+            regen.pop('become')
+            regen['ansible.builtin.shell'] = 'test ! -e fail && echo {{ system_grub_password_enabled }} > grub.cfg'
+            (root / 'grub_regenerate.yml').write_text(yaml.safe_dump([regen]))
             play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
-                'vars': variables, 'tasks': tasks, 'handlers': [{'name': 'Regenerate GRUB configuration',
-                'ansible.builtin.copy': {'dest': str(cfg), 'content': '{{ system_grub_password_enabled }}',
-                                        'mode': '0600'}}]}]))
+                'vars': variables, 'tasks': tasks, 'handlers': [
+                    {'name': 'Unrelated', 'ansible.builtin.set_fact': {'unrelated_ran': True}}]}]))
             (root / 'ansible.cfg').write_text('[defaults]\ninterpreter_python = auto_silent\n')
             env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
             env.update(ANSIBLE_CONFIG=str(root / 'ansible.cfg'), ANSIBLE_LOCAL_TEMP=str(root / 'local'),
                        ANSIBLE_REMOTE_TEMP=str(root / 'remote'))
             command = [str(ROOT / '.venv/bin/ansible-playbook'), '-i', 'localhost,', '-c', 'local', str(play)]
+            custom = root / '40_custom'
+            header = '#!/bin/sh\nexec tail -n +3 $0\n'
+            legacy = ('# GRUB bootloader password protection (CIS 1.4.2)\nset superusers="root"\n'
+                      'password_pbkdf2 root grub.pbkdf2.sha512.200000.ABCD.ABCD\n')
+            site = 'set superusers="admin"\npassword_pbkdf2 admin site-value\nmenuentry fixture {\n  echo fixture\n}\n'
+            custom.write_text(header + legacy + site)
+            # Fail regeneration after all hook changes. The next run has no file changes to trigger it.
+            failure = root / 'fail'
+            failure.touch()
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Regenerate GRUB configuration', result.stdout + result.stderr)
+            self.assertEqual(custom.read_text(), header + site)
+            self.assertFalse(cfg.exists())
+            failure.unlink()
             result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            custom = root / '40_custom'
-            custom.write_text(custom.read_text() + '\nmenuentry fixture {}\n')
-            protected = [custom, root / '41_protect_entries', cfg]
+            self.assertTrue(cfg.exists(), 'unchanged hooks must retry failed regeneration')
+            failure.touch()  # a clean run must skip regeneration
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            failure.unlink()
+            self.assertIn('RUNNING HANDLER [Unrelated]', result.stdout)
+            password = root / '40_laptop_setup_password'
+            self.assertIn(variables['_secrets']['vault_grub_password_hash'], password.read_text())
+            # grub-mkconfig concatenates the hooks' output in filename order.
+            generated = ''.join(subprocess.check_output(['sh', p], text=True) for p in sorted((custom, password)))
+            checker = shutil.which('grub2-script-check') or shutil.which('grub-script-check')
+            if checker:
+                subprocess.run([checker], input=generated, text=True, check=True)
+            users = ''
+            for value in re.findall(r'^set superusers="(.*)"$', generated, re.MULTILINE):
+                users = value.replace('${superusers}', users)
+            self.assertEqual(users.split(), ['admin', 'root'])
+            # Simulate a legacy deployment also present when disabling.
+            custom.write_text(header + legacy + site)
+            protected = [custom, root / '41_protect_entries', cfg, password]
             before = [(p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns) for p in protected]
             disable = command + ['-e', json.dumps({'system_grub_password_enabled': False})]
             result = subprocess.run(disable + ['--skip-tags', 'secret'], cwd=root, env=env,
@@ -429,9 +459,8 @@ class GrubProtectionTests(unittest.TestCase):
             result = subprocess.run(disable + ['-e', '{"_secrets_vault_encrypted": true}'], cwd=root, env=env,
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn('password_pbkdf2', custom.read_text())
-            self.assertNotIn('set superusers=', custom.read_text())
-            self.assertIn('menuentry fixture {}', custom.read_text())
+            self.assertEqual(custom.read_text(), header + site)
+            self.assertFalse(password.exists())
             self.assertFalse((root / '41_protect_entries').exists())
             self.assertNotEqual(cfg.read_bytes(), before[2][0])
 

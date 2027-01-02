@@ -134,8 +134,12 @@
   ansible.builtin.include_tasks: sysctl.yml
   tags: [sys_sysctl]
 
-- name: Firewall configuration
-  ansible.builtin.include_tasks: firewall.yml
+- name: Firewall and SSH configuration
+  ansible.builtin.import_tasks: firewall.yml
+  tags: [sys_remote_access]
+
+- name: System crypto policy
+  ansible.builtin.import_tasks: crypto_policy.yml
   tags: [sys_remote_access]
 
 - name: Kernel lockdown

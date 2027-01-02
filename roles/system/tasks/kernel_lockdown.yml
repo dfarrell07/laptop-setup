@@ -22,6 +22,10 @@
 # /etc/kernel/cmdline edits are skipped. Fedora hybrid CSB runs its own kernel — lockdown applies.
 - name: Kernel cmdline hardening block (skipped on RHEL CSB)
   when: not csb_rhel
+  vars:
+    # Some versions use sed on just the first physical line of GRUB_CMDLINE_LINUX.
+    _grubby_update: >-
+      --update-kernel=ALL{{ ' --no-etc-grub-update' if '--no-etc-grub-update' in _grubby_help.stdout else '' }}
   block:
     # Secure Boot pre-check: lockdown=integrity without Secure Boot is defense-in-depth only.
     # An attacker with physical access can replace the bootloader or kernel with one that strips
@@ -53,9 +57,55 @@
         - system_sb_state_result.rc | default(-1) == 0
         - "'SecureBoot enabled' not in (system_sb_state_result.stdout | default(''))"
 
+    - name: Check whether grubby can leave /etc/default/grub to the compiler
+      ansible.builtin.command:
+        cmd: grubby --help
+      register: _grubby_help
+      changed_when: false
+      check_mode: false
+      when: system_grubby_info.rc == 0
+
+    # Persist the same policy in both sources: grub2-mkconfig can rebuild BLS
+    # entries from /etc/default/grub and must not discard earlier grubby updates.
+    - name: Validate both boot sources before grubby can change either
+      ansible.builtin.command: &compile_boot_sources
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "{{ lookup('file', role_path ~ '/files/kernel-cmdline.py') }}"
+          - "{{ _system_boot_settings | to_json }}"
+      vars: &boot_settings
+        _system_boot_settings:
+          lockdown: "{{ system_kernel_lockdown }}"
+          init_on_free: "{{ system_init_on_free | bool }}"
+          passthrough: "{{ system_iommu_passthrough | bool }}"
+          remove_luks_key: "{{ system_remove_luks_key | bool }}"
+          luks_discards: "{{ system_luks_discards_enabled | bool }}"
+          amd: "{{ ansible_facts['processor'] | join(' ') | lower is search('amd') }}"
+          intel: "{{ ansible_facts['processor'] | join(' ') | lower is search('intel') }}"
+          grubby_active: "{{ system_grubby_info.rc == 0 }}"
+          grubby_info: "{{ system_grubby_info.stdout if system_grubby_info.rc == 0 else '' }}"
+          grubby_no_etc_grub: "{{ '--no-etc-grub-update' in (_grubby_help.stdout | default('')) }}"
+      register: system_boot_sources
+      changed_when: false
+      check_mode: false  # read-only compiler; copy tasks honor check mode
+      no_log: true
+      when: is_dnf and not system_is_container
+
+    - name: Refuse grubby updates when boot arguments contain sed-active characters
+      ansible.builtin.assert:
+        that: (system_boot_sources.stdout | from_json).grubby_unsafe | length == 0
+        fail_msg: >-
+          Refusing kernel boot updates: installed grubby substitutes arguments with sed without
+          escaping '&' and mangles backslashes, which would corrupt boot arguments in
+          {{ (system_boot_sources.stdout | from_json).grubby_unsafe | join(', ') }}.
+          Update the boot entries and /etc/kernel/cmdline manually or remove '&' and '\' before re-running.
+      when: is_dnf and not system_is_container
+
     - name: Remove stale or disabled kernel lockdown parameter
       ansible.builtin.command:
-        cmd: grubby --remove-args="lockdown" --update-kernel=ALL
+        cmd: grubby --remove-args="lockdown" {{ _grubby_update }}
       register: system_lockdown_remove_result
       when:
         - system_grubby_info.rc == 0
@@ -66,10 +116,7 @@
 
     - name: "Enable kernel lockdown ({{ system_kernel_lockdown }})"
       ansible.builtin.command:
-        argv:
-          - grubby
-          - "--args=lockdown={{ system_kernel_lockdown }}"
-          - --update-kernel=ALL
+        cmd: grubby --args="lockdown={{ system_kernel_lockdown }}" {{ _grubby_update }}
       register: system_lockdown_result
       when:
         - system_kernel_lockdown | length > 0
@@ -82,7 +129,7 @@
     # (the kernel logs "AMD-Vi: Unknown option"). Remove it where earlier runs added it.
     - name: Remove the invalid amd_iommu=on argument
       ansible.builtin.command:
-        cmd: grubby --remove-args="amd_iommu=on" --update-kernel=ALL
+        cmd: grubby --remove-args="amd_iommu=on" {{ _grubby_update }}
       register: system_iommu_amd_result
       when:
         - system_grubby_info.rc == 0
@@ -92,7 +139,7 @@
 
     - name: Enable IOMMU for DMA protection (Intel)
       ansible.builtin.command:
-        cmd: grubby --args="intel_iommu=on" --update-kernel=ALL
+        cmd: grubby --args="intel_iommu=on" {{ _grubby_update }}
       register: system_iommu_intel_result
       when:
         - system_grubby_info.rc == 0
@@ -103,7 +150,7 @@
 
     - name: Enable iommu=pt passthrough mode for VFIO/libvirt PCI passthrough
       ansible.builtin.command:
-        cmd: grubby --args="iommu=pt" --update-kernel=ALL
+        cmd: grubby --args="iommu=pt" {{ _grubby_update }}
       register: system_iommu_pt_result
       # iommu=pt switches the IOMMU from Translated (full DMA isolation per device) to
       # Passthrough mode, bypassing DMA remapping for devices not assigned to a VM.
@@ -120,7 +167,7 @@
 
     - name: Remove iommu=pt grub parameter (system_iommu_passthrough false)
       ansible.builtin.command:
-        cmd: grubby --remove-args="iommu=pt" --update-kernel=ALL
+        cmd: grubby --remove-args="iommu=pt" {{ _grubby_update }}
       register: system_iommu_pt_remove_result
       when:
         - not (system_iommu_passthrough | bool)
@@ -131,7 +178,7 @@
 
     - name: Disable legacy vsyscall page (exploit gadget source)
       ansible.builtin.command:
-        cmd: grubby --args="vsyscall=none" --update-kernel=ALL
+        cmd: grubby --args="vsyscall=none" {{ _grubby_update }}
       register: system_vsyscall_result
       when:
         - system_grubby_info.rc == 0
@@ -141,7 +188,7 @@
 
     - name: Zero-fill freed memory pages (init_on_free — not a Fedora default)
       ansible.builtin.command:
-        cmd: grubby --args="init_on_free=1" --update-kernel=ALL
+        cmd: grubby --args="init_on_free=1" {{ _grubby_update }}
       register: system_init_on_free_result
       when:
         - system_grubby_info.rc == 0
@@ -152,7 +199,7 @@
 
     - name: Remove init_on_free grub parameter (system_init_on_free disabled)
       ansible.builtin.command:
-        cmd: grubby --remove-args="init_on_free" --update-kernel=ALL
+        cmd: grubby --remove-args="init_on_free" {{ _grubby_update }}
       register: system_init_on_free_remove_result
       when:
         - system_grubby_info.rc == 0
@@ -163,7 +210,7 @@
 
     - name: Randomize page allocator free-list order (heap-spray defense)
       ansible.builtin.command:
-        cmd: grubby --args="page_alloc.shuffle=1" --update-kernel=ALL
+        cmd: grubby --args="page_alloc.shuffle=1" {{ _grubby_update }}
       register: system_page_shuffle_result
       when:
         - system_grubby_info.rc == 0
@@ -196,7 +243,7 @@
 
     - name: Remove rd.luks.key grub parameter (leaks LUKS UUID; dracut falls back to passphrase)
       ansible.builtin.command:
-        cmd: grubby --remove-args="rd.luks.key" --update-kernel=ALL
+        cmd: grubby --remove-args="rd.luks.key" {{ _grubby_update }}
       register: system_luks_key_cleanup
       when:
         - system_grubby_info.rc == 0
@@ -210,7 +257,7 @@
 
     - name: Remove rd.luks.allow-discards grub parameter (mitigates SSD wear-pattern fingerprinting)
       ansible.builtin.command:
-        cmd: grubby --remove-args="rd.luks.allow-discards" --update-kernel=ALL
+        cmd: grubby --remove-args="rd.luks.allow-discards" {{ _grubby_update }}
       register: system_luks_allow_discards_remove
       when:
         - system_grubby_info.rc == 0
@@ -221,7 +268,7 @@
 
     - name: Remove rd.luks.options=discard grub parameter (SSD wear-pattern)
       ansible.builtin.command:
-        cmd: grubby --remove-args='rd.luks.options=discard' --update-kernel=ALL
+        cmd: grubby --remove-args='rd.luks.options=discard' {{ _grubby_update }}
       register: system_luks_options_discard_remove
       when:
         - system_grubby_info.rc == 0
@@ -229,33 +276,6 @@
         - not (system_luks_discards_enabled | bool)
       changed_when: system_luks_options_discard_remove.rc == 0
       failed_when: false
-
-    # Persist the same policy in both sources: grub2-mkconfig can rebuild BLS
-    # entries from /etc/default/grub and must not discard earlier grubby updates.
-    - name: Compile persistent boot argument sources
-      ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -I
-          - -c
-          - "{{ lookup('file', role_path ~ '/files/kernel-cmdline.py') }}"
-          - "{{ _system_boot_settings | to_json }}"
-      vars:
-        _system_boot_settings:
-          lockdown: "{{ system_kernel_lockdown }}"
-          init_on_free: "{{ system_init_on_free | bool }}"
-          passthrough: "{{ system_iommu_passthrough | bool }}"
-          remove_luks_key: "{{ system_remove_luks_key | bool }}"
-          luks_discards: "{{ system_luks_discards_enabled | bool }}"
-          amd: "{{ ansible_facts['processor'] | join(' ') | lower is search('amd') }}"
-          intel: "{{ ansible_facts['processor'] | join(' ') | lower is search('intel') }}"
-      register: system_boot_sources
-      changed_when: false
-      check_mode: false  # read-only compiler; copy tasks honor check mode
-      no_log: true
-      when:
-        - is_dnf
-        - not system_is_container
 
     # The copy tasks below use no_log (boot args can reference key material), which also
     # hides their diff; this redacted summary keeps boot changes reviewable in make check.
@@ -268,22 +288,32 @@
       vars:
         _boot_summary: "{{ (system_boot_sources.stdout | from_json).summary }}"
       when:
-        - is_dnf
-        - not system_is_container
+        - is_dnf and not system_is_container
         - (_boot_summary.added + _boot_summary.removed) | length > 0
 
+    # grubby's read without -r can strip backslashes. Only accept its output
+    # for a missing cmdline, where BLS supplies the installed root= and mode.
+    - name: Validate and compile a newly seeded kernel cmdline
+      ansible.builtin.command: *compile_boot_sources
+      vars: *boot_settings
+      register: system_kernel_source
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when: is_dnf and not system_is_container and not (system_boot_sources.stdout | from_json).kernel_exists
+
     - name: Persist hardening arguments for future kernel installation
+      vars:
+        _kernel: "{{ system_kernel_source.stdout | default(system_boot_sources.stdout) | from_json }}"
       ansible.builtin.copy:
-        content: "{{ (system_boot_sources.stdout | from_json).kernel }}"
+        content: "{{ _kernel.kernel }}"
         dest: /etc/kernel/cmdline
         owner: root
         group: root
-        mode: "{{ (system_boot_sources.stdout | from_json).kernel_mode }}"
+        mode: "{{ _kernel.kernel_mode }}"
       register: system_kernel_cmdline_result
       no_log: true
-      when:
-        - is_dnf
-        - not system_is_container
+      when: is_dnf and not system_is_container
 
     - name: Preserve hardening arguments across GRUB regeneration
       ansible.builtin.copy:
@@ -295,8 +325,7 @@
       notify: Regenerate GRUB configuration
       no_log: true
       when:
-        - is_dnf
-        - not system_is_container
+        - is_dnf and not system_is_container
         - (system_boot_sources.stdout | from_json).grub is defined
 
     - name: Log grubby stderr for any non-zero return code
