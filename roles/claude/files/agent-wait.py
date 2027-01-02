@@ -156,7 +156,7 @@ def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
     if repo:
         cmd += ['--repo', repo]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=max(0.05, min(GH_TRY_SECONDS, budget)), stdin=subprocess.DEVNULL)
+        out = run_group(cmd, min(GH_TRY_SECONDS, budget), subprocess.PIPE)
         if out.returncode != 0:
             raise ValueError((out.stderr.strip().splitlines() or ['gh failed'])[0])
         data = json.loads(out.stdout)
@@ -199,23 +199,27 @@ def run_test(command, limit):
     """True when the test exits 0 within limit seconds; a test that overruns is killed with its children."""
     if limit <= 0:
         return False
+    try:
+        return run_group(['sh', '-c', command], min(CMD_TRY_SECONDS, limit), subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def run_group(argv, limit, output):
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:  # no signal between the spawn and the record of its group: cancelled() must find it
-        try:
-            proc = subprocess.Popen(['sh', '-c', command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=True,
-                                    preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, blocked))
-        except OSError:
-            return False
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output, text=True,
+                                start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, blocked))
         RUNNING.append(proc.pid)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     try:
-        return proc.wait(timeout=max(0.05, min(CMD_TRY_SECONDS, limit))) == 0
+        stdout, stderr = proc.communicate(timeout=max(0.05, limit))
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
     except subprocess.TimeoutExpired:
         kill_group(proc.pid)
         proc.wait()
-        return False
+        raise
     finally:
         RUNNING.clear()
 
