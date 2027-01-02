@@ -141,8 +141,8 @@ cmd_arm() {
       *) say "usage: keyring-ctl arm [--hours N] [--stdin]"; return 2 ;;
     esac
   done
-  case $hours in ''|*[!0-9]*|0) say "--hours takes a whole number above 0"; return 2 ;; esac
-  [ "$hours" -le 720 ] || { say "--hours is at most 720 (30 days)"; return 2; }
+  case $hours in ''|0*|*[!0-9]*) say "--hours takes a whole number above 0 (no leading zero)"; return 2 ;; esac
+  [ "${#hours}" -le 3 ] && [ "$hours" -le 720 ] || { say "--hours is at most 720 (30 days)"; return 2; }
   if [ -t 0 ]; then
     printf 'Login password (not shown): ' >&2
     # A signal ends the command: a handler that only restored echo would leave read waiting, and showing what is typed

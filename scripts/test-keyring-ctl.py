@@ -258,7 +258,10 @@ class KeyringCtl(unittest.TestCase):
 
     def test_arm_rejects_bad_input(self):
         cases = (
-            (('--stdin', '--hours', '0'), 'x\n'), (('--stdin', '--hours', 'abc'), 'x\n'),
+            (('--stdin', '--hours', '0'), 'x\n'), (('--stdin', '--hours', '00'), 'x\n'),
+            (('--stdin', '--hours', '08'), 'x\n'), (('--stdin', '--hours', '09'), 'x\n'),
+            (('--stdin', '--hours', '01'), 'x\n'), (('--stdin', '--hours', '010'), 'x\n'),
+            (('--stdin', '--hours', 'abc'), 'x\n'),
             (('--stdin', '--hours'), 'x\n'), (('--stdin', '--hours', '721'), 'x\n'),
             (('--stdin', '--bogus'), 'x\n'), (('--stdin',), '\n'),
             ((), 'x\n'),  # no terminal and no --stdin: a typed password would echo over ssh without -t
@@ -267,6 +270,17 @@ class KeyringCtl(unittest.TestCase):
             result = self.run_ctl('arm', *args, stdin=stdin)
             self.assertEqual(result.returncode, 2, (args, result.stderr))
         self.assertFalse((self.dir / 'armed').exists())
+
+    def test_arm_rejects_leading_zero_hours_without_disarming(self):
+        self.flag('b false')
+        for hours in ('00', '08', '09', '010'):
+            with self.subTest(hours=hours):
+                self.arm_state(armed=True, unlocks=True)
+                result = self.run_ctl('arm', '--stdin', '--hours', hours, stdin='x\n')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertTrue((self.dir / 'armed').exists(), f'--hours {hours} disarmed the existing key')
+                self.assertNotIn('keyctl unlink', self.calls())
+                self.assertNotIn('keyctl timeout', self.calls())
 
     def test_disarm_and_status(self):
         self.arm_state()

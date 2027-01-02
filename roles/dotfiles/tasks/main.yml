@@ -310,7 +310,8 @@
 - name: Find files in git hooks directory
   ansible.builtin.find:
     paths: "{{ ansible_facts['user_dir'] }}/.config/git/template/hooks"
-    file_type: file
+    file_type: any
+    follow: false
   register: _git_hooks_found
 
 # core.hooksPath runs every file in the template hooks dir by name; move unmanaged ones aside, but keep them.
@@ -319,7 +320,12 @@
     path: "{{ ansible_facts['user_dir'] }}/.local/state/laptop-setup/quarantine/git-template-hooks"
     state: directory
     mode: "0700"
-  when: _git_hooks_found.files | rejectattr('path', 'search', '/(pre-commit|commit-msg|prepare-commit-msg|pre-push)$') | list | length > 0
+  when: >-
+    ((_git_hooks_found.files | selectattr('isreg') | list)
+     + (_git_hooks_found.files | selectattr('islnk') | list))
+    | map(attribute='path') | map('basename')
+    | reject('in', ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push'])
+    | list | length > 0
 
 - name: Quarantine unmanaged files from git hooks directory
   ansible.builtin.command:
@@ -334,7 +340,9 @@
   loop: "{{ _git_hooks_found.files }}"
   loop_control:
     label: "{{ item.path | basename }}"
-  when: item.path | basename not in ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push']
+  when:
+    - item.isreg or item.islnk
+    - item.path | basename not in ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'pre-push']
 
 - name: Deploy git template hooks
   ansible.builtin.copy:
@@ -589,7 +597,8 @@
     - name: Find all files in ~/.config/environment.d
       ansible.builtin.find:
         paths: "{{ ansible_facts['user_dir'] }}/.config/environment.d"
-        file_type: file
+        file_type: any
+        follow: false
         recurse: false
       register: _dotfiles_envd_files
 
@@ -599,7 +608,9 @@
         state: directory
         mode: "0700"
       when: >-
-        _dotfiles_envd_files.files | map(attribute='path') | map('basename')
+        ((_dotfiles_envd_files.files | selectattr('isreg') | list)
+         + (_dotfiles_envd_files.files | selectattr('islnk') | list))
+        | map(attribute='path') | map('basename')
         | reject('in', ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf'])
         | list | length > 0
 
@@ -616,7 +627,9 @@
       loop: "{{ _dotfiles_envd_files.files }}"
       loop_control:
         label: "{{ item.path | basename }}"
-      when: item.path | basename not in ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf']
+      when:
+        - item.isreg or item.islnk
+        - item.path | basename not in ['ssh-agent.conf', 'gotmpdir.conf', 'containers.conf', 'terminal.conf']
       register: _dotfiles_envd_removed
 
     - name: Warn on removed unmanaged files in ~/.config/environment.d  # noqa: no-handler — advisory must appear immediately after cleanup

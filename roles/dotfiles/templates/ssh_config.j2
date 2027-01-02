@@ -42,9 +42,9 @@ Host {{ h.host | regex_replace('[^\x20-\x7e]', '') }}
 {% endfor %}
 {% endif %}
 
-{% set _ts_hosts = [dotfiles_laptop_tailscale_host, dotfiles_mac_tailscale_host] | select | list %}
+{% set _ts_hosts = [dotfiles_laptop_tailscale_host, dotfiles_mac_tailscale_host] | select | map('regex_replace', '^[^@]*@', '') | map('regex_replace', '[^\x20-\x7e]', '') | select | unique | list %}
 {% if _ts_hosts %}
-Host {{ _ts_hosts | map('regex_replace', '[^\x20-\x7e]', '') | join(' ') }}
+Host {{ _ts_hosts | join(' ') }}
     Port {{ ssh_port | int }}
     IdentityFile ~/.ssh/{{ dotfiles_ssh_hardware_key_basename }}
 {% endif %}
