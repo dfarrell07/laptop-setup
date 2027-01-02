@@ -220,9 +220,10 @@ worktree (not at all under `--dry-run`) and looks at the sessions again once it 
 still starting. Before reaping or parking a session it checks for a pending recovery in `~/.local/state/agentd/restarts.json`
 and checks again under the lock. This keeps the session available for a fallback `resume` until `agentd-restart` clears
 the entry or its six hours run out. An explicit `stop` still ends it.
-`reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
-minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
-a finished session waiting for the owner's confirmation stays. Idle means no output on its screen for that long.
+For ordinary sessions, `reap --ended-only` selects sessions that ended or whose sole pane is dead. Without that flag,
+`reap` also selects sessions that idled 10 minutes after their last result update or longer than `--older-than` (default 12 h).
+Idle means no output on the screen. For `--keep` sessions with a result and 12 idle hours, even `--ended-only` can park
+the session. The process ends, but the record and worktree stay for `agent-start revive S`.
 Neither a result file nor an `exited` file ends a live session. With the machine manager on, a daily timer runs `reap --ended-only` ([agentd](agentd.md));
 otherwise nothing runs it on a timer. A tmux server that cannot be reached is an error, never "ended". `reap` in every
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
@@ -342,9 +343,10 @@ its harness has run a minute (`AGENT_START_RAN`) or someone typed in its termina
 quit, and the sweep waits for that: a harness that ends sooner fails the sweep (exit 1), and the unit tries again. After
 96 login tries (`AGENT_START_REVIVE_TRIES`, 8 hours; counted afresh when the last was over 6 hours ago) the sweep
 leaves the session (exit 0, said on stderr); `agent-start revive S` tries it by name. A `resume`, `restart` or by-name
-revive takes the mark away: it is a start the owner or a manager asked for, and its end is its own. Exit 4 inside the
-sweep is such a refusal (its folder is gone, the tries are spent, or its state directory or meta is refused); direct callers see 1.
-`--dry-run` prints `left: S (reason)` for the first two instead of `would revive S`, which agent-swarm counts as a session coming back.
+revive takes the mark away. Only the sweep at login retries a missing folder (for example, a late mount).
+Each such try counts toward the same limit and leaves the title available. A symlink, an invalid record or exhausted
+tries can cause a permanent refusal (exit 4 inside the sweep). A by-name revive fails immediately on a missing folder.
+`--dry-run` prints `left: S (reason)` for a missing folder or exhausted tries so agent-swarm does not count the session as coming back.
 A dry run starts nothing, so a session may ask it (agent-swarm's plan does); the real revive refuses nested callers like `run`.
 
 Claude Code deletes transcripts idle for `cleanupPeriodDays` (30 by default), so a caller that keeps a session longer
@@ -568,9 +570,10 @@ that is not allowed, a bypass for a caller that is not the manager). `3` the har
 (`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` is not used
 (it was a swarm pool count that no longer exists; an older deployed agent-start that still returns it is treated by ensure like a
 held lock: no attempt counted). `5` the run lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that
-retry later can tell 5, which clears on its own, from 1. `124`: `wait`'s deadline passed with no result; or, from `run`, `resume` and
-`restart`, tmux gave no answer within the launch wait (`AGENT_START_PROBE_SECS` if smaller) after the harness was started: the session
-and its state are left as they are, a restart rolls nothing back, and `agent-start status S` says more once tmux answers. `run` also
+retry later can tell 5, which clears on its own, from 1. Exit `124` means `wait` reached its deadline without a result or
+tmux did not answer in time. Listing sessions can time out before launch or during `stop`. The limit is the launch wait
+(`AGENT_START_PROBE_SECS` if smaller). After launch, a tmux timeout leaves the session and its state in place.
+`restart` rolls nothing back. Use `agent-start status S` once tmux answers. `run` also
 exits 124 when the cleanup of its own failed start (a launch that did not begin in time, a session gone right after it began, an
 immediate exit under agentd) could not get the lock or could not confirm the session ended, and `resume` and `restart` when the lock
 stayed taken for the rollback of a kept session's conversation: the record is still there, and a caller such as agentd keeps its claim
