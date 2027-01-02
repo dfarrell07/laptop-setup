@@ -6696,13 +6696,18 @@ esac
         self.assertIn('tmux did not answer within 3 s', result.stderr)  # the smaller limit, not the launch wait
         self.assertLess(time.monotonic() - begun, 20)  # not the shim's 25, nor two of them
 
+    def generation(self):
+        return dict(line.split('=', 1) for line in (self.state() / S / 'meta').read_text().splitlines())['generation']
+
     def test_restart_of_a_kept_session_records_the_new_conversation(self):
         _, sid = self.kept()
+        generation = self.generation()
         result = self.start('restart', S, '--handoff', str(self.handoff()))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
         new = (self.state() / S / 'conversation').read_text().strip()
         self.assertNotEqual(new, sid)
+        self.assertEqual(self.generation(), generation)
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--session-id') + 1], new)
 
@@ -7046,6 +7051,25 @@ esac
         spec.loader.exec_module(module)
         return module, mock.Mock(agent_start=str(self.out / 'agent-start'), state=self.state())
 
+    def test_pending_restart_cannot_resume_into_a_reused_name(self):
+        first, sid = self.kept()
+        executor, opts = self.executor()
+        ledger = executor.Ledger(self.home / 'restarts.json')
+        record = self.state() / S
+        ledger.pending('handoff', {'session': S, 'id': sid, 'pid': int(first.name.split('-')[-1]),
+                                   'generation': self.generation(), 'at': time.time(), 'signalled': True})
+        stopped = self.start('stop', S)
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
+        self.started(extra=['--keep', '--title', 'Other', '--mode', 'plan'])
+        other = (record / 'conversation').read_text()
+        self.reboot()
+        with mock.patch.dict(os.environ, self.env(), clear=True), mock.patch('builtins.print') as output:
+            executor.reconcile(ledger, opts)
+        self.assertEqual((record / 'conversation').read_text(), other, output.call_args)
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIn('generation', output.call_args.args[0])
+        self.assertFalse(ledger.unfinished())
+
     def test_restart_refuses_a_grown_conversation_of_a_session_that_ended_too(self):
         """The size the caller saw guards the conversation against a turn begun since, whether the session is still running or its
         harness ended while the lock was awaited."""
@@ -7058,10 +7082,11 @@ esac
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('moved since it was checked', result.stderr)
         transcript.write_text(json.dumps({'type': 'user', 'permissionMode': 'plan'}))
+        generation = self.generation()
         executor, opts = self.executor()
         marker = {'handoff': str(self.handoff()), 'transcript': str(transcript)}
         with mock.patch.dict(os.environ, self.env(), clear=True):
-            outcome, said = executor.restart(S, marker, {'id': sid, 'pid': 4194000}, 2, opts)
+            outcome, said = executor.restart(S, marker, {'id': sid, 'pid': 4194000, 'generation': generation}, 2, opts)
         self.assertIn('moved since it was checked', said)
         self.assertEqual(len(self.calls()), 1, said)
         self.assertEqual(outcome, 'kept')

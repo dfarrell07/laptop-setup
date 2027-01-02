@@ -157,7 +157,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
         self.assertEqual(self.calls(), [f'restart {NAME} --handoff {self.handoff} --pid {self.old} '
-                                        f'--transcript {self.transcript} --size {self.transcript.stat().st_size}'])
+                                        f'--transcript {self.transcript} --size {self.transcript.stat().st_size} --generation -'])
         self.assertEqual(self.left(), [])
         self.assertNotIn('pending', self.ledger())
         self.assertNotIn('halt_until', self.ledger())
@@ -453,7 +453,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('did not stay up; the old conversation is resumed', result.stdout)
         # --pid of the stopped harness: agent-start refuses a slot another process holds
-        self.assertEqual(self.calls()[1], f'resume {NAME} --session-id {OLD} --pid {self.old}')
+        self.assertEqual(self.calls()[1], f'resume {NAME} --session-id {OLD} --pid {self.old} --generation -')
         self.marker()
         self.assertIn('halted', self.run_it().stdout)
         self.assertEqual(len(self.calls()), 2)
@@ -470,12 +470,15 @@ class RestartTests(unittest.TestCase):
 
     def test_a_slow_stop_is_put_right_by_a_later_run_once_the_harness_is_gone(self):
         (self.home / 'slow').touch()
+        meta = self.home / '.local/state/agent-start' / NAME / 'meta'
+        meta.write_text(meta.read_text() + f'generation={NEW}\n')
         self.marker()
         with mock.patch.dict(os.environ, TZ='UTC0'):
             result = self.run_it()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(self.ledger()['pending']['id'], OLD)
         self.assertTrue(self.ledger()['pending']['started_utc'])
+        self.assertEqual(self.ledger()['pending']['generation'], NEW)
         with mock.patch.dict(os.environ, TZ='EST5'):
             self.run_it()  # same process after a timezone change: leave it alone
         self.assertEqual(len(self.calls()), 1)
@@ -486,7 +489,7 @@ class RestartTests(unittest.TestCase):
             time.sleep(0.05)
         result = self.run_it()
         self.assertIn('the old conversation is resumed', result.stdout)
-        self.assertEqual(self.calls()[1], f'resume {NAME} --session-id {OLD} --pid {self.old}')
+        self.assertEqual(self.calls()[1], f'resume {NAME} --session-id {OLD} --pid {self.old} --generation {NEW}')
         self.assertNotIn('pending', self.ledger())
         self.assertIn('halt_until', self.ledger())
 
@@ -539,7 +542,7 @@ class RestartTests(unittest.TestCase):
         ledger.write_text(json.dumps({str(self.handoff): {'pending': {
             'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'at': time.time()}}}))
         self.assertIn('the old conversation is resumed', self.run_it().stdout)
-        self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old}'])
+        self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old} --generation -'])
 
     def test_a_named_run_does_not_resume_another_sessions_unfinished_restart(self):
         other = self.handoff_of('Other')
@@ -580,7 +583,7 @@ class RestartTests(unittest.TestCase):
         result = self.run_it()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('the old conversation is resumed', result.stdout)
-        self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old}'])
+        self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old} --generation -'])
         kept = json.loads(ledger.read_text())
         for key, value in damaged.items():
             self.assertEqual(json.dumps(kept[key]), json.dumps(value), f'the damaged entry {key!r} is kept as it was, not rewritten')
