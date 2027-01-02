@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Exercise real SSH host-key tasks against an isolated home directory."""
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -16,6 +18,7 @@ NAMES = [
     'Ensure SSH directory exists',
     'Ensure known_hosts has private permissions before seeding',
     'Check known_hosts exists before the read-only probe (including check mode)',
+    'Terminate the last known_hosts entry before seeding',
     'Read current GitHub known_hosts entries',
     'Remove stale github.com known_hosts entries before re-seeding',
     'Pre-seed GitHub known_hosts',
@@ -73,6 +76,29 @@ class KnownHostsTests(unittest.TestCase):
             self.assertIn(stale, subprocess.check_output(['ssh-keygen', '-F', 'alias.example.com', '-f', str(hosts)], text=True))
             self.assertIn(KEY, subprocess.check_output(['ssh-keygen', '-F', 'shared.example.com', '-f', str(hosts)], text=True))
             self.assertEqual(self.converge(home, [block]), 0)
+
+    def test_seed_preserves_unterminated_last_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            hosts = Path(directory) / 'known_hosts'
+            hosts.write_text(f'other.example.com {STALE_KEY}')
+            for repeat in (False, True):
+                for task in TASKS:
+                    if 'ansible.builtin.replace' in task and 'loop' not in task:
+                        module = 'replace'
+                        args = task['ansible.builtin.replace']
+                    elif 'ansible.builtin.known_hosts' in task:
+                        module = 'known_hosts'
+                        args = dict(task['ansible.builtin.known_hosts'], key=f'github.com {KEY}')
+                    else:
+                        continue
+                    result = subprocess.run([sys.executable, '-m', f'ansible.modules.{module}'],
+                                            input=json.dumps({'ANSIBLE_MODULE_ARGS': dict(args, path=str(hosts))}),
+                                            capture_output=True, text=True, check=True)
+                    if repeat:
+                        self.assertFalse(json.loads(result.stdout)['changed'])
+                for host in ('other.example.com', 'github.com'):
+                    result = subprocess.run(['ssh-keygen', '-F', host, '-l', '-f', str(hosts)], capture_output=True)
+                    self.assertEqual(result.returncode, 0, host)
 
     def test_fresh_seed_is_private_and_repeat_is_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
