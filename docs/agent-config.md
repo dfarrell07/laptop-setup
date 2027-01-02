@@ -600,7 +600,8 @@ more often.
   harness is known by the pid `agent-start` reports, never by name. One that ends within 30 seconds, or a restart that
   fails after the stop, gets the old conversation back (`agent-start resume`, only into an empty slot) and halts that
   handoff for a day; a running one is never stopped, listed or not. A harness still running after SIGTERM is remembered
-  and resumed by a later run once it is gone, as is a resume that failed, for up to 6 hours. A prompt that arrives in
+  and resumed by a later run once it is gone, as is a resume that failed, for up to 6 hours. For older records
+  without a UTC start time, recovery waits while the original PID is live, even if it was reused. A prompt that arrives in
   the milliseconds between the last transcript check and the SIGTERM would be lost. `agentd-restart --dry-run` shows
   what it would do. For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles
   and the handoff stays current. If the executor is removed, a later Stop can send it back to work and delete the marker.

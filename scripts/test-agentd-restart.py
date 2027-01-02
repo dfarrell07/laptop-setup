@@ -451,6 +451,7 @@ class RestartTests(unittest.TestCase):
             result = self.run_it()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(self.ledger()['pending']['id'], OLD)
+        self.assertTrue(self.ledger()['pending']['started_utc'])
         with mock.patch.dict(os.environ, TZ='EST5'):
             self.run_it()  # same process after a timezone change: leave it alone
         self.assertEqual(len(self.calls()), 1)
@@ -496,11 +497,23 @@ class RestartTests(unittest.TestCase):
                     self.assertIn('given up', result.stdout)
                     self.assertEqual(self.calls(), [])
 
+    def test_legacy_local_start_time_defers_resume_while_pid_is_alive(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        local = subprocess.check_output(['ps', '-o', 'lstart=', '-p', str(self.old)], text=True,
+                                        env=dict(os.environ, LC_ALL='C', TZ='EST5')).strip()
+        pending = {'session': NAME, 'id': OLD, 'pid': self.old, 'started': local, 'at': time.time()}
+        ledger.write_text(json.dumps({str(self.handoff): {'pending': pending}}))
+        result = self.run_it()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.ledger()['pending'], pending)
+
     def test_another_process_under_the_old_pid_does_not_hold_the_session_stopped(self):
         ledger = self.home / '.local/state/agentd/restarts.json'
         ledger.parent.mkdir(parents=True)
         ledger.write_text(json.dumps({str(self.handoff): {'pending': {
-            'session': NAME, 'id': OLD, 'pid': self.old, 'started': 'another start', 'at': time.time()}}}))
+            'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'at': time.time()}}}))
         self.assertIn('the old conversation is resumed', self.run_it().stdout)
         self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old}'])
 
@@ -539,7 +552,7 @@ class RestartTests(unittest.TestCase):
                    'NUL in the id': {'pending': {'session': 's', 'id': 'bad\0id', 'pid': gone, 'at': time.time()}},
                    'surrogate in the session': {'pending': {'session': 'bad\ud800name', 'id': OLD, 'pid': gone, 'at': time.time()}}}
         ledger.write_text(json.dumps({**damaged, str(self.handoff): {'pending': {
-            'session': NAME, 'id': OLD, 'pid': self.old, 'started': 'another start', 'at': time.time()}}}))
+            'session': NAME, 'id': OLD, 'pid': self.old, 'started_utc': 'another start', 'at': time.time()}}}))
         result = self.run_it()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('the old conversation is resumed', result.stdout)
