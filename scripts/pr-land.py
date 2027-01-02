@@ -67,10 +67,11 @@ def replaced(repo, head, number):
     return out
 
 
-def checks(data, repo, number, needed):
+def checks(data, repo, number, needed, retarget):
     """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike. A bad check of a
     replaced run is pending until the newer run is over, and then gone when that run succeeded: its own checks say how it
-    went. A newer run that failed or was cancelled leaves the bad check standing, as its jobs may never reach the rollup."""
+    went. A newer run that failed or was cancelled leaves the bad check standing, as its jobs may never reach the rollup;
+    RETARGET then maps the check's run to the newer one, which is what a rerun has to run."""
     out = []
     for item in data.get('statusCheckRollup') or []:
         name = item.get('name') or item.get('context') or '?'
@@ -97,7 +98,8 @@ def checks(data, repo, number, needed):
         elif (name, str(newer[run]['id'])) in seen:
             continue  # the newer run reports this very job: its own check says how it went
         elif newer[run].get('conclusion') != 'success':  # it ended badly and its jobs may never show: the failure stands
-            settled.append((name, pending, bad, str(newer[run]['id'])))  # a rerun goes to the newer run
+            retarget[run] = str(newer[run]['id'])
+            settled.append((name, pending, bad, run))
     return settled
 
 
@@ -185,7 +187,8 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             return 3
         if not isinstance(data.get('statusCheckRollup'), list):
             raise RuntimeError(f'cannot read checks for #{number}')
-        rolled = checks(data, repo, number, needed if needed is not None else set())
+        retarget = {}
+        rolled = checks(data, repo, number, needed if needed is not None else set(), retarget)
         pending = [name for name, wait, _, _ in rolled if wait]
         if not rolled and not (args.allow_no_checks and not data['statusCheckRollup']):
             pending = ['(no checks reported yet)']
@@ -240,9 +243,11 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
                 return 1
             reruns[head] = reruns.get(head, 0) + 1
             awaiting_reset, stale = True, 0
-            for run in sorted({run for _, run in bad}):
-                say(f'rerunning the failed jobs of run {run} (try {reruns[head]} of {args.reruns})')
-                done = gh(['run', 'rerun', run, '--failed'], repo, check=False)
+            for run in sorted({retarget.get(run, run) for _, run in bad}):
+                # the whole of a newer run: it may have ended before the job to rerun ever started
+                whole = run in retarget.values()
+                say(f'rerunning {"run" if whole else "the failed jobs of run"} {run} (try {reruns[head]} of {args.reruns})')
+                done = gh(['run', 'rerun', run] + ([] if whole else ['--failed']), repo, check=False)
                 if done.returncode:  # e.g. the run is already running again: keep watching
                     say(f'rerun not accepted: {(done.stderr or done.stdout).strip()}')
             sleep(args.poll)

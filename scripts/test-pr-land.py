@@ -240,8 +240,14 @@ class PrLandTests(unittest.TestCase):
         # a flaky job's standing failure is rerun in the newer run: rerunning the replaced one would test nothing new
         flaky = [run_check('Repository Guards', conclusion='FAILURE', run='100')]
         done, calls = self.land([pr(rollup=flaky)], '--reruns', '1', runs=[old, dict(new, conclusion='cancelled')])
-        self.assertIn('run rerun 200 --failed --repo o/r', calls, done.stdout + done.stderr)
+        # the whole run: one cancelled before its jobs started has no failed job to rerun
+        self.assertIn('run rerun 200 --repo o/r', calls, done.stdout + done.stderr)
         self.assertNotIn('run rerun 100 --failed --repo o/r', calls)
+        # the newer run's unexplained aggregate failure is not hidden by the older flaky one
+        masked = flaky + [run_check('All Checks Pass', conclusion='FAILURE', run='200')]
+        done, calls = self.land([pr(rollup=masked)], runs=[old, dict(new, conclusion='failure')])
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertFalse([call for call in calls if call.startswith('run rerun')], calls)
         # the newer run failed in another job: the old run's failure of a job it passed there is not shown, nor rerun
         other = run_check('Molecule', conclusion='FAILURE', run='200')
         done, calls = self.land([pr(rollup=rollup + [other])], '--reruns', '0', runs=[old, dict(new, conclusion='failure')])
