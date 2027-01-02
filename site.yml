@@ -161,7 +161,7 @@
       when: antigravity_enabled | default(true) | bool
 
     - role: grok
-      tags: [agents]
+      tags: [grok, agents]
       when: grok_enabled | default(true) | bool
 
     - role: drive_sync

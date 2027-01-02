@@ -383,6 +383,7 @@ claude_deny_sensitive:
   - "~/.codex/**"
   - "~/.codex-personal/**"
   - "~/.gemini/**"
+  - "~/.grok-personal/**"
   - "~/.gemini-per2/**"  # gper2 account
   - "~/.gemini-per2.unused/**"  # gper2 account moved aside (a work machine's agents chunk deletes it)
   - "~/.claude-per2.unused/**"  # cper2 account moved aside (a work machine's agents chunk deletes it)

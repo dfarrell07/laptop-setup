@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 EXCLUDED = {
     '.git', '.cache', '.local', '.npm', '.npm-global', '.mozilla', '.ansible',
-    '.ansible_async', '.oh-my-zsh', '.codex', '.codex-personal', '.claude',
+    '.ansible_async', '.oh-my-zsh', '.codex', '.codex-personal', '.grok-personal', '.claude',
     '.claude-per2', '.claude-personal', '.claude-work', '.vagrant.d',
     'node_modules', 'vendor', '__pycache__', '.venv', '.terraform',
 }
@@ -74,7 +74,7 @@ def inventory(roots):
     # Config homes can themselves be Git repositories. Inspect those roots only;
     # their caches and installed plugin clones stay excluded from traversal.
     config_homes = ['.claude', '.claude-work', '.claude-personal', '.claude-per2',
-                    '.codex', '.codex-personal']
+                    '.codex', '.codex-personal', '.grok-personal']
     roots = list(roots)
     for base in tuple(roots):
         roots.extend(base / name for name in config_homes if (base / name / '.git').exists())

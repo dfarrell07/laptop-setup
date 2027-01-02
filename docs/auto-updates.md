@@ -166,6 +166,8 @@ each archive against the lock, with package scripts off, and the role unpacks th
 the auto-updater, telemetry, trace upload, crash reports, feedback, remote session storage and the Claude Code, Codex and Cursor
 compatibility scans off, so neither `config.toml` nor xAI's remote settings turn them on. The home is `~/.grok-personal`, for
 personal content only; `grok_enabled: false` skips the role and `packages_install_binaries: false` skips the download.
+Whether xAI may train on coding data is a setting of the account, not of this machine: after the first login, check
+`/privacy` in `grok` shows the opt-out.
 Dependabot opens the version bumps. Review the lock's URLs and the release notes, and check that the variables in
 `roles/grok/templates/grok.sh.j2` still exist in that version.
 

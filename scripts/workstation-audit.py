@@ -13,7 +13,7 @@ import stat
 import subprocess
 from urllib.parse import urlsplit, urlunsplit
 
-TOOLS = ['aws', 'go', 'golangci-lint', 'ansible', 'python3', 'node', 'npm', 'codex',
+TOOLS = ['aws', 'go', 'golangci-lint', 'ansible', 'python3', 'node', 'npm', 'codex', 'grok',
          'claude', 'agy', 'gemini', 'yq', 'kubectl', 'oc', 'opm', 'grype', 'helm',
          'kind', 'git', 'git-review', 'ccache', 'tkn', 'oras', 'terraform', 'packer']
 GNOME = {
@@ -27,6 +27,7 @@ CONFIG_PATHS = ['.zshrc', '.zlogin', '.zprofile', '.bashrc', '.gitconfig', '.git
                 '.config/mimeapps.list', '.config/xdg-terminals.list', '.config/htop/htoprc',
                 '.config/zsh/local.zsh', '.config/containers/registries.conf', '.config/go/env',
                 '.codex/config.toml', '.codex-personal/config.toml',
+                '.grok-personal/config.toml',
                 '.claude/settings.json', '.claude-per2/settings.json']
 # Script directories whose #! interpreter can vanish (a removed Python or Homebrew), leaving commands that shadow working ones
 SCRIPT_DIRS = ['.local/bin', 'bin']

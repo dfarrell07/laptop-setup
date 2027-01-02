@@ -92,7 +92,7 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 ## Project Structure
 
-- **site.yml**: imports Play 0 (`pre-flight.yml`), then 3 plays (system with become, user without, container over podman). **16
+- **site.yml**: imports Play 0 (`pre-flight.yml`), then 3 plays (system with become, user without, container over podman). **17
   roles** in `roles/`; `common/` holds shared task files (CSB detection, failure handler, CSB report, pre-flight checks, config SSTI
   guard, become probe, git-lfs setup); `scripts/` holds preflight, smoke-test, backup, vault and test scripts; `molecule/shared/`
   holds task includes reused by scenarios, and `system-container-overrides.yml` there holds the CI-critical variable overrides for
