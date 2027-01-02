@@ -960,6 +960,21 @@ class AgentHandoffTests(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(notes(), [['status']])
 
+    def test_unwritable_work_marker_refuses_updates(self):
+        session, path = self.standing_session()
+        self.env['AGENT_DATA_GROUP'] = 'work'
+        path.parent.chmod(0o500)
+        try:
+            for command in ('path', 'done'):
+                out = self.run_it(command)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertEqual(out.stdout, '')
+            self.assertIn('do not update', self.start('compact', session))
+            self.assertIn('do not update', self.restart_stop(session, 150000)['systemMessage'])
+            self.assertFalse(self.markers())
+        finally:
+            path.parent.chmod(0o700)
+
     def test_a_work_sessions_handoff_is_never_mirrored(self):
         notes = self.fake_notes()
         self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
