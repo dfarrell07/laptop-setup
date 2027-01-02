@@ -2888,7 +2888,9 @@ def cmd_ensure(args, settings):
                     continue
                 if dead == 'stalled':
                     why = change_error()
-                    if not why and switched_off(settings):
+                    if why:
+                        refused.append(1)  # the board's file is not rewritten for a spec no longer applied
+                    elif switched_off(settings):
                         why = 'starts were switched off since this run began: left running'
                     if why:
                         row['why'] = why
