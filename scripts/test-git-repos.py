@@ -97,6 +97,40 @@ class GitReposSkipTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((clean / '.env.local').read_text(), 'upstream')
 
+    def test_pull_reports_and_preserves_staged_and_unstaged_work(self):
+        local = self.home / 'src/local/repo'
+        git('clone', '-q', str(self.bare), str(local))
+        for setting in ('pull.rebase', 'rebase.autoStash', 'merge.autoStash'):
+            git('config', setting, 'true', cwd=local)
+        original = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=local, text=True).strip()
+        self.advance_upstream('other')
+        for staged in (True, False):
+            with self.subTest(staged=staged):
+                git('reset', '--hard', original, cwd=local)
+                (local / 'f').write_text('draft')
+                if staged:
+                    git('add', 'f', cwd=local)
+                    (local / 'f').write_text('x')
+                result = self.run_update(local)
+                self.assertEqual(subprocess.check_output(['git', 'show', ':f'], cwd=local), b'draft' if staged else b'x')
+                self.assertEqual((local / 'f').read_text(), 'x' if staged else 'draft')
+                self.assertFalse((local / 'other').exists())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), 'dirty')
+
+    def test_dirty_skip_names_the_checkout_and_allows_clean_updates(self):
+        local = self.home / 'src/local/repo'
+        clean = self.home / 'src/clean'
+        for path in (local, clean):
+            git('clone', '-q', self.bare.as_uri(), str(path))
+        (local / 'f').write_text('draft')
+        self.advance_upstream('other')
+        result = self.run_role([self.local_repo(), dict(self.local_repo(), dest='clean')])
+        self.assertIn('Skipping local/repo', result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((local / 'other').exists())
+        self.assertEqual((clean / 'other').read_text(), 'upstream')
+
     def test_repo_recovery_checks_detached_head_ignored_files_and_worktrees(self):
         undo = (ROOT / 'docs/rollout-recovery.md').read_text().split('## repos\n')[1].split('## containers\n')[0]
         commands = dict(re.findall(r'`git -C <dir> (log|status|worktree) ([a-zA-Z =-]+)`', undo))
