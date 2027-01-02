@@ -5627,6 +5627,35 @@ class AgentStartRefusalWords(AgentStartBase):
                               result.stderr)
 
 
+class AgentStartHarnessIdentity(unittest.TestCase):
+    """Exercise the launcher's shell functions after tmux has disappeared."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        source = (ROOT / 'roles/claude/templates/agent-start.j2').read_text()
+        self.functions = '\n'.join(re.search(rf'^{name}\(\).*?^[}})]$', source, re.M | re.S).group()
+                                   for name in ('die', 'trust_py', 'harness_identity', 'restore_conversation'))
+
+    def test_rollback_waits_for_the_surviving_harness_to_exit(self):
+        conversation = self.state / 'conversation'
+        conversation.write_text('fresh\n')
+        (self.state / 'conversation.prev').write_text('old\n')
+        (self.state / 'attempt').write_text('mark\n')
+        rollback = ['/bin/bash', '-c', self.functions + '\nrestore_conversation . old mark']
+        # The stub harness stays alive until its input closes.
+        with subprocess.Popen(['/bin/bash', '-c', self.functions + '\nharness_identity . cat'],
+                              cwd=self.state, stdin=subprocess.PIPE) as stub:
+            self.assertTrue(wait_for((self.state / 'launched').exists))
+            result = subprocess.run(rollback, cwd=self.state, capture_output=True, text=True)
+            self.assertEqual(conversation.read_text(), 'fresh\n', result.stderr)
+            self.assertIn('still runs', result.stderr)
+            stub.communicate(timeout=10)
+        subprocess.run(rollback, cwd=self.state, check=True)
+        self.assertEqual(conversation.read_text(), 'old\n')
+
+
 class AgentStartResume(AgentStartBase):
     """resume: continue a conversation of a session agent-start started, and refuse every other."""
 
