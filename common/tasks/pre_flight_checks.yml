@@ -287,16 +287,12 @@
           Fix: remove system_selinux_policy from config.yml (defaults to 'targeted'), or
           set it to one of the allowlisted values: 'targeted', 'strict'.
 
-    - name: Assert system_tmout in config.yml contains only safe digits (shell injection guard)
+    - name: Assert system_tmout is a decimal timeout in range
       ansible.builtin.assert:
         that:
-          - _pf_config_raw.get('system_tmout', '0') | string is match('^[0-9]*$')
-        fail_msg: >-
-          SECURITY: system_tmout in config.yml must be a non-negative integer (seconds).
-          This value is rendered verbatim into /etc/profile.d/tmout.sh, /etc/bash.bashrc,
-          /etc/zshrc, and /etc/zsh/zshrc; shell metacharacters allow command injection
-          when the shell sources these files on session start. Allowed: zero or a positive
-          integer (e.g. 300, 600, 900). No spaces, newlines, or special characters allowed.
+          - system_tmout | string is match('^[0-9]+\\Z')
+          - system_tmout | int <= 900
+        fail_msg: 'system_tmout must be an integer from 0 (disabled) through 900 seconds.'
 
     - name: Assert system_umask and system_keymap contain only safe characters (login.defs/vconsole injection guard)
       ansible.builtin.assert:
