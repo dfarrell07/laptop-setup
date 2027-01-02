@@ -237,7 +237,7 @@ def forecast(cache, place, get=fetch):
         'current': 'temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,'
                    'wind_gusts_10m',
         'hourly': 'temperature_2m,weather_code,is_day,precipitation_probability,'
-                  'wind_speed_10m,wind_direction_10m',
+                  'wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min'})
     return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get,
                   weak=lambda data: empty_current(data) and not forecast_rows(data, time.time()))
@@ -248,31 +248,69 @@ SKY = (0, 1, 2, 3, 51, 53, 55, 61, 63, 65, 45, 48, 77, 71, 73, 56, 66, 75, 57, 6
 SHOWERS = {80: 61, 81: 63, 82: 65, 85: 71, 86: 75}  # each as strong as the steady fall it stands for
 
 
-def hour_icon(hours, i):
-    """The worst sky in the three hours starting here, by day or night as in that hour. A tie keeps the first."""
-    codes = hours['weather_code']
+def forecast_hours(hours, start, end):
+    """Give the first sample of each local three-hour block its end, even when midnight is skipped."""
+    previous = None
+    for i, at in enumerate(hours['time']):
+        try:
+            when = dt.datetime.fromtimestamp(at)
+            block = when.date(), when.hour // 3
+            first = block != previous
+            previous = block
+            if start <= at <= end:
+                until = (when + dt.timedelta(hours=3 - when.hour % 3)).timestamp() if first else None
+                yield i, at, when, until
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
 
-    def rank(k):
-        code = weather_code(codes[k])
-        code = SHOWERS.get(code, code)
-        return SKY.index(code) if code in SKY else -1
-    worst = max(range(i, min(i + 3, len(codes))), key=rank)
-    return icon(codes[worst], hours['is_day'][worst])
+
+def samples(hours, key, start, end, ending=False, valid=None):
+    """(index, value) pairs in [start, end) or hour-ending (start, end], and whether every expected hour is present."""
+    times, values = hours.get('time'), hours.get(key)
+    if not isinstance(times, list) or not isinstance(values, list):
+        return [], False
+    found, seen = [], set()
+    for i, (t, v) in enumerate(zip(times, values)):
+        if type(t) in (int, float) and (start < t <= end if ending else start <= t < end):
+            if valid is None or valid(v):
+                found.append((i, v))
+                seen.add(t)
+    count = round((end - start) / 3600)
+    expected = {start + h * 3600 for h in (range(1, count + 1) if ending else range(count))}
+    return found, bool(expected) and expected <= seen
+
+
+def hour_icon(hours, start, end=None):
+    """The worst sky in this block, by day or night as in that hour. A tie keeps the first.
+    Cloud and fog are instants, precipitation and thunder are hour-ending."""
+    end = start + 10800 if end is None else end
+    instant, instant_ok = samples(hours, 'weather_code', start, end, valid=lambda c: weather_code(c) is not None)
+    ending, ending_ok = samples(hours, 'weather_code', start, end, ending=True,
+                                valid=lambda c: weather_code(c) is not None)
+    picks = [(i, c) for i, c in instant if c < 50] + [(i, c) for i, c in ending if c >= 50]
+    if not picks:
+        return ''  # Swift expects a string, even when there is no symbol to show
+    index, code = max(picks, key=lambda pick: SKY.index(SHOWERS.get(pick[1], pick[1])))
+    if not (instant_ok and ending_ok) and code < 45:
+        return ''
+    days = hours.get('is_day') if isinstance(hours.get('is_day'), list) else []
+    day = days[index] if index < len(days) else None
+    if day is None and icon(code) != icon(code, False):
+        return ''
+    return icon(code, day)
 
 
 def hours_row(hours, now):
     """The temperature over the next 24 hours, marked every three; nothing when the answer lacks them."""
     start = now // 3600 * 3600
     points, marks = [], []
-    for i, at in enumerate(hours['time']):
+    for i, at, when, until in forecast_hours(hours, start, start + 86400):
         try:
-            if start <= at <= start + 86400:
-                value = number(hours['temperature_2m'][i], 1)
-                points.append([at, value])
-                when = dt.datetime.fromtimestamp(at)
-                if when.hour % 3 == 0:
-                    marks.append({'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}',
-                                  'icon': hour_icon(hours, i)})
+            value = number(hours['temperature_2m'][i], 1)
+            points.append([at, value])
+            if until is not None:
+                marks.append({'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}',
+                              'icon': hour_icon(hours, at, until)})
         except (TypeError, IndexError, ValueError, OverflowError):
             continue  # an hour without a number is a gap, not the end of the curve
     return [row('', chart=chart('heat', start, start + 86400, [value for _, value in points], runs(points, 3600),
@@ -283,20 +321,35 @@ def hour_marks(hours, start, end, faces):
     """Every third hour between start and end: the temperature, the sky and the wind, and whether that blows onto the
     beach that looks toward the bearing faces ('on'), off it ('off') or along it."""
     found = []
-    for i, at in enumerate(hours['time']):
-        try:
-            if not start <= at <= end or dt.datetime.fromtimestamp(at).hour % 3:
-                continue
-            mark = {'at': at, 'temp': f"{number(hours['temperature_2m'][i]):.0f}°",
-                    'icon': hour_icon(hours, i)}
-        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
+    for i, at, _, until in forecast_hours(hours, start, end):
+        if until is None:
             continue
-        try:  # the likeliest of the three hours it stands for
-            chances = hours['precipitation_probability'][i:i + 3]
-            peak = max(p for p in chances if type(p) in (int, float) and 0 <= p <= 100)
-            mark['rain'] = number(peak / 100, 2)
-        except (TypeError, KeyError, ValueError):
-            pass
+        mark = {}
+        # Fog and visibility are instants. Thunder, gusts and rain probability are hour-ending.
+        if any(weather_code(c) in (45, 48) for _, c in samples(hours, 'weather_code', at, until)[0]):
+            mark['fog'] = True
+        if any(type(v) in (int, float) and 0 <= v < 1852 for _, v in samples(hours, 'visibility', at, until)[0]):  # 1 nm
+            mark['low_vis'] = True
+        if any(weather_code(c) in (95, 96, 97, 99)
+               for _, c in samples(hours, 'weather_code', at, until, ending=True)[0]):
+            mark['thunder'] = True
+        gusts, complete = samples(hours, 'wind_gusts_10m', at, until, ending=True,
+                                  valid=lambda g: type(g) in (int, float) and 0 <= g <= 999)
+        if gusts:
+            mark['gust'] = f'{number(max(g for _, g in gusts)):.0f}' + ('' if complete else '+')
+        try:
+            mark['temp'] = f"{number(hours['temperature_2m'][i]):.0f}°"
+        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
+            if not mark:
+                continue
+            mark['temp'] = ''  # Swift requires a string. Keep the warnings even without a temperature.
+        mark.update(at=at, icon=hour_icon(hours, at, until))
+        chances, complete = samples(hours, 'precipitation_probability', at, until, ending=True,
+                                    valid=lambda p: type(p) in (int, float) and 0 <= p <= 100)
+        if chances:
+            rain = number(max(p for _, p in chances) / 100, 2)
+            if complete or rain > 0:
+                mark['rain'] = rain
         try:
             mph = number(hours['wind_speed_10m'][i])
             mark['mph'] = f'{mph:.0f}'
@@ -561,7 +614,9 @@ def tide_now(turns, curve, now):
 
 def tide_row(turns, curve, now):
     """The sea from just before now to a day ahead, its next turns marked."""
-    start, end = now - 2 * 3600, now + 26 * 3600
+    local = dt.datetime.fromtimestamp(now)
+    block = local.replace(hour=local.hour // 3 * 3, minute=0, second=0, microsecond=0, fold=0)
+    start, end = min(now - 2 * 3600, block.timestamp()), now + 26 * 3600
     points = [p for p in curve if start - 1800 <= p[0] <= end + 1800]  # to both edges
     marks = [{'at': at, 'value': feet, 'text': f"{'High' if kind == 'H' else 'Low'} {clock(at)}",
               'detail': f'{number(feet, 1):.1f} ft'} for at, feet, kind in turns if now < at <= end]
