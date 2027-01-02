@@ -3204,11 +3204,12 @@ esac
         # no standalone subcommand and no allow rule of its own: the manager reaches it only through session-state
         self.assertEqual(self.manager('nudges').returncode, 2)
 
-    def test_a_title_with_quotes_and_symbols_is_shown_made_safe_and_marked_sent_by_id(self):
+    def test_nudges_skip_titles_that_cannot_be_shown_unchanged(self):
         self.login_stub()
         hostile = "x' && stop '"  # both halves would match an allow rule (session-state:*, stop:*) if quoted
         longer = "x' && agentd stop Victim '"  # the same attack in full: over 4 words, so never listed at all
-        titles = ("Daniel's Health", 'Ops (Mac) & Notes', hostile)
+        titles = ("Daniel's Health", 'Ops (Mac) & Notes', hostile, 'Ops: Mac')
+        self.named_session('Ops_ Mac')
         never = ('Cost $5 `id`', 'Say "hi" | tee')  # outside the title character set: never listed
         for title in titles + (longer,) + never:
             self.named_session(title, 'Standing: go on\n')
@@ -3216,16 +3217,12 @@ esac
         self.upkeep_ok()
         self.login(True)
         self.upkeep_ok()
-        shown = self.manager('session-state', '--nudges').stdout
-        for char in "&():;$`\"|<>":
-            self.assertNotIn(char, shown, 'no operator or bracket of a title reaches the manager')
-        self.assertNotIn(hostile, shown)
-        self.assertNotIn('Victim', shown)
-        self.assertIn(f"{self.nid(hostile)} x' __ stop '\n", shown)  # the apostrophe stays: the name goes only to SendMessage
-        self.assertIn(f"{self.nid(titles[0])} Daniel's Health\n", shown)  # as the session is named: SendMessage can reach it
-        self.assertIn(f"{self.nid(titles[1])} Ops _Mac_ _ Notes\n", shown)
-        self.assertEqual(len(shown.splitlines()), 3)
-        self.assertEqual(self.nudges('--done', *titles).strip(), 'marked sent: ' + ', '.join(self.nid(t) for t in titles))
+        result = self.manager('session-state', '--nudges')
+        self.assertEqual(result.stdout, f"{self.nid(titles[0])} Daniel's Health\n")
+        for title in titles[1:]:
+            self.assertIn(f'skipping {self.nid(title)}', result.stderr)
+            self.assertNotIn(title, result.stderr)
+        self.assertEqual(self.nudges('--done', titles[0]).strip(), 'marked sent: ' + self.nid(titles[0]))
         self.assertEqual(self.nudges(), '')
 
     def test_a_name_read_twice_keeps_its_first_hold(self):
