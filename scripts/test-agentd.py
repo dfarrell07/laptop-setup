@@ -4460,6 +4460,8 @@ class RoleAndSmokeTests(unittest.TestCase):
         for unit in units:
             timed = unit.endswith('.service') and unit.replace('.service', '.timer') in units
             self.assertIn(unit, (stop if timed else disable).group(1).split())
+        # KillMode=process: stopping the executor leaves a launch it started running
+        self.assertRegex(linux[disable.end() + stop.end():], r'`pgrep [^`]*agent-start[^`]*`')
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
         jobs = next(t['loop'] for t in main if 'agentd-upkeep.plist.j2' in str(t.get('loop')))
         for job in jobs:
