@@ -31,12 +31,15 @@ open       Opens the Web Store page of each missing declared extension in its pe
 A personal profile is one whose signed-in Google account is in personal_domains, is a consumer account
 (hosted_domain NO_HOSTED_DOMAIN) and is not managed. Work, unsigned and other profiles get only the page zoom.
 """
+from contextlib import closing
+import fcntl
 import json
 import math
 import unicodedata
 import uuid
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -640,14 +643,11 @@ def search_plan(db, declared, ours, default_guid):
 
 
 def backup_sqlite(src_con, path):
-    """A consistent copy of the open database as path (0600 from creation, replaced atomically)."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.')
-    os.close(fd)
+    """Copy into a new private file. The caller publishes it only when ready to commit."""
     old = os.umask(0o077)  # the copy's journal too
     try:
         import sqlite3
-        dst = sqlite3.connect(tmp)
-        try:
+        with closing(sqlite3.connect(path)) as dst:
             deadline = time.monotonic() + 1
             busy = (getattr(sqlite3, 'SQLITE_BUSY', 5), getattr(sqlite3, 'SQLITE_LOCKED', 6))  # Python 3.9
 
@@ -657,21 +657,54 @@ def backup_sqlite(src_con, path):
                     raise sqlite3.OperationalError('backup busy')
 
             src_con.backup(dst, progress=progress, sleep=0.05)
-        finally:
-            dst.close()
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
     finally:
         os.umask(old)
 
 
+def preview_search(web_data, declared, ours, default_guid):
+    import sqlite3
+    journals = [web_data.with_name(web_data.name + suffix) for suffix in ('-journal', '-wal')]
+
+    def versions():
+        files = {}
+        for path in [web_data] + [j for j in journals if j.exists()]:
+            st = path.stat()
+            files[path] = (st.st_ino, st.st_size, st.st_mtime_ns)
+        return files
+
+    before = versions()
+    if len(before) == 1:
+        # A running Chrome can hold an exclusive lock even when nothing needs changing.
+        with closing(sqlite3.connect(web_data.as_uri() + '?immutable=1', uri=True)) as con:
+            plan = search_plan(con, declared, ours, default_guid)
+        return plan if before == versions() else None
+    # SQLite may roll back a hot journal, checkpoint a WAL or create -shm even for a SELECT.
+    # Recover in a private directory, rebuilding the WAL index from committed frames.
+    with tempfile.TemporaryDirectory() as tmp:
+        for path in before:
+            shutil.copyfile(path, Path(tmp) / path.name)
+        if before != versions():
+            return None  # concurrent writer: the files may not belong to the same transaction
+        with closing(sqlite3.connect(Path(tmp) / web_data.name)) as con:
+            return search_plan(con, declared, ours, default_guid)
+
+
 def cmd_search(spec, check):
+    state_file = search_file(spec)
+    if check:
+        return search_profiles(spec, check, state_file)
+    # SQLite locks one profile at a time. Keep the ownership read, all commits and the
+    # final write together, locking a sibling because write_json replaces the file.
+    state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with state_file.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return search_profiles(spec, check, state_file)
+
+
+def search_profiles(spec, check, state_file):
     import sqlite3  # here, so the other commands work on a Python built without it
     data_dir = Path(spec['user_data_dir']).expanduser()
     declared = spec['search_engines']
-    state_file = search_file(spec)
     try:
         found = profile_dirs(data_dir) if data_dir.is_dir() else []
         if not found:
@@ -688,31 +721,30 @@ def cmd_search(spec, check):
                     if isinstance(k, str) and isinstance(v, str)}
             web_data = prof / 'Web Data'
             if prof.name not in personal or not (declared or ours) or not web_data.is_file():
-                plans.append((prof, ([], [], [], ours, [])))  # nothing to do; a record waits until it is personal
+                plans.append((prof, ours, ([], [], [], ours, [])))  # nothing to do; a record waits until it is personal
                 continue
             if not os.access(web_data, os.R_OK):
                 return 'blocked'
-            # immutable: Chrome holds Web Data locked while it runs, and a crash leaves a journal; this read only
-            # plans, the write below re-checks that Chrome is closed
-            con = sqlite3.connect(web_data.as_uri() + '?immutable=1', uri=True)
+            default_guid = get_path(read_json(prof / 'Preferences'), ('default_search_provider', 'guid'))
             try:
-                default_guid = get_path(read_json(prof / 'Preferences'), ('default_search_provider', 'guid'))
-                plan = search_plan(con, declared, ours, default_guid)
-            finally:
-                con.close()
+                plan = preview_search(web_data, declared, ours, default_guid)
+            except FileNotFoundError:  # journal disappeared during the copy
+                return 'running'
+            if plan is None:
+                return 'running'
             skipped.update(plan[4])
-            plans.append((prof, plan))
+            plans.append((prof, ours, plan))
     except PermissionError:
         return 'blocked'
-    except sqlite3.Error as err:  # Chrome writing it right now, or a Web Data this helper does not understand
+    except (OSError, sqlite3.Error) as err:  # Chrome writing it right now, or a Web Data this helper does not understand
         if chrome_running(data_dir):
             return 'running'
         print(f'chrome.py: cannot read Chrome search engines: {err}', file=sys.stderr)
         return 'unsupported'
     for kw in sorted(skipped):
         print(f'chrome.py: search engine {kw!r} is a built-in Chrome keyword: not added', file=sys.stderr)
-    new_state = {prof.name: plan[3] for prof, plan in plans if plan[3]}
-    if not any(a or u or r for _, (a, u, r, _, _) in plans):
+    new_state = {prof.name: plan[3] for prof, _, plan in plans if plan[3]}
+    if not any(a or u or r for _, _, (a, u, r, _, _) in plans):
         if new_state != applied and not check:
             write_json(state_file, new_state, 0o600)
         return 'unchanged'
@@ -721,21 +753,30 @@ def cmd_search(spec, check):
     if check:
         return 'changed'
     done = {}
+    changed = False
     try:
-        for prof, (adds, updates, removes, record, _) in plans:
+        for prof, ours, (adds, updates, removes, record, _) in plans:
             if not (adds or updates or removes):
                 done[prof.name] = record
                 continue
             if chrome_running(data_dir):
                 return 'running'
             web_data = prof / 'Web Data'
-            con = sqlite3.connect(str(web_data), timeout=1)
-            try:
-                backup_sqlite(con, web_data.with_name('Web Data.laptop-setup-bak'))
-                if chrome_running(data_dir):
-                    return 'running'
-                now = chrome_time()
-                with con:  # one transaction per profile
+            with closing(sqlite3.connect(web_data, timeout=1)) as con, con:
+                con.execute('BEGIN IMMEDIATE')
+                default_guid = get_path(read_json(prof / 'Preferences'), ('default_search_provider', 'guid'))
+                adds, updates, removes, record, _ = search_plan(con, declared, ours, default_guid)
+                if not (adds or updates or removes):
+                    done[prof.name] = record
+                    continue
+                # SQLite cannot back up from the writer itself. Its lock keeps this reader's snapshot current.
+                with tempfile.TemporaryDirectory(dir=prof) as tmp:
+                    saved = Path(tmp) / 'Web Data'
+                    with closing(sqlite3.connect(web_data, timeout=1)) as reader:
+                        backup_sqlite(reader, saved)
+                    if chrome_running(data_dir):
+                        return 'running'
+                    now = chrome_time()
                     for row_id, guid in removes:
                         con.execute('DELETE FROM keywords WHERE id = ? AND sync_guid = ?', (row_id, guid))
                     for row_id, keyword, eng in updates:  # url_hash no longer matches; Chrome 157/158 do not check it
@@ -750,8 +791,19 @@ def cmd_search(spec, check):
                             "alternate_urls, is_active) VALUES (?, ?, '', ?, 0, ?, '', '', 0, ?, ?, '[]', 1)",
                             (eng['name'], eng['keyword'], eng['url'], now, now, guid))
                         record[eng['keyword']] = guid
-            finally:
-                con.close()
+                    # Publish before releasing the lock, but keep the old backup if a reader blocks COMMIT.
+                    backup = web_data.with_name('Web Data.laptop-setup-bak')
+                    previous = Path(tmp) / 'previous'
+                    if backup.exists():
+                        os.link(backup, previous, follow_symlinks=False)
+                    saved.replace(backup)
+                    try:
+                        con.commit()
+                    except sqlite3.Error:
+                        if previous.exists():
+                            previous.replace(backup)
+                        raise
+            changed = True
             done[prof.name] = record
     except sqlite3.Error as err:
         if 'locked' in str(err) or 'busy' in str(err) or chrome_running(data_dir):
@@ -762,7 +814,7 @@ def cmd_search(spec, check):
         merged = {k: v for k, v in applied.items() if k not in done and isinstance(v, dict)}
         merged.update({k: v for k, v in done.items() if v})
         write_json(state_file, merged, 0o600)
-    return 'changed'
+    return 'changed' if changed else 'unchanged'
 
 
 # --- extensions ---

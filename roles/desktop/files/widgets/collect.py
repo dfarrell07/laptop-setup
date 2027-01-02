@@ -1223,6 +1223,8 @@ def main(argv):
     os.umask(0o077)  # what it writes can name events and agents
     try:
         config = json.loads(Path(argv[1]).read_text())
+    except FileNotFoundError:
+        return  # disabled while the viewer was starting us
     except (OSError, ValueError):
         config = None
     out = Path(argv[2])

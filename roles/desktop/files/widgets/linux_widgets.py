@@ -194,6 +194,8 @@ def only_one(path):
 def main(argv):
     os.umask(0o077)  # what it writes can name events and agents
     config_path, out = Path(argv[1]), Path(argv[2])
+    if not config_path.exists():
+        return 0  # a reload of the old sway config during disable
     out.parent.mkdir(parents=True, exist_ok=True)
     # not beside the board: turning the widgets off removes that directory while this may still be running
     lock = only_one(Path(os.environ.get('XDG_RUNTIME_DIR') or out.parent) / 'laptop-setup-widgets.lock')

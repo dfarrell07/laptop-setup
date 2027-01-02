@@ -39,6 +39,7 @@
         src: "{{ item.src }}"
         dest: "{{ ansible_facts['user_dir'] }}/.config/sketchybar/{{ item.dest }}"
         mode: "0755"
+        backup: true
       loop:
         - {src: sketchybarrc.j2, dest: sketchybarrc}
         - {src: sketchybar-status.sh.j2, dest: plugins/status.sh}
@@ -92,12 +93,6 @@
             msg: >-
               WARNING: the temperature reader did not build ({{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }});
               the bar shows the CPU one only. Command line tools: xcode-select --install
-
-    - name: Remove retired SketchyBar plugins (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins/{{ item }}"
-        state: absent
-      loop: [owner.sh, tokens.py]
 
 # Shown again when our bar's job was installed but the bar is now off or its binary is gone, and before the job is
 # removed: a later step that fails must not leave the menu bar hidden with no bar, which no later run would see.

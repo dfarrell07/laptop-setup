@@ -75,11 +75,13 @@ CASES = {
     'sway_outputs': ('roles/desktop/templates/sway.config.j2', {
         'desktop_sway_workspace_outputs': [{'workspace': 3, 'output': 'HDMI-A-1'}, {'workspace': '12', 'output': 'DP-4'}]}),
     'sway_agent_layout_off': ('roles/desktop/templates/sway.config.j2', {'desktop_agent_layout_enabled': False}),
+    'sway_agent_layout_quoted_off': ('roles/desktop/templates/sway.config.j2', {'desktop_agent_layout_enabled': 'false'}),
     'swaylock': ('roles/desktop/templates/swaylock.config.j2', {}),
     'mako': ('roles/desktop/templates/mako.config.j2', {}),
     'mako_timeout': ('roles/desktop/templates/mako.config.j2', {'desktop_notification_timeout_ms': 8000}),
     'i3': ('roles/desktop/templates/i3.config.j2', {}),
     'i3_agent_layout_off': ('roles/desktop/templates/i3.config.j2', {'desktop_agent_layout_enabled': False}),
+    'i3_agent_layout_quoted_off': ('roles/desktop/templates/i3.config.j2', {'desktop_agent_layout_enabled': 'false'}),
     'agent_layout_config': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'desktop_agent_layout': {'projects': [{'name': 'demo', 'paths': ['~/src/demo'], 'workspace': 3}]}}),
     'agent_layout_config_outputs': ('roles/desktop/templates/agent-layout-config.json.j2', {
@@ -379,6 +381,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('agent-layout tidy\n', enabled)
             self.assertIn('no_focus [title="^agent: "]', enabled)
             self.assertNotIn('agent-layout', disabled)
+            self.assertEqual(self.read(wm + '_agent_layout_quoted_off'), disabled)
 
     @unittest.skipUnless(shutil.which('i3'), 'i3 not installed')
     def test_rendered_i3_config_validates_with_and_without_config_local(self):
@@ -4529,7 +4532,166 @@ class ClaudeTaskTests(unittest.TestCase):
             self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
 
 
+@contextlib.contextmanager
+def in_flight_collector(home):
+    """A previous release, paused after reading private data but before making the cache and publishing."""
+    source = Path(home) / '.local/share/laptop-setup/widgets'
+    board = Path(home) / '.cache/laptop-setup/widgets/widgets.json'
+    source.mkdir(parents=True, exist_ok=True)
+    config = source / 'config.json'
+    config.write_text('private location and events')
+    script = source / 'collect.py'
+    script.write_text("""import signal, sys
+from pathlib import Path
+config, board = map(Path, sys.argv[1:])
+private = config.read_text()
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(int(config.exists() or not board.exists())))
+print('ready', flush=True)
+sys.stdin.read()
+cache = board.parent / 'cache'
+cache.mkdir(parents=True, exist_ok=True)
+(cache / 'calendar.json').write_text(private)
+board.write_text(private)
+""")
+    with subprocess.Popen(['python3', '-I', str(script), str(config), str(board)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as job:
+        try:
+            assert job.stdout.readline().strip() == 'ready'
+            yield job
+        finally:
+            job.communicate(timeout=5)
+
+
+class WidgetStopTests(unittest.TestCase):
+    def test_only_shipped_widget_commands_match(self):
+        home = '/home/test.user'
+        source = f'{home}/.local/share/laptop-setup/widgets'
+        state = f'{home}/.cache/laptop-setup/widgets'
+        args = f'{source}/config.json {state}/widgets.json'
+        collector = f'{source}/collect.py {args}'
+        app = f'{source}/DesktopCalendar.app'
+        events = f'events {state}/cache/calendar/calendar-answer.json'
+        reader = f'{app}/Contents/MacOS/desktop-calendar {events}'
+        python = f'/usr/bin/python3 -I {collector}'
+        viewer = f'{home}/.local/bin/desktop-widgets /usr/bin/python3 {collector}'
+        mac_workers = [python, f'/usr/bin/open -n -g -j -W {app} --args {events}', reader,
+                       reader.replace('cache/calendar/', 'cache/')]
+        for system, name, enabled, workers in [
+            ('linux', 'Stop the widgets and any collection in progress (sway)', False,
+             [python, f'/usr/bin/python3 -I {source}/linux_widgets.py {args}']),
+            ('macos', 'Stop any remaining widget processes', False, mac_workers + [viewer]),
+            ('macos', 'Stop any remaining widget processes', True, mac_workers),
+        ]:
+            with self.subTest(system=system, enabled=enabled):
+                task = production_task(f'roles/desktop/tasks/{system}_widgets.yml', name)
+                # Exercise the rendered POSIX expression without signalling anything.
+                pattern = task['ansible.builtin.command']['argv'][-1]
+                variables = dict(ansible_facts={'user_dir': home}, desktop_macos_widgets=enabled)
+                result, = run_tasks([{'vars': task['vars'], 'ansible.builtin.debug': {'msg': pattern}}], variables)
+                others = [f'grep -I {collector}', f'vim {collector}', f'vim {events}', f'vim {python}',
+                          python + ' extra', python.replace('test.user', 'testXuser')]
+                if enabled:
+                    others.append(viewer)
+                matches = subprocess.check_output(['grep', '-E', result['msg']], text=True,
+                                                  input='\n'.join(workers + others) + '\n')
+                self.assertEqual(matches.splitlines(), workers)
+
+
 class MacTaskTests(unittest.TestCase):
+    def test_calendar_cleanup_discards_event_board_only(self):
+        tasks = yaml.safe_load((ROOT / 'roles/desktop/tasks/macos_widgets.yml').read_text())
+        cleanup = tasks[next(i for i, t in enumerate(tasks) if t['name'].startswith('Deploy the Calendar')) + 1:]
+        cleanup = json.loads(json.dumps(cleanup).replace('macos_agent.yml', str(ROOT / 'roles/desktop/tasks/macos_agent.yml')))
+        with tempfile.TemporaryDirectory() as home:
+            app = Path(home) / '.local/share/laptop-setup/widgets/DesktopCalendar.app'
+            app.mkdir(parents=True)
+            launchctl = Path(home) / 'launchctl'
+            launchctl.write_text(f'#!/bin/sh\n[ "$1" = bootout ] && test -d "{app}" && touch "{home}/stopped"\n')
+            # Record a requested viewer restart instead of loading the job.
+            run = next(t for t in cleanup if t['name'] == "Run the widgets' LaunchAgent (macOS)")
+            run.pop('ansible.builtin.include_tasks')
+            run['ansible.builtin.file'] = {'path': f'{home}/restarted', 'state': 'touch'}
+            run['when'] = [run['when'], '_desktop_agent_item.reload | bool']
+            launchctl.chmod(0o755)
+            variables = dict(ansible_facts={'user_dir': home, 'user_uid': os.getuid()}, desktop_macos_widgets=True,
+                             desktop_widgets_calendar=False, desktop_macos_agent_prefix='test', _desktop_launchctl=str(launchctl),
+                             _desktop_widgets_config={'changed': True})
+            state = Path(home) / '.cache/laptop-setup/widgets'
+            (state / 'cache/calendar').mkdir(parents=True)
+            board = state / 'widgets.json'
+            board.write_text(json.dumps({'cards': [{'title': 'Calendar', 'rows': [{'text': 'Dentist'}]}]}))
+            (state / 'cache/calendar.json').write_text('Dentist')
+            with in_flight_collector(home):
+                run_tasks(cleanup, variables)
+            self.assertFalse(board.exists())
+            self.assertFalse((state / 'cache/calendar.json').exists())
+            self.assertFalse((state / 'cache/calendar').exists())
+            board.write_text('{"cards": [{"title": "Weather"}]}')
+            variables['_desktop_widgets_config']['changed'] = False
+            # An interrupted older disable already removed the app and changed config, but left a worker.
+            with in_flight_collector(home):
+                (app.parent / 'config.json').write_text('{"calendar": false}')
+                run_tasks(cleanup, variables)
+            self.assertEqual(board.read_text(), '{"cards": [{"title": "Weather"}]}')
+            self.assertFalse((state / 'cache/calendar.json').exists())
+            self.assertFalse((Path(home) / 'stopped').exists())  # Calendar alone does not unload the viewer
+            self.assertFalse(any(r.get('changed') for r in run_tasks(cleanup, variables)))
+            self.assertTrue(board.exists())
+            # Config already off, but an old board is left: the viewer that holds it must restart.
+            board.write_text(json.dumps({'cards': [{'title': 'Calendar', 'rows': [{'text': 'Dentist'}]}]}))
+            (Path(home) / 'restarted').unlink(missing_ok=True)
+            run_tasks(cleanup, variables)
+            self.assertFalse(board.exists())
+            self.assertTrue((Path(home) / 'restarted').exists())
+            # A full disable must also stop a collector left behind by an asynchronous bootout.
+            app.mkdir()
+            variables.pop('_desktop_widgets_config')
+            board.write_text('{"cards": []}')
+            with in_flight_collector(home) as job:
+                run_tasks(cleanup, dict(variables, desktop_macos_widgets=False))
+            self.assertEqual(job.returncode, 0, 'stop after config removal and before board removal')
+            self.assertTrue((Path(home) / 'stopped').exists())
+            self.assertFalse(state.exists())
+
+    def test_calendar_repairs_missing_or_non_executable_program(self):
+        block = production_task('roles/desktop/tasks/macos_widgets.yml', "Deploy the Calendar card's app (macOS)")
+        with tempfile.TemporaryDirectory() as home:
+            base = Path(home) / '.local/share/laptop-setup/widgets'
+            contents = base / 'DesktopCalendar.app/Contents'
+            binary = contents / 'MacOS/desktop-calendar'
+            signature = contents / '_CodeSignature/CodeResources'
+            signature.parent.mkdir(parents=True)
+            copy = next(t for t in block['block'] if 'ansible.builtin.copy' in t)
+            copy['ansible.builtin.copy']['src'] = str(ROOT / 'roles/desktop/files/widgets/{{ item.src }}')
+            build = next(t for t in block['block'] if t.get('name') == 'Build and sign the Calendar app')
+            compile_app, sign = [t['ansible.builtin.command'] for t in build['block'] if 'ansible.builtin.command' in t]
+            compile_app['argv'] = ['install', '-m', '0755', '/dev/null', str(binary)]
+            sign['argv'] = ['touch', str(signature)]
+            variables = dict(ansible_facts={'user_dir': home}, desktop_macos_widgets=True, desktop_widgets_calendar=True)
+            run_tasks([block], variables)
+            self.assertTrue(signature.exists())
+            for failure in (['false'], ['sh', '-c', 'touch "$1"; exit 7', 'sign', str(signature)]):
+                binary.unlink()
+                sign['argv'] = failure
+                with self.assertRaisesRegex(AssertionError, 'non-zero return code'):
+                    run_tasks([block], variables)
+                self.assertTrue(binary.exists())
+                retried = base / 'retried'
+                sign['argv'] = ['touch', str(signature), str(retried)]
+                run_tasks([block], variables)
+                self.assertTrue(retried.exists())
+                retried.unlink()
+            for damage in ('removed', 'not executable'):
+                with self.subTest(damage=damage):
+                    if damage == 'removed':
+                        binary.unlink()
+                    else:
+                        binary.touch()
+                        binary.chmod(0o600)
+                    run_tasks([block], variables)
+                    self.assertTrue(os.access(binary, os.X_OK))
+            self.assertFalse(any(r['changed'] for r in run_tasks([block], variables)))
+
     def test_app_bundles_are_copied_with_their_symlinks(self):
         """macOS cp -r follows symlinks: a framework's Versions/Current link would become a directory, breaking the
         bundle's code signature. Every task copying with cp uses -R; on a Mac, the task's own options keep the link."""
@@ -5198,6 +5360,112 @@ class ResolvedStaleRetention(unittest.TestCase):
 class WindowManagerConfigsManaged(unittest.TestCase):
     """The i3, Sway and AeroSpace configs follow their settings on every run (hand edits kept as backups): a config
     seeded once (force: false) keeps the values of its first run, so a later desktop_wm_idle_lock_timeout never applies."""
+
+    def test_linux_config_preserves_custom_settings_and_backs_up_changes_once(self):
+        tasks = [production_task('roles/desktop/tasks/main.yml', name) for name in (
+            'Deploy TERMINAL environment.d config (Sway/i3)', 'Deploy xdg-desktop-portal sway-portals.conf (Sway screen sharing)')]
+        with tempfile.TemporaryDirectory() as home:
+            variables = dict(ansible_facts={'user_dir': home}, is_linux=True, desktop_environment='sway',
+                             system_is_container=False, desktop_terminal='foot', ansible_managed='Ansible managed')
+            terminal = Path(home) / '.config/environment.d/terminal.conf'
+            portal = Path(home) / '.config/xdg-desktop-portal/sway-portals.conf'
+            originals = {terminal: 'OTHER=yes\nTERMINAL=myterm\n', portal: '[preferred]\ndefault=mine\n'}
+            for path, contents in originals.items():
+                path.parent.mkdir(parents=True)
+                path.write_text(contents)
+            run_tasks(tasks, variables, check=True)
+            self.assertEqual({p: p.read_text() for p in originals}, originals)
+            run_tasks(tasks, variables)
+            self.assertFalse(any(r['changed'] for r in run_tasks(tasks, variables)))
+            for path, contents in originals.items():
+                with self.subTest(file=path.name):
+                    self.assertEqual([p.read_text() for p in path.parent.glob(path.name + '.*~')], [contents])
+                    self.assertIn(str(path.relative_to(home)), (ROOT / 'scripts/backup.sh').read_text())
+            self.assertEqual(terminal.read_text(), 'OTHER=yes\nTERMINAL=foot\n')
+            self.assertIn('ScreenCast=wlr', portal.read_text())
+
+    def test_linux_config_skips_and_reports_symlinks(self):
+        tasks = [production_task('roles/desktop/tasks/main.yml', name) for name in (
+            'Deploy TERMINAL environment.d config (Sway/i3)', 'Deploy xdg-desktop-portal sway-portals.conf (Sway screen sharing)')]
+        for dangling in (False, True):
+            with tempfile.TemporaryDirectory() as home:
+                variables = dict(ansible_facts={'user_dir': home}, is_linux=True, desktop_environment='sway',
+                                 system_is_container=False, desktop_terminal='foot', ansible_managed='Ansible managed')
+                links = [Path(home) / '.config' / rel for rel in ('environment.d/terminal.conf',
+                                                                  'xdg-desktop-portal/sway-portals.conf')]
+                for link in links:
+                    link.parent.mkdir(parents=True)
+                    target = Path(home) / link.name
+                    if not dangling:
+                        target.write_text('TERMINAL=kitty\n')
+                    link.symlink_to(target)
+                results = run_tasks(tasks, variables)
+                for link in links:
+                    with self.subTest(file=link.name, dangling=dangling):
+                        self.assertTrue(link.is_symlink())
+                        self.assertEqual(link.exists(), not dangling)
+                        if not dangling:
+                            self.assertEqual(link.read_text(), 'TERMINAL=kitty\n')
+                        self.assertEqual(list(link.parent.iterdir()), [link])
+                        self.assertTrue(any(str(link) in r.get('msg', '') and 'symlink' in r['msg'] for r in results))
+
+    def test_disable_trackpoint_preserves_managed_edits_and_unmanaged_files(self):
+        task = production_task('roles/desktop/tasks/main.yml', 'TrackPoint config for i3 (X11, xorg.conf.d)')
+        task.pop('become')
+        with tempfile.TemporaryDirectory() as home:
+            task = json.loads(json.dumps(task).replace('/etc/X11/xorg.conf.d', home))
+            templates = ROOT / 'roles/desktop/templates'
+            production = next(t for t in task['block'] if 'ansible.builtin.template' in t)
+            production['ansible.builtin.template']['src'] = str(templates / 'xorg-trackpoint.conf.j2')
+            variables = dict(desktop_environment='i3', desktop_i3_trackpoint_id='IBM TrackPoint',
+                             desktop_i3_trackpoint_accel_profile='flat', desktop_i3_trackpoint_pointer_accel='-0.5',
+                             ansible_managed='Ansible managed — do not edit')
+            path = Path(home) / '90-trackpoint.conf'
+            run_tasks([task], variables)
+            original = path.read_text()
+            variables['desktop_i3_trackpoint_id'] = ''
+            custom = original.split('\n', 1)[1]
+            path.write_text(custom)
+            run_tasks([task], variables)
+            self.assertEqual(path.read_text(), custom)
+            saved = []
+            for contents, accel in ((original.replace('IBM TrackPoint', 'Custom Device'), '-0.5'), (original, '0'),
+                                    ('# Ansible managed\n' + custom, '0')):
+                with self.subTest(accel=accel):
+                    variables['desktop_i3_trackpoint_pointer_accel'] = accel
+                    path.write_text(contents)
+                    run_tasks([task], variables, check=True)
+                    self.assertEqual(path.read_text(), contents)
+                    run_tasks([task], variables)
+                    self.assertFalse(list(path.parent.glob('*.conf')))
+                    saved.append(contents)
+                    self.assertCountEqual([p.read_text() for p in path.parent.iterdir()], saved)
+
+    def test_gnome_keyboard_options_can_be_cleared(self):
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        value = next(item['value'] for item in defaults['desktop_gnome_ui_dconf'] if item['key'].endswith('/xkb-options'))
+        tasks = [{'ansible.builtin.debug': {'msg': value}, 'vars': {'desktop_gnome_xkb_options': options}}
+                 for options in (['lv3:ralt_switch'], [])]
+        before, after = run_tasks(tasks, {})
+        self.assertIn('lv3:ralt_switch', before['msg'])
+        self.assertEqual(after['msg'], '@as []')
+
+    def test_disabled_linux_widgets_are_removed_after_switching_to_gnome(self):
+        task = production_task('roles/desktop/tasks/main.yml', 'Deploy or remove the desktop widgets (sway)')
+        task['ansible.builtin.include_tasks'] = str(ROOT / 'roles/desktop/tasks/linux_widgets.yml')
+        with tempfile.TemporaryDirectory() as home:
+            files = [Path(home) / f'{folder}/laptop-setup/widgets/{name}'
+                     for folder, name in (('.local/share', 'config.json'), ('.cache', 'widgets.json'))]
+            for path in files:
+                path.parent.mkdir(parents=True)
+                path.write_text('private location')
+            variables = dict(ansible_facts={'user_dir': home, 'user_uid': os.getuid()}, is_linux=True, desktop_environment='gnome')
+            run_tasks([task], dict(variables, desktop_linux_widgets=True))
+            self.assertTrue(all(p.exists() for p in files))
+            with in_flight_collector(home) as job:
+                run_tasks([task], dict(variables, desktop_linux_widgets=False))
+            self.assertEqual(job.returncode, 0, 'stop after config removal and before board removal')
+            self.assertFalse(any(p.exists() for p in files))
 
     def test_window_manager_configs_are_rewritten_with_a_backup(self):
         def tasks(items):

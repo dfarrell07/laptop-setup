@@ -42,7 +42,33 @@
         dest: "{{ _desktop_widgets_dir }}/config.json"
         mode: "0600"
 
-# Off: nothing stays behind (the configuration holds the location); the next sway reload ends the drawing
+# An old sway config can still launch a viewer during cleanup. Prevent new collections first.
+- name: Remove the widgets' configuration (sway)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/config.json"
+    state: absent
+  when: not desktop_linux_widgets | bool
+
+# Wait for any collector that already read the location before deleting the cache.
+- name: Stop the widgets and any collection in progress (sway)
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/pkill
+      - -u
+      - "{{ ansible_facts['user_uid'] }}"
+      - -f
+      - '^(/usr/bin/)?python3 -I {{ _widgets }}/(linux_widgets|collect)\.py {{ _widgets }}/config\.json {{ _state }}/widgets\.json$'
+  vars:
+    _widgets: '{{ ansible_facts["user_dir"] | regex_escape }}/\.local/share/laptop-setup/widgets'
+    _state: '{{ ansible_facts["user_dir"] | regex_escape }}/\.cache/laptop-setup/widgets'
+  register: _desktop_widgets_stop
+  retries: 12
+  delay: 1
+  until: _desktop_widgets_stop.rc != 0
+  failed_when: _desktop_widgets_stop.rc != 1
+  changed_when: _desktop_widgets_stop.attempts > 1
+  when: not desktop_linux_widgets | bool and not ansible_check_mode
+
 - name: Remove the widgets' files (sway)
   ansible.builtin.file:
     path: "{{ ansible_facts['user_dir'] }}/{{ item }}"

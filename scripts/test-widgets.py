@@ -997,12 +997,18 @@ class CollectTests(unittest.TestCase):
         finally:
             collect.run_json = run_json
 
+    def test_a_late_collector_creates_nothing_after_disable(self):
+        with tempfile.TemporaryDirectory() as name, mock.patch.object(os, 'umask'):
+            home = Path(name)
+            with mock.patch.object(Path, 'home', return_value=home), mock.patch.object(collect, 'run_json', return_value=None):
+                collect.main(['collect', home / 'config.json', home / 'state/widgets.json'])
+            self.assertFalse((home / 'state').exists())
+
     def test_a_bad_config_warns_and_keeps_the_local_cards(self):
-        for data in (None, b'{', b'null', b'\xff'):
+        for data in (b'{', b'null', b'\xff'):
             with self.subTest(data=data), tempfile.TemporaryDirectory() as name:
                 config, out = Path(name) / 'config', Path(name) / 'board'
-                if data is not None:
-                    config.write_bytes(data)
+                config.write_bytes(data)
                 with mock.patch.object(Path, 'home', return_value=Path(name)), mock.patch.object(os, 'umask'):
                     with mock.patch.object(collect, 'run_json', return_value=None):
                         collect.main(['collect', config, out])
@@ -1274,6 +1280,24 @@ class CollectTests(unittest.TestCase):
             collect.calendar_events = events
         defaults = (ROOT / 'roles/desktop/defaults/main.yml').read_text()
         self.assertIn('\ndesktop_widgets_calendar: false\n', defaults)
+
+    def test_calendar_access_clears_the_cached_denial(self):
+        with tempfile.TemporaryDirectory() as name, mock.patch.object(collect, 'run_json', return_value=None), \
+                mock.patch.object(collect, 'calendar_events') as events:
+            home = Path(name)
+            cache = home / '.cache/laptop-setup/widgets/cache'
+            (cache / 'calendar').mkdir(parents=True)
+            events.side_effect = [{'access': access, 'events': []} for access in ('denied', 'full')]
+
+            def message():
+                return collect.collect({'calendar': True}, cache, home)['cards'][0]['rows'][0]['text']
+
+            self.assertIn('no access', message())
+            # Only the successful grant's cleanup line, with a temporary cache and no permission prompt.
+            cleanup = next(line for line in (ROOT / 'Makefile').read_text().splitlines() if 'Calendar access given.' in line)
+            subprocess.run(['sh', '-ec', cleanup.strip().rstrip('\\').replace('$$', '$')], check=True,
+                           env={'cache': str(cache), 'answer': str(cache / 'calendar-access.json')}, capture_output=True)
+            self.assertEqual(message(), 'nothing today or tomorrow')
 
     def test_the_toggle_explains_how_to_restore_desktop_widgets(self):
         config = (ROOT / 'default.config.yml').read_text().split('desktop_macos_widgets:', 1)[1]

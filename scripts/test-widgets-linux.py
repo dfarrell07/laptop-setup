@@ -189,6 +189,14 @@ class RedrawTests(unittest.TestCase):
 
 
 class TaskTests(unittest.TestCase):
+    def test_a_late_sway_reload_leaves_the_state_directory_absent(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            with unittest.mock.patch.object(lw, "only_one", side_effect=AssertionError("viewer started")), \
+                    unittest.mock.patch.object(lw.os, "umask"):
+                lw.main(["viewer", home / "config.json", home / "state/widgets.json"])
+            self.assertFalse((home / "state").exists())
+
     def test_every_file_the_task_copies_exists(self):
         role = SCRIPT.parent.parent.parent
         task = (role / "tasks/linux_widgets.yml").read_text()

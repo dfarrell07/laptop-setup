@@ -126,7 +126,10 @@ desktop_chrome_site_settings:
 `desktop_chrome_search_engines` (tracked, generic public engines) plus `desktop_chrome_search_engines_extra` (`config.yml`,
 for private ones) list `{name, keyword, url}`: type the keyword and a space in the address bar to search that site.
 `files/chrome.py search` writes them into each personal profile's `Web Data` (the `keywords` table) while Chrome is
-closed, keeping the previous file as `Web Data.laptop-setup-bak`. A missing keyword is added; one whose name or URL
+closed, keeping the previous file as `Web Data.laptop-setup-bak`. After a crash the preview recovers a private copy
+with its SQLite journal. Apply takes the write lock and checks the rows again before backing up the database.
+If no changes remain, it keeps the previous backup.
+A missing keyword is added; one whose name or URL
 differs is changed (an engine added in Chrome under the same keyword included); an engine the role added is removed
 when it leaves the list, and one added in Chrome is never removed. The record of what the role added is
 `~/.config/laptop-setup/chrome-search-engines.json`. URLs are https only, contain `{searchTerms}`, and may not carry a
