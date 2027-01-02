@@ -2277,8 +2277,14 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertTrue((self.state() / f'results/{S}.failed').exists())
 
     def test_a_stuck_login_still_exits_3_when_the_lock_for_its_cleanup_stays_taken(self):
+        self.login_with_cleanup_lock_held([])
+
+    def test_a_swarm_login_left_under_lock_contention_needs_stop(self):
+        self.login_with_cleanup_lock_held(['--via', 'swarm'])
+
+    def login_with_cleanup_lock_held(self, extra):
         (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
-        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(extra=['--no-worktree'])],
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(extra=['--no-worktree', *extra])],
                                 env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertTrue(wait_for(lambda: (self.state() / S / 'launched').exists()))
@@ -2291,7 +2297,12 @@ class AgentStartListStopReap(AgentStartBase):
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 3, err)
         self.assertIn('logged out or out of quota', err)
-        self.assertIn('left for agent-start reap', err)
+        if extra:
+            self.assertIn(f'agent-start stop {S}', err)
+            self.assertIn(f'left in place: {S}', err.splitlines()[-1])
+            self.assertNotIn('left for agent-start reap', err)
+        else:
+            self.assertIn('left for agent-start reap', err)
 
     def test_a_harness_that_cannot_start_is_reported_and_cleaned_up(self):
         (self.out / 'homes/runtime/work-env').write_text('return 1\n')
