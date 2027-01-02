@@ -216,6 +216,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   ([agent-start](agent-start.md)); a failed try (no network yet, a folder not mounted yet, the run lock held, a keyring still locked) is made
   again at most every 5 minutes (macOS too) until nothing it can bring back is left (96 tries per session). Every session
   `agentd start` makes is `--keep` (a claude pair only), so login can resume unfinished work after a reboot.
+  After a terminal or tmux failure, the launcher checks the recorded harness PID and start identity before
+  reviving or removing a worktree. A surviving harness or an unreadable identity leaves the session in place.
   The record stays until the manager runs `agentd stop`. A session that started before this change has no conversation id and is not revived.
 - **Login nudges:** a bash timer cannot message a running session (and `tmux send-keys` stays forbidden), so the upkeep only
   notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, the whole process group killed and its pipe closed, so a helper that left the group cannot hold the run; `AGENTD_AUTH_SECS`; the status only,

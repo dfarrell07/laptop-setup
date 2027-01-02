@@ -196,7 +196,14 @@ place: NAME`), its screen printed and `run` exits 3, so a caller such as delegat
 rendered within that wait. If the pane or process listing fails or a live pane's command or child's start time cannot be read,
 `stop` leaves the session in place. If a process query fails after tmux closes the session and the process is still live,
 `stop` keeps the session record, worktree and trust.
-Otherwise it ends the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
+
+Each launch records the time, harness PID and process start identity in `launched` before executing the harness.
+Linux uses the boot ID and process start ticks. macOS uses the UTC start time from `ps`. After losing tmux,
+`revive`, `resume`, `restart` and cleanup check this identity under the run lock. A reused PID is safe.
+If the harness survives, wait for it to exit before retrying. If the check fails, inspect the process and
+restore access to the record before retrying. Older timestamp-only records retain the previous behaviour.
+
+Once the processes have ended, `stop` removes the worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as `__pycache__`,
 and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash is none)
 and it has no merge, rebase, cherry-pick, revert or bisect under way and no commit on no branch that a checkout left behind;

@@ -1908,13 +1908,14 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(row[4:], ['0m', '0m', 'claude/personal', '-', str(self.dir)])
         # STARTED is the latest launch: a resume or restart after a reboot must not read as a session the reboot ended
         launched = self.state() / S / 'launched'
-        self.assertRegex(launched.read_text(), r'^\d+\n$')
+        self.assertRegex(launched.read_text(), r'^\d+\n\d+ .+\n$')
         launched.write_text('4102444800\n')
         self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3], '2100-01-01T00:00:00Z')
         launched.write_text('')  # a full disk: the record's own time
         meta = dict(line.split('=', 1) for line in (self.state() / S / 'meta').read_text().splitlines())
         self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3],
                          time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(meta['started']))))
+        launched.write_text('4102444800\n')  # a legacy launch has only its timestamp
         result = self.state() / f'results/{S}.md'
         result.write_text('done\n')
         status = self.start('status', S).stdout
@@ -6312,6 +6313,64 @@ esac
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
         self.assertFalse((self.state() / S / 'parked').exists())
+
+    def lost_server(self):
+        self.repo(self.dir)
+        stub = self.bin / 'claude'
+        original = stub.read_text()
+        stub.write_text(original.replace('\n', "\ntrap '' HUP\n", 1))
+        first, sid = self.kept()
+        pid = first.name.split('-')[-1]
+        self.addCleanup(self.end_stubborn_harness, pid)
+        stub.write_text(original)
+        self.reboot()
+        self.assertEqual(subprocess.run(['kill', '-0', pid]).returncode, 0)
+        return pid, sid
+
+    def test_revive_refuses_a_harness_that_survived_the_lost_server(self):
+        pid, sid = self.lost_server()
+        result = self.start('revive', S)
+        self.assertEqual(len(self.calls()), 1, result.stdout + result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(pid, result.stderr)
+        self.assertNotEqual(self.start('revive').returncode, 0)
+        self.assertFalse((self.state() / S / 'revive-try').exists())
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
+
+    def test_stop_keeps_the_worktree_of_a_harness_that_survived_the_lost_server(self):
+        pid, _ = self.lost_server()
+        wt = self.worktree(S)
+        result = self.start('stop', S)
+        self.assertTrue(wt.is_dir(), result.stdout + result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(pid, result.stderr)
+        self.assertTrue((self.state() / S / 'meta').exists())
+
+    def test_revive_checks_the_start_identity_and_records_the_replacement(self):
+        self.kept()
+        self.reboot()
+        launched = self.state() / S / 'launched'
+        stamp, _ = launched.read_text().splitlines()
+        # A live PID, but from a different boot or start time.
+        old = '00000000-0000-0000-0000-000000000000:1' if sys.platform.startswith('linux') else 'Thu Jan  1 00:00:00 1970'
+        launched.write_text(f'{stamp}\n{os.getpid()} {old}\n')
+        result = self.start('revive', S)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        self.assertEqual(launched.read_text().splitlines()[1].split()[0], self.calls()[1].name.split('-')[-1])
+
+    def test_unreadable_harness_identity_blocks_revive_and_cleanup(self):
+        self.kept()
+        self.reboot()
+        launched = self.state() / S / 'launched'
+        launched.write_text(f'1234\n{os.getpid()} unreadable\n')
+        for command in ('revive', 'stop'):
+            result = self.start(command, S)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('check the process', result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(launched.exists())
 
     def test_reap_parks_a_hung_harness_only_with_its_process_gone(self):
         stub = self.bin / 'claude'
