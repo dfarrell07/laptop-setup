@@ -3829,6 +3829,9 @@ class ShippedFileTests(unittest.TestCase):
                 with self.subTest(key=key, check=check['name']):
                     self.assertIn(key, validation['loop'])
                     that = trust_as_template(check['ansible.builtin.assert']['that'])
+                    spaced = block.replace('rZXk=\n', 'rZXk=  \n') + '  '
+                    self.assertTrue(Templar(variables={**check['vars'], '_secrets': {key: spaced}, 'item': key})
+                                    .evaluate_conditional(that))
                     for value in (block, block.replace('\n', '\r\n'), '/home/me/.ssh/id_ed25519_sk', '~/.ssh/id_ed25519_sk',
                                   'sk-ssh-ed25519@openssh.com AAAA', block.splitlines()[0], block.replace('END OPENSSH', 'END RSA'),
                                   block.replace('b3BlbnNzaC1rZXk=', ''), block + block):
