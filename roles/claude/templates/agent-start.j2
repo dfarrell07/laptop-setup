@@ -1306,6 +1306,7 @@ pin_settings() {
 write_meta() {
 	{
 		printf 'pair=%s\ngroup=%s\nmode=%s\ndir=%s\nstart=%s\n' "$pair" "$group" "$MODE" "$dir" "$start"
+		printf 'generation=%s\n' "$generation"
 		[ -z "$content" ] || printf 'content=%s\n' "$content"
 		printf 'repo=%s\nworktree=%s\nprompt=%s\nreport_to=%s\nstarted=%s\n' "$top" "$wtpath" "$prompt" "$report" "$(date +%s)"
 		[ -z "$VIA" ] || printf 'via=%s\n' "$VIA"
@@ -1791,6 +1792,8 @@ EOF4
 	fi
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
+	local generation
+	generation=$(new_uuid) || die "cannot make a session generation"
 	# No session count and no load check, for the swarm as for every other session
 
 	if [ -n "$wt" ] && top_prefix=$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null) &&
@@ -2288,6 +2291,9 @@ resume_session() {
 	load_live revive
 	# stopped or reaped while this waited for the lock
 	valid_sdir "$sdir" || die "refused: $s was stopped meanwhile"
+	if [ -n "$expected_generation" ] && [ "$(meta_get "$sdir" generation)" != "${expected_generation#-}" ]; then
+		unlock; die "refused: $s has a different generation, cancelled restart recovery"
+	fi
 	# A missing mount may appear after login. Only that sweep spends tries waiting for it.
 	if [ ! -d "$start" ] || [ -L "$start" ]; then
 		[ -n "${REVIVE_LOGIN:-}" ] && [ -n "$start" ] && [ ! -e "$start" ] && [ ! -L "$start" ] ||
@@ -3358,6 +3364,14 @@ reap() {
 	sweep_worktrees "$dry"
 }
 
+# agentd-restart pins both the stop and any recovery to the run it checked. A dash names a legacy record.
+expected_generation=''
+case ${1:-}:$# in
+resume:8 | restart:12)
+	[ "${*: -2:1}" = --generation ] && [ -n "${!#}" ] || die "expected --generation UUID or --generation -" 2
+	expected_generation=${!#}
+	set -- "${@:1:$#-2}" ;;
+esac
 case ${1:-} in
 run) shift; run "$@" ;;
 revive) shift; revive "$@" ;;

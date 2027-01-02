@@ -393,6 +393,10 @@ conversation holds it). S must have a state directory here and a claude pair; an
 tampered state directory, a folder that is gone and a bad id (a lowercase UUID). The caller names the conversation
 (`agentd-recover resolve SELECTOR` prints its `id` and account, read from `claude agents --json`); resume checks only its shape.
 
+Each new `run` writes a generation UUID to `meta`. It stays the same across launch attempts, including a fresh
+conversation. For unattended restarts and recovery, `--generation UUID` must match under the run lock. A dash
+matches only an older record without a generation.
+
 A running harness gets SIGTERM, only the child of the session's own `_launch`, and `AGENT_START_RESUME_WAIT` seconds
 (default 20) to end. If it stays, resume exits 1 and starts nothing: it never sends SIGKILL. A session whose process died
 resumes the same way. The run lock is held across the stop and the start, `resume` refuses nested callers as `stop`

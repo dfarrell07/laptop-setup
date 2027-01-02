@@ -167,12 +167,13 @@ def mode_now(transcript):
 
 
 def same_mode(marker, session, state):
-    """Refused when the session now allows less than the mode agent-start would restart it in."""
+    """Return the generation checked, refusing a restart that would allow more."""
     with open(os.path.join(state, session, "meta"), errors="replace") as handle:
         meta = dict(line.rstrip("\n").partition("=")[::2] for line in handle)
     now = mode_now(marker["transcript"])
     if now is not None and ALLOWS.get(now, -1) < ALLOWS.get(meta.get("mode"), 5):
         raise Refused("it is in %s mode now, and a restart would allow more" % recover.clean(now, 20))
+    return meta.get("generation", "-")
 
 
 class IncompleteListing(Refused):
@@ -222,7 +223,7 @@ def target(marker, record, opts):
     # the folder it started in, which keys agent-start's record; the session may have moved since
     session = recover.agent_start_session(dict(record, cwd=marker["cwd"]), opts.state)
     try:
-        same_mode(marker, session, opts.state)
+        record["generation"] = same_mode(marker, session, opts.state)
     except OSError as why:
         raise Refused("cannot read its mode: %s" % recover.clean(why, 120))
     return session
@@ -255,6 +256,7 @@ def sound(entry):
     return pending is None or (isinstance(pending, dict) and text(pending.get("session")) and text(pending.get("id"))
                                and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
                                and number(pending.get("at")) and text(pending.get("started", ""))
+                               and text(pending.get("generation", "-"))
                                and text(pending.get("started_utc", "")) and isinstance(pending.get("signalled", True), bool))
 
 
@@ -345,12 +347,13 @@ def started(pid):
         return ""
 
 
-def resume_if_empty(session, sid, pid, opts):
+def resume_if_empty(session, sid, pid, opts, generation):
     """Put conversation SID back into S, only when nothing runs there: --pid of the stopped harness makes agent-start
     refuse a slot another process holds. (why not, or None when resumed; whether trying again could help)."""
-    why = command([opts.agent_start, "resume", session, "--session-id", sid, "--pid", str(pid)])[0]
+    why = command([opts.agent_start, "resume", session, "--session-id", sid, "--pid", str(pid),
+                   "--generation", generation])[0]
     # held by another process, stopped and forgotten, or nowhere to run: trying again changes nothing
-    final = ("is not process", "no session", "is gone", "not agent-start's own launch")
+    final = ("different generation", "is not process", "no session", "is gone", "not agent-start's own launch")
     return why, bool(why) and not any(text in why for text in final)
 
 
@@ -370,7 +373,7 @@ def restart(session, marker, record, size, opts):
     """Do the restart. (outcome, what happened): "done", "kept" (nothing was stopped), "stopping" (the old harness was
     signalled and has not ended), "failed" or "unresumed" (failed, and the old conversation is still to be put back)."""
     why, out = command([opts.agent_start, "restart", session, "--handoff", marker["handoff"], "--pid", str(record["pid"]),
-                        "--transcript", marker["transcript"], "--size", str(size)])
+                        "--transcript", marker["transcript"], "--size", str(size), "--generation", record["generation"]])
     signalled = "signalled: %d" % record["pid"] in out.splitlines()
     if why and signalled and alive(record["pid"]):
         return "stopping", "%s: %s" % (session, why)
@@ -383,7 +386,7 @@ def restart(session, marker, record, size, opts):
     if not signalled:
         return "kept", "%s: %s (nothing was stopped)" % (session, why or "did not stay up")
     # never leave a session stopped: put the old conversation back
-    back, again = resume_if_empty(session, record["id"], record["pid"], opts)
+    back, again = resume_if_empty(session, record["id"], record["pid"], opts, record["generation"])
     return "unresumed" if again else "failed", "%s: the fresh session %s; %s" % (
         session, why or "did not stay up", "the old conversation was not resumed: " + back if back
         else "the old conversation is resumed")
@@ -406,11 +409,13 @@ def reconcile(ledger, opts, only=None):
         elif alive(was["pid"]) and (not was.get("started_utc") or started(was["pid"]) in ("", was["started_utc"])):
             continue
         else:
-            why, again = resume_if_empty(was["session"], was["id"], was["pid"], opts)
+            why, again = resume_if_empty(was["session"], was["id"], was["pid"], opts, was.get("generation", "-"))
             if again:
                 print("agentd-restart: %s: not resumed yet: %s" % (was["session"], why), flush=True)
                 continue
-            if not why:
+            if why:
+                said = why
+            else:
                 said = "an unfinished restart had left it stopped; the old conversation is resumed"
                 ledger.halt(key, time.time())
         if said:
@@ -474,7 +479,7 @@ def process(path, opts, ledger, only):
     ledger.note(key, time.time())  # before acting: a run that dies part way still counts
     # Reserve against reap before acting. A crash before confirmation must not turn a refusal into a resume.
     pending = {"session": session, "id": record["id"], "pid": record["pid"], "started_utc": started(record["pid"]),
-               "at": time.time(), "signalled": False}
+               "at": time.time(), "signalled": False, "generation": record["generation"]}
     ledger.pending(key, pending)
     outcome, said = restart(session, marker, record, size, opts)
     ledger.pending(key, dict(pending, signalled=True) if outcome in ("stopping", "unresumed") else None)
