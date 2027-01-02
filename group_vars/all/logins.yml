@@ -50,6 +50,7 @@ _logins_konflux_enabled: "{{ dotfiles_konflux_api_url | default('') | length > 0
 _logins_acli_enabled: "{{ acli_site | default('') | length > 0 }}"
 _logins_agy_enabled: "{{ antigravity_enabled | default(true) }}"
 _logins_codex_enabled: "{{ codex_enabled | default(true) }}"
+_logins_grok_enabled: "{{ grok_enabled | default(true) }}"
 _logins_personal2_enabled: "{{ claude_personal2_instance_enabled | default(true) }}"
 _logins_manager_enabled: "{{ 'claude/agentd' in (agent_getty_pairs | default([])) }}"
 _logins_codex_personal2_enabled: "{{ codex_enabled | default(true) | bool and codex_personal2_enabled | default(false) | bool }}"
@@ -258,6 +259,17 @@ _logins_catalog:
     lasts: provider-managed OAuth refresh; exact lifetime not exposed
     refreshable: false
     when: {profile: [personal], var: _logins_codex_personal2_enabled}
+  - name: grok-personal
+    title: Grok personal
+    kind: command
+    args:
+      config_dir: "{{ ansible_facts['user_dir'] }}/.grok-personal"
+      argv: [test, -s, "{{ ansible_facts['user_dir'] }}/.grok-personal/auth.json"]
+    fix: "GROK_HOME=~/.grok-personal grok login (add --device-auth where no browser opens)"
+    blocks: "Grok sessions and delegate runs on grok:personal"
+    lasts: provider-managed OAuth refresh; exact lifetime not exposed
+    refreshable: false
+    when: {var: _logins_grok_enabled}
   - name: konflux
     title: Konflux
     kind: oc

@@ -1,0 +1,4 @@
+---
+# xAI's Grok Build CLI. The version and the integrity of each platform's archive are pinned in files/package{-lock,}.json.
+grok_enabled: true
+packages_install_binaries: true  # shared offline switch

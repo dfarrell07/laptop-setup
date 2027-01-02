@@ -197,6 +197,8 @@ if [[ "$(_cfg_yes_no containers_registry_login_enabled yes)" != no ]]; then
 fi
 _codex_enabled=true
 grep -qiE '^(codex_enabled|packages_install_binaries):[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)|^codex_install_method:[[:space:]]*["'"'"']?skip["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _codex_enabled=false
+_grok_enabled=true
+grep -qiE '^(grok_enabled|packages_install_binaries):[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _grok_enabled=false
 _init_on_free=true
 grep -qiE '^system_init_on_free:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _init_on_free=false
 _tlp_enabled=false
@@ -550,6 +552,15 @@ elif exec_cmd codex --version &>/dev/null; then
   record "codex" "PASS"
 else
   record "codex" "$_tool_absent" "not found — run: make codex"
+fi
+if ! $_grok_enabled; then
+  record "grok" "PASS" "grok install disabled in config"
+elif [[ -n "$CONTAINER" ]]; then
+  record "grok" "SKIP" "host-only CLI"
+elif exec_cmd "$HOME/.local/bin/grok" --version &>/dev/null; then
+  record "grok" "PASS"
+else
+  record "grok" "$_tool_absent" "not found — run: make apply CHUNK=agents"
 fi
 # Work Codex login (work profile): delegate's codex:work target and owork need it; the codex role logs it in from
 # vault_codex_api_key. `codex login status` prints only the method (a key masked), never the credential.

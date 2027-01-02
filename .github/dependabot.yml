@@ -60,6 +60,16 @@ updates:
   - package-ecosystem: "npm"
     cooldown:
       default-days: 14
+    directory: "/roles/grok/files"
+    schedule:
+      interval: "monthly"
+    labels:
+      - "dependencies"
+      - "npm"
+
+  - package-ecosystem: "npm"
+    cooldown:
+      default-days: 14
     directory: "/roles/codex/files"
     schedule:
       interval: "monthly"

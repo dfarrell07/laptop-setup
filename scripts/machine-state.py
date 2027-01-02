@@ -55,7 +55,7 @@ TAG_CHUNKS = {
     'desktop': ('desktop', 'login_shell', 'chrome'),
     'ssh': ('ssh_client', 'ssh_authorized_keys'),
     'git_repos': ('repos',),
-    'notes': ('repos',), 'claude': ('agents', 'agents_swarm', 'delegate_cron'), 'codex': ('agents',),
+    'notes': ('repos',), 'claude': ('agents', 'agents_swarm', 'delegate_cron'), 'codex': ('agents',), 'grok': ('agents',),
 }
 SHARED_PATHS = ('common/**', 'site.yml', ':(glob)group_vars/all/*.yml', 'ansible.cfg', 'collections-dist/**')
 
@@ -855,7 +855,7 @@ def agents_fingerprint_drift():
                 return ['agent-config-sync fingerprint differs from main']
     except FileNotFoundError:
         pass
-    for role in ('claude', 'codex', 'antigravity'):
+    for role in ('claude', 'codex', 'antigravity', 'grok'):
         try:
             with (sync / 'targets.d' / role).open('rb') as manifest:
                 if b'#applied=dirty' in manifest.read(4096).splitlines():

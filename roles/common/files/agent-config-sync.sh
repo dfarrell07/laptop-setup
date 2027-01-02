@@ -135,10 +135,10 @@ while IFS="$tab" read -r dest parts; do
   [ -n "$dest" ] || continue
   case "$dest" in
     "$HOME"/.claude/CLAUDE.md|"$HOME"/.claude-*/CLAUDE.md|"$HOME"/.codex/AGENTS.md|"$HOME"/.codex-*/AGENTS.md|\
-    "$HOME"/.gemini/GEMINI.md|"$HOME"/.gemini-*/GEMINI.md) ;;
+    "$HOME"/.gemini/GEMINI.md|"$HOME"/.gemini-*/GEMINI.md|"$HOME"/.grok-*/AGENTS.md) ;;
     *) die "refusing target outside the agent homes: $dest" ;;
   esac
-  printf '%s' "${dest#"$HOME"/}" | grep -Eq '^\.(claude|codex|gemini)(-[a-z0-9][a-z0-9-]*)?/[A-Z]+\.md$' \
+  printf '%s' "${dest#"$HOME"/}" | grep -Eq '^\.(claude|codex|gemini|grok)(-[a-z0-9][a-z0-9-]*)?/[A-Z]+\.md$' \
     || die "refusing target outside the agent homes: $dest"
   for part in $parts; do
     printf '%s' "$part" | grep -Eq '^roles/[a-z_]+/files/[a-z0-9_-]+\.md$' || die "refusing source $part"
