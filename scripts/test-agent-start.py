@@ -7221,9 +7221,12 @@ esac
 
     def test_bad_pid_arguments_are_usage_errors(self):
         self.started()
-        for bad in (['--pid', 'abc'], ['--pid', ''], ['--pid']):
-            result = self.start('resume', S, '--session-id', self.ID, *bad)
-            self.assertEqual(result.returncode, 2, bad)
+        for kind, option, value in (('restart', '--handoff', str(self.handoff())), ('resume', '--session-id', self.ID)):
+            for bad in (['--pid', 'abc'], ['--pid', ''], ['--pid']):
+                result = self.start(kind, S, option, value, *bad)
+                self.assertEqual(result.returncode, 2, bad)
+                if bad[-1] == 'abc':
+                    self.assertIn(f'{kind}: --pid must contain only digits', result.stderr)
         self.assertEqual(len(self.calls()), 1)
 
     def test_a_dead_session_resumes_when_the_named_process_is_gone_too(self):
