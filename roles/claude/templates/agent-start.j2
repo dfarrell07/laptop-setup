@@ -1121,18 +1121,34 @@ pids_under() (
 			if (q == top && p != top && !(p in skip)) print p } }'
 )
 
+# Empty if the process disappeared between queries. A live process with an unreadable field must hold up cleanup.
+process_field() {
+	local pid=$1 value
+	shift
+	if value=$(LC_ALL=C TZ=UTC0 ps "$@" -p "$pid" 2>/dev/null) && [ -n "$value" ]; then
+		printf '%s\n' "$value"
+	else
+		! kill -0 "$pid" 2>/dev/null
+	fi
+}
+started() { process_field "$1" -o lstart=; }
+
 # What runs in session $1, a line each: the pid and when it started (a pid may be another process's by the time it is used). The
 # pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
 # its children not. Status 124: the pane or process listing failed
 harness_of() {
-	local p k panes children rc=0
+	local p k panes children command since rc=0
 	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null) || rc=$?
 	# a listing that failed names nothing: only a session tmux says is gone has nothing running in it
 	[ "$rc" = 0 ] || session_absent "$1" || return 124
 	for p in $panes; do
-		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
+		command=$(process_field "$p" -ww -o command=) || return 124
+		case $command in *" _launch "*"/$1") ;; *) continue ;; esac
 		children=$(pids_under "$p") || return 124
-		for k in $children; do echo "$k $(started "$k" | tr -s ' ' _)"; done
+		for k in $children; do
+			since=$(started "$k") || return 124
+			[ -z "$since" ] || echo "$k $since"
+		done
 	done
 }
 
@@ -1141,13 +1157,17 @@ harness_of() {
 # there after RESUME_WAIT seconds is killed, and what it runs with it (claude's commands have sessions of their own, so no hang-up
 # reaches them; claude ends them itself when it can).
 end_harness() {
-	local k since i=0
+	local k since now state children i=0
 	while read -r k since; do
-		while [ -n "$since" ] && [ "$(started "$k" | tr -s ' ' _)" = "$since" ]; do
-			case $(ps -o stat= -p "$k" 2>/dev/null) in Z* | '') break ;; esac # a zombie has ended
+		while [ -n "$since" ]; do
+			now=$(started "$k") || return 1
+			[ "$now" = "$since" ] || break
+			state=$(process_field "$k" -o stat=) || return 1
+			case $state in Z* | '') break ;; esac # a zombie has ended
 			if [ "$i" -ge $((RESUME_WAIT * 5)) ]; then
-				# shellcheck disable=SC2046 # pids, one word each
-				kill -KILL "$k" $(pids_under "$k") 2>/dev/null
+				children=$(pids_under "$k") || return 1
+				# shellcheck disable=SC2086 # pids, one word each
+				kill -KILL "$k" $children 2>/dev/null
 				log "killed process $k of $1: it outlived its terminal"
 				break
 			fi
@@ -1168,10 +1188,10 @@ use_flock() { [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; }
 # The link lock names its holder's pid, and $LOCK.<pid> the time that process started, so a pid reused after a reboot or a
 # crash is not taken for the holder (compared as text: no clock arithmetic). A pid with no such link (an older version)
 # only has to be alive.
-started() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null; }
 holds() {
 	local since
-	since=$(started "$1") && [ -n "$since" ] || { kill -0 "$1" 2>/dev/null; return; }
+	since=$(started "$1") || return 0
+	[ -n "$since" ] || return 1
 	[ ! -L "$LOCK.$1" ] || [ "$(readlink "$LOCK.$1" 2>/dev/null)" = "$since" ]
 }
 # $1 set (soft): give up after the wait with status 1, not dying, so a cleanup that cannot get the lock leaves the rest to reap
@@ -2642,7 +2662,11 @@ cleanup() {
 		}
 	fi
 	[ -z "${screen:-}" ] || [ -e "$sdir/screen.log" ] || printf '%s\n' "$screen" > "$sdir/screen.log"
-	end_harness "$s" "$harness"
+	end_harness "$s" "$harness" || {
+		log "kept $s: could not confirm its processes ended"
+		echo "kept $s: could not confirm its processes ended" >&2
+		return 1
+	}
 	meta_load "$sdir"
 	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted added=$(own_adds)
 	if valid_sdir "$sdir"; then
@@ -3103,7 +3127,7 @@ park() {
 	# someone may have attached or typed while the lock was awaited
 	harness=$(harness_of "$s") || { unlock; return 1; }
 	if parkable "$s" && t kill-session -t "=$s" 2>/dev/null; then
-		end_harness "$s" "$harness" # else a revive would run the same conversation beside a hung one
+		end_harness "$s" "$harness" || { unlock; return 1; } # else a revive would run the same conversation beside a hung one
 		: > "$STATE/$s/parked"
 		echo "parked $s"
 		log "park $s"

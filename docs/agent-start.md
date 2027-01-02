@@ -193,7 +193,9 @@ screen (the phrases are one list, `STUCK_SCREENS` at the top of the script, and 
 is ignored, and the same phrase must still be on screen a second later) is ended, its worktree and trust given back (when
 the lock stays taken or tmux does not confirm the end, the session is left in place and the last line says `; left in
 place: NAME`), its screen printed and `run` exits 3, so a caller such as delegate can use another pair; the check sees what
-rendered within that wait. If the pane or process listing fails, `stop` leaves the live session in place.
+rendered within that wait. If the pane or process listing fails or a live pane's command or child's start time cannot be read,
+`stop` leaves the session in place. If a process query fails after tmux closes the session and the process is still live,
+`stop` keeps the session record, worktree and trust.
 Otherwise it ends the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as `__pycache__`,
 and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash is none)
