@@ -2839,13 +2839,10 @@ exec({code!r})
         # the next hourly runs the same day leave it alone
         self.assertIn('restarted already today', self.manager('upkeep').stdout)
         self.assertEqual(len(self.restarts()), 1)
-        # a restart before the last 04:00 is due again
-        now = time.time()
-        due = time.mktime(time.localtime(now)[:3] + (4, 0, 0, 0, 0, -1))
-        if due > now:
-            due -= 86400
-        (self.home / '.local/state/agentd/last-restart').write_text(f'{int(due) - 60}\n')
-        self.assertIn('manager restarted', self.manager('upkeep').stdout)
+        # A marker two days old predates the most recent local 04:00 even across a clock change.
+        (self.home / '.local/state/agentd/last-restart').write_text(f'{int(time.time()) - 2 * 86400}\n')
+        self.assertIn('manager restarted', self.manager('upkeep').stdout.splitlines())
+        self.assertEqual(len(self.restarts()), 2)
         # macOS: the getty's LaunchAgent is kicked
         (self.home / '.local/state/agentd/last-restart').unlink()
         executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
