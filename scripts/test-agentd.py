@@ -649,6 +649,19 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('SCREENTEXT', done.stdout + done.stderr)
         self.assertEqual([c['state'] for c in self.claims()], ['queued'])
 
+    def test_successful_developer_retry_clears_the_login_reminder(self):
+        _, ident = self.issue_setup()
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        launcher = self.home / '.local/bin/agent-start'
+        executable(launcher, '#!/bin/sh\n[ "$1" = run ] || exit 0\necho "[login]" >&2\nexit 3\n')
+        self.manager('upkeep')
+        self.assertEqual(self.claims()[0]['state'], 'queued')
+        self.assertIn('agentd-login-claude', self.todo())
+        executable(launcher, '#!/bin/sh\n[ "$1" = run ] || exit 0\necho "session: dev-1"\necho "dir: /work/tree"\n')
+        done = self.manager('upkeep')
+        self.assertEqual(self.claims()[0]['state'], 'started', done.stderr)
+        self.assertEqual(self.todo(), {})
+
     def test_a_developer_refused_with_its_session_left_in_place_waits_for_reconcile_and_is_not_failed(self):
         # cleanup could not get the lock: the kept session would refuse the next start of the claim's name, so the claim
         # is neither queued again nor failed: it stays launching, and reconcile ends the session once the claim is stale
