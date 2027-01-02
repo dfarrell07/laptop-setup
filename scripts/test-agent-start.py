@@ -6518,6 +6518,26 @@ esac
         self.assertNotIn('resumed:', result.stdout)
         self.assertIn('exited at once', result.stderr)
 
+    def test_a_failed_spawn_after_the_resume_exited_restores_the_conversation(self):
+        _, sid = self.kept()
+        (self.bin / 'claude').write_text('#!/bin/bash\nexit 3\n')
+        tmux = self.bin / 'tmux'
+        spawn = """case "$*" in *new-session*)
+    while [ "$1" != -- ]; do shift || exit 1; done
+    shift
+    "$@"
+    exit 1 ;;
+esac
+"""
+        tmux.write_text(tmux.read_text().replace('\n', '\n' + spawn, 1))
+        result = self.resume()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('could not start tmux session', result.stderr)
+        state = self.state() / S
+        self.assertEqual((state / 'exited').read_text().strip(), '3')
+        self.assertEqual((state / 'conversation').read_text().strip(), sid)
+        self.assertFalse((state / 'conversation.prev').exists())
+
     def test_a_resume_whose_tmux_fails_after_making_the_session_keeps_the_mark_it_reads(self):
         """The session may exist and not have read its resume mark yet: removing the mark would run its original prompt again."""
         self.kept()

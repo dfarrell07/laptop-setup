@@ -322,6 +322,8 @@ releases it.
 The launch names the conversation itself (`--session-id`) in `conversation` in the session's state directory, and
 agent-handoff's SessionStart hook rewrites that file on `/clear`. Before switching IDs the launcher saves the current
 ID in `conversation.prev`. If the backup fails, the current ID stays in place and the new harness does not start.
+If tmux reports a failed start after the replacement has already exited, the launcher restores the previous ID
+once it confirms the session is gone.
 `/resume` typed inside the session, which switches
 conversations, is not followed. On a resume the hook tells the session to refresh its pull request before answering.
 
