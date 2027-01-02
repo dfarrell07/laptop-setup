@@ -354,6 +354,7 @@ esac
                    'pwd -P > "$HOME/delegate.cwd"; env > "$HOME/delegate.env"\n'
                    # as delegate looks for the repository to snapshot: without GIT_*
                    'env -u GIT_CEILING_DIRECTORIES git rev-parse --show-toplevel > "$HOME/delegate.top" 2>/dev/null\n'
+                   'git ls-tree -r HEAD > "$HOME/delegate.tree"\n'
                    f'[ {rc} = 0 ] || {{ echo "delegate: no account has room" >&2; exit {rc}; }}\n'
                    'run=$HOME/.cache/delegate/runs/20990101T000000-abc123; mkdir -p "$run"\n'
                    'echo "$run"; echo "  started parallel: stub"; echo "  next: delegate wait $run"\n')
@@ -1040,14 +1041,29 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     def test_run_without_a_folder_starts_in_an_empty_one_and_passes_no_content(self):
         self.fake_delegate()
         git('init', '-q', str(self.home), cwd=self.work)  # a home kept in git is not what the run reads
-        result = self.run_one_off()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        work = self.home / '.local/state/agentd/headless-work'
-        self.assertEqual(self.delegated('cwd'), [str(work.resolve())])
-        self.assertEqual([p.name for p in work.iterdir()], ['.git'])
-        self.assertEqual(self.delegated('top'), [str(work.resolve())])
-        self.assertEqual(git('ls-tree', '-r', 'HEAD', cwd=work).stdout, b'')
-        self.assertEqual(self.run_one_off().returncode, 0)  # and again in the folder as it is now
+        src = self.repo()
+        old = self.home / '.local/state/agentd/headless-work'
+        old.parent.mkdir(parents=True, exist_ok=True)
+        runs = set()
+        for linked in (False, True):
+            if linked:
+                old.rename(self.work / 'clone')
+                git('worktree', 'add', '-q', '-b', 'linked', str(old), cwd=src)
+            else:
+                git('clone', '-q', str(src), str(old), cwd=self.work)
+            before = git('rev-parse', 'HEAD', cwd=old).stdout
+            with self.subTest(linked=linked):
+                result = self.run_one_off()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(git('rev-parse', 'HEAD', cwd=old).stdout, before)
+                self.assertEqual((old / 'f').read_text(), '1\n')
+                self.assertEqual(git('status', '--short', cwd=old).stdout, b'')
+                self.assertEqual(self.delegated('tree'), [])
+                work = Path(self.delegated('cwd')[0])
+                self.assertEqual(self.delegated('top'), [str(work)])
+                self.assertNotIn(work, runs)
+                runs.add(work)
+                self.assertFalse(work.exists())
         self.assertEqual(self.delegated('argv'), ['run', '--kind', 'review', '--prompt-file', str(self.prompt.resolve())])
 
     def test_run_takes_no_other_flag_folder_or_caller(self):
@@ -1191,6 +1207,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn('delegate: no account has room', result.stderr)
         self.assertIn('delegate started nothing (exit 3', result.stderr)
+        self.assertFalse(Path(self.delegated("cwd")[0]).exists())
         self.assertEqual(self.delegated('calls'), ['call'])
         self.assertEqual(list((self.home / '.local/state/agentd/headless').iterdir()), [])
         self.assertEqual(self.todo(), {})
