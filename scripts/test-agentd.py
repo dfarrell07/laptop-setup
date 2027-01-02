@@ -2841,7 +2841,9 @@ exec({code!r})
     def test_upkeep_crossing_four_records_when_the_restart_finished(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
         self.mutated('agentd', '-c "$DUE_PY"', '-c "$DUE_PY" "$START"')
-        executable(self.bin / 'date', '#!/bin/sh\necho 1798862401\n')  # 04:00:01 UTC
+        # Cross 04:00 UTC only when the restart stub records the call.
+        executable(self.bin / 'date', '#!/bin/sh\nif [ -s "$HOME/systemctl.log" ]; then echo 1798862401; else echo 1798862399; fi\n')
+        self.assertEqual(subprocess.check_output([self.bin / 'date', '+%s'], env=self.env(), text=True), '1798862399\n')
         result = self.manager('upkeep', env={'TZ': 'UTC', 'START': '1798862399'})
         self.assertEqual(result.stdout, 'manager restarted\n', result.stderr)
         marker = self.home / '.local/state/agentd/last-restart'
