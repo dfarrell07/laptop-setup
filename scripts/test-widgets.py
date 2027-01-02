@@ -1534,20 +1534,32 @@ class LayoutTests(unittest.TestCase):
                 (line.split('|') for line in done.stdout.splitlines() if line.startswith('bounds|'))}
 
     def test_the_cold_water_caption_clears_the_wave_period(self):
-        for size, depth in ((s, d) for s in ('1280x800', '1512x945') for d in ('1 ft', '3 ft', '7 ft', '30 ft')):
-            for level in range(7):
-                scene = {'water_c': 12, 'waterline': {'height': level, 'low': 0, 'high': 6},
-                         'waves': {'height': 1, 'period': 6, 'text': '3 ft', 'every': '6 s', 'depth': depth}}
+        year = {'now': 12, 'low': 8, 'high': 28, 'text': '12\u00b0C', 'least': '8\u00b0', 'most': '28\u00b0', 'trend': 0}
+        for size, depth, water in ((s, d, y) for s in ('1280x800', '1512x945') for d in ('1 ft', '3 ft', '7 ft', '30 ft')
+                                   for y in (None, year)):
+            for level in range(-1, 8):
+                scene = {'water_c': 12, 'water': water, 'waterline': {'height': level, 'low': 0, 'high': 6},
+                         'waves': {'height': 1, 'period': 6, 'text': '2.5 ft', 'every': '6 s', 'depth': depth}}
                 boxes = self.bounds({'title': 'Beach', 'scene': scene, 'rows': []}, size)
-                (x, y, w, h), (a, b, u, v) = boxes['Modelled \u00b7 cold water'], boxes['6 s']
-                with self.subTest(size=size, depth=depth, level=level):
-                    self.assertTrue(x + w <= a or a + u <= x or y + h <= b or b + v <= y)
+                names = ('Modelled \u00b7 cold water', '2.5 ft', '6 s')
+                with self.subTest(size=size, depth=depth, level=level, water=water is not None):
+                    for i, one in enumerate(names):
+                        for other in names[:i]:
+                            (x, y, w, h), (a, b, u, v) = boxes[one], boxes[other]
+                            self.assertTrue(x + w <= a or a + u <= x or y + h <= b or b + v <= y, (one, other, boxes[one], boxes[other]))
 
     def test_a_dim_notice_leads_and_survives_a_short_screen(self):
         notice = 'Marine alerts not checked'
         beach = [{'title': 'Beach', 'scene': {}, 'rows': [*self.LINE, {'text': notice, 'color': 'dim'}]}]
         for height in (700, 850):
             self.assertEqual(self.placed(beach, 1512, height, rows=True)[0], notice + '|', height)
+
+    def test_dim_rows_are_alerts_on_the_beach_card_alone(self):
+        def placed(color):
+            rows = [{'text': f'd{i}', **color} for i in range(8)]
+            return self.placed([{'title': 'A', 'rows': rows}, {'title': 'B', 'rows': self.LINE}], 1512, 300)
+        # dim rows on another card reserve nothing from the card after it
+        self.assertEqual(placed({'color': 'dim'}), placed({}))
 
     def steps(self, count):
         return {'title': 'W', 'column': 2, 'rows': [{'text': 'x ' * 150, 'name': f's{i}'} for i in range(count - 1)]

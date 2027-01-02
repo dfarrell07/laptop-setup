@@ -69,7 +69,7 @@ struct Scene: Decodable {
     var stands: Waterline? { tide.map { Waterline(height: $0.height, low: $0.low, high: $0.high) } ?? waterline }
 }
 // color: that of the detail
-struct Card: Decodable { let title: String; var rows: [Row]; let column: Int?; var detail: String?, color: String?; var scene: Scene?; var bare: Bool? }
+struct Card: Decodable { let title: String; var rows: [Row]; let column: Int?; var detail: String?, color: String?; var scene: Scene?; var bare: Bool?; var compacted: Bool? }
 struct Board: Decodable { let generated: Double?; let cards: [Card] }
 struct Config: Decodable { let bar_height: CGFloat? }
 
@@ -609,10 +609,11 @@ final class BoardView: NSView {
         card.rows.reduce(head(card) + pad) { $0 + height($1, width - pad * 2) }
     }
 
-    // a warning, or a dim notice of what was not checked or is not known (a dim heading has a detail)
+    // a warning, or on the beach a dim notice of what was not checked or is not known (a dim heading has a detail)
     func alarming(_ row: Row) -> Bool { row.color == "warn" || row.color == "bad" || (row.color == "dim" && (row.detail ?? "").isEmpty) }
     func alerts(_ card: Card) -> Int {
-        card.rows.prefix(while: alarming).count
+        let beach = card.scene != nil || card.compacted == true
+        return card.rows.prefix { alarming($0) && (beach || $0.color != "dim") }.count
     }
 
     // Without the picture, put current conditions after the alerts and before the other beach notes.
@@ -620,6 +621,7 @@ final class BoardView: NSView {
         guard let scene = card.scene else { return card }
         var small = card
         small.scene = nil
+        small.compacted = true  // still the beach: its dim notices stay alerts
         var summary: [Row] = []
         let now = [scene.air?.text, scene.wind?.text].compactMap { $0 }.joined(separator: " · ")
         if let air = scene.air, let wind = scene.wind,
@@ -2286,8 +2288,8 @@ extension BoardView {
         // the year's highest tide reaches the beach's top, the lowest its foot
         let scale = scene.stands.map { CGFloat($0.high - $0.low) } ?? 7
         let asked = scene.waves?.depth.flatMap { Double($0.prefix { $0 != " " }) }.flatMap { $0 > 0 ? CGFloat(min($0, 40)) : nil } ?? 10
-        // a thermometer's caption has the bottom line to itself
-        let below: CGFloat = scene.water == nil && scene.water_c != nil ? 18 : 0
+        // the water's caption, by the year's range or the thermometer, has the bottom line to itself
+        let below: CGFloat = scene.water != nil ? 24 : scene.water_c != nil ? 18 : 0  // the year's stands higher
         let top = rect.minY + 58 + max(rect.height - 176, 0) * 0.08, foot1 = (rect.maxY - 9 - below - top) / (max(scale, 1) + asked)
         let foot = top + max(scale, 1) * foot1, floor = foot + asked * foot1
         let shore = x0 + w * 0.42, deep = x0 + w * 0.56, fall = floor - foot
@@ -2479,7 +2481,10 @@ extension BoardView {
                 figures.append(NSRect(x: x - 56, y: sand(x) - 14, width: 62, height: 28))
                 figures.append(NSRect(x: x - 5, y: sea, width: 10, height: max(sand(x) - sea, 0)))
                 if waves.period > 0 {
-                    let y = below > 0 ? min(trough + 18, rect.maxY - below - 30) : trough + 18  // clear of that line
+                    var y = below > 0 ? min(trough + 18, rect.maxY - below - 30) : trough + 18  // clear of that line
+                    if y < trough + 16 {  // no room under the height: over the length, and over the offshore one if drawn
+                        y = over - (waves.offshore.map { $0 > 1.1 } == true && waves.far != nil && waves.length != nil ? 73 : 50)
+                    }
                     figures.append(NSRect(x: middle - 26, y: y, width: 68, height: 30))
                     dial(NSPoint(x: middle - 9, y: y + 15), 9, waves.period / 20, tint)
                     bold(every, NSPoint(x: middle + 5, y: y + 6), .title)
