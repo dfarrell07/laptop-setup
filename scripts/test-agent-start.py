@@ -383,6 +383,15 @@ runpy.run_path(real, run_name='__main__')
         else:
             time.sleep(1)
 
+    def lock_request_marker(self):
+        wanting = self.bin / 'wanting'
+        for tool in ('flock', 'ln'):  # how the two kinds of lock are taken: the marker says the caller is asking for it
+            real = shutil.which(tool)
+            if real:
+                (self.bin / tool).write_text(f'#!/bin/sh\n: >"{wanting}"\nexec "{real}" "$@"\n')
+                (self.bin / tool).chmod(0o755)
+        return wanting
+
     def hold_the_run_lock(self):
         # the lock a run takes where it takes it: a flock file on Linux with util-linux, else (macOS) the link lock, which
         # names a live pid. Returns the function that lets it go.
@@ -2376,6 +2385,26 @@ class AgentStartLocks(AgentStartBase):
     def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
         super().setUpClass()
 
+    def test_queued_stop_leaves_a_new_attempt_alone(self):
+        sdir = self.state() / S
+        sdir.mkdir(parents=True)
+        (sdir / 'meta').touch()
+        attempt = sdir / 'attempt'
+        attempt.write_text('first')
+        wanting = self.lock_request_marker()
+        release = self.hold_the_run_lock()
+        stopping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'stop', S],
+                                    env=self.env(), cwd=self.work, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertTrue(wait_for(wanting.exists), 'stop never asked for the lock')
+            attempt.write_text('replacement')
+        finally:
+            release()
+        err = stopping.communicate(timeout=30)[1]
+        self.assertEqual(stopping.returncode, 1, err)
+        self.assertIn('started again', err)
+        self.assertEqual(attempt.read_text(), 'replacement')
+
     def test_reap_lets_a_run_in_between_its_sessions_and_a_dry_run_takes_no_lock(self):
         self.reap_lets_a_run_in('Linux' if sys.platform.startswith('linux') else 'Darwin')
 
@@ -2398,12 +2427,7 @@ class AgentStartLocks(AgentStartBase):
         sdir = self.state() / S
         sdir.mkdir(mode=0o700)
         (sdir / 'meta').write_text('pair=claude/personal\n')
-        wanting = self.bin / 'wanting'
-        for tool in ('flock', 'ln'):  # how the two kinds of lock are taken: the marker says reap is asking for it
-            real = shutil.which(tool)
-            if real:
-                (self.bin / tool).write_text(f'#!/bin/sh\n: >"{wanting}"\nexec "{real}" "$@"\n')
-                (self.bin / tool).chmod(0o755)
+        wanting = self.lock_request_marker()
         reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--ended-only'], env=self.env(), cwd=self.work,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:

@@ -3351,8 +3351,10 @@ stop)
 	[ $# = 2 ] || die "usage: agent-start stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S" 2
 	refuse_nested ''
 	known "$2"
+	seen=$(cat "$STATE/$2/attempt" 2>/dev/null)
 	short_lock_wait
 	lock # as run does: sessions can share a temporary trust
+	[ "$(cat "$STATE/$2/attempt" 2>/dev/null)" = "$seen" ] || die "refused: $2 was stopped and started again meanwhile"
 	load_live
 	# asked under the lock, so no run or resume comes between this and the stop: the caller means the swarm's session it
 	# saw, not another that has taken its name since
