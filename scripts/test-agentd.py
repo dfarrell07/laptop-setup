@@ -4461,8 +4461,11 @@ class RoleAndSmokeTests(unittest.TestCase):
             timed = unit.endswith('.service') and unit.replace('.service', '.timer') in units
             self.assertIn(unit, (stop if timed else disable).group(1).split())
         # KillMode=process: stopping the executor leaves a launch it started running
-        wait = re.search(r'`pgrep [^`]*`', linux[disable.end() + stop.end():])
+        wait = re.search(r'`pgrep [^`]*`', guide)
         self.assertIsNotNone(wait)
+        # after the macOS bootout too (it returns before teardown, and the plists abandon the process group), before the cleanup
+        self.assertGreater(wait.start(), guide.index('use `launchctl bootout gui/$(id -u)/<label>`'))
+        self.assertLess(wait.start(), guide.index('Run `agent-start list`'))
         for name in ('agent-start (restart|resume|revive)', 'agentd-restart'):
             self.assertIn(name, wait.group(0))
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
