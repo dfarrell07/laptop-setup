@@ -2068,7 +2068,7 @@ relaunch_up() {
 
 # A harness just relaunched must start, stay past a moment, and not sit at a sign-in or usage-limit screen
 relaunch_check() {
-	local sdir=$1 s=$2 exclude=$3 n=0 why screen
+	local sdir=$1 s=$2 exclude=$3 n=0 why screen read=''
 	why=$(launch_wait "$sdir" "$s") || die "$s failed to start: $why"
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
 	relaunch_up "$sdir" "$s"
@@ -2080,8 +2080,11 @@ relaunch_check() {
 		screen_of "$s" > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$exclude"); then
 		die "$s is logged out or out of quota (its screen shows '$why'): agent-start attach $s [$(stuck_kind "$why")]" 3
 	fi
+	[ ! -s "$screen" ] || read=1
 	rm -f -- "$screen"
 	relaunch_up "$sdir" "$s" # it may have ended while its screen was read and confirmed
+	if [ -n "$read" ] && [ "$(cat "$sdir/attempt" 2>/dev/null)" = "$4" ]; then : > "$sdir/checked"; fi
+	return 0
 }
 
 # Whether session $1 is done, for a restart ($2): it wrote its result, and reap would stop its successor, told to work on, 10 idle
@@ -2092,7 +2095,7 @@ result_done() { [ "$2" != resume ] && [ "$M_via" != swarm ] && [ -z "$M_keep" ] 
 # recorded before this launch). Ends the call with the check's status when it fails
 relaunch_or_roll_back() {
 	local erc=0 was=$LOCK_WAIT
-	(relaunch_check "$1" "$2" "$3") || erc=$?
+	(relaunch_check "$1" "$2" "$3" "$5") || erc=$?
 	if [ "$erc" = 0 ]; then # up: but a start of the name since (after a stop) may be what is up
 		[ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] ||
 			die "$2: not the session this launch started: it was stopped or started again meanwhile and was left alone"
@@ -2264,7 +2267,7 @@ resume_session() {
 	fi
 	# a start the owner or a manager asked for, now past every refusal: its end is its own, and the retry a failed boot try left is over
 	[ -n "${REVIVE_LOGIN:-}" ] || rm -f "$sdir/revive-try"
-	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error"
+	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error" "$sdir/checked"
 	# the ended harness's failure note and screen would read as the resumed session's, as run moves them aside
 	for k in failed screen; do
 		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"

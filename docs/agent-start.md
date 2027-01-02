@@ -184,8 +184,11 @@ or the existing part of the agent-start state path to check for overlap.
   own `--remote-control` flag, which agent-start does not pass.
 
 When the harness exits, the session records its exit code and last screen (`screen.log` in its state directory, which
-can hold whatever the screen showed); `status` shows both, and `run` reports a harness that exits at once. After the
-settle wait `run` also reads the screen: a Claude, Codex or agy session sitting at a login menu or a usage-limit
+can hold whatever the screen showed); `status` shows both, and `run` reports a harness that exits at once. `status` shows
+`checked: yes` only after a readable startup screen passed for the current run or restart. Resume skips that check
+because the screen can include earlier conversation text.
+
+After the settle wait `run` also reads the screen: a Claude, Codex or agy session sitting at a login menu or a usage-limit
 screen (the phrases are one list, `STUCK_SCREENS` at the top of the script, and a phrase the prompt file itself holds
 is ignored, and the phrase must still be on screen a second later) is ended, its worktree and trust given back (when
 the lock stays taken or tmux does not confirm the end, the session is left in place and the last line says `; left in
