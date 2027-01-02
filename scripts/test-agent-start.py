@@ -1968,8 +1968,12 @@ class AgentStartListStopReap(AgentStartBase):
         self.started()
         calls = self.home / 'tmux-argv'
         calls.write_bytes(b'')
-        out = self.start('wait', S, '--timeout', '1')
+        # Unsetting Bash's SECONDS makes it an ordinary variable. Only sleep advances it.
+        clock = self.home / 'clock'
+        clock.write_text('unset SECONDS\nSECONDS=0\nsleep() { echo "$1" >> "$HOME/slept"; SECONDS=$((SECONDS + $1)); }\n')
+        out = self.start('wait', S, '--timeout', '1', BASH_ENV=str(clock))
         self.assertEqual(out.returncode, 124, out.stderr)
+        self.assertEqual((self.home / 'slept').read_text(), '1\n')
         self.assertEqual(calls.read_bytes().split(b'\0').count(b'list-sessions'), 1)
 
     def test_wait_keeps_its_deadline_when_tmux_does_not_answer(self):
