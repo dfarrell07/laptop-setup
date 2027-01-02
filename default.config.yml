@@ -50,7 +50,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_macos_wallpaper_color: desktop_bar_bg  (roles/desktop/defaults) — macOS with AeroSpace: a solid
 #     desktop of the bar colour on every screen (as sway's solid_color), so window corners and gaps match; '' leaves it.
 #     It sets the current Space of each screen (AeroSpace uses one per screen; others lose the old picture). desktop_macos_wallpaper_path:
-#     ~/.local/share/laptop-setup/wallpaper.png, written as wallpaper-<rrggbb>.png
+#     ~/.local/share/laptop-setup/wallpaper.png, written as wallpaper-<rrggbb>.png. The base file stays untouched.
+#     A different picture at the colour path stops the run. Only exact matches for old generated colours are removed.
 #   desktop_macos_stay_unlocked: auto  (roles/desktop/defaults) — desktop Macs (desktop_macos_desktop_models: Mac mini,
 #     Studio, Pro, iMac) never sleep, dim or start the screen saver on AC power; MacBooks keep the idle lock. true/false
 #     override; no password on wake needs: sysadminctl -screenLock off -password -
@@ -495,7 +496,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar fields (mounted paths only), each "path free/total"
 #     ("120/477G": the unit once when both share it)
 #   desktop_linux_widgets: true  (roles/desktop/defaults) — the same widgets on sway, as the background; they read the
-#     desktop_widgets_* settings below
+#     desktop_widgets_* settings below. Setting false removes their configuration and cache on any Linux desktop.
 #   desktop_macos_widgets: (desktop_macos_bar: on with aerospace)  (roles/desktop/defaults) — desktop widgets on macOS.
 #     After disabling and applying, restore Apple's widgets in System Settings > Desktop & Dock > Show Widgets > On Desktop.
 #     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather, waves and US storm alerts),
@@ -509,7 +510,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #       optional lines: {"11-2": "Flocks dive offshore"} replaces the detail line in those months).
 #     desktop_widgets_calendar: true (default false) adds a Calendar card with today's and tomorrow's next events. After
 #     `make apply CHUNK=desktop NOSUDO=1`, run `make calendar-access` yourself in a terminal and answer the macOS prompt
-#     (again after a change to calendar.swift rebuilds its app). Event titles and times stay on this machine; once
+#     (again after a rebuild, including repair of a missing or non-executable app). Event titles and times stay on this machine; once
 #     given, any process running as you can start the app and read them.
 #     Undo: set false, apply, then `tccutil reset Calendar local.laptop-setup.desktop-calendar`
 #     The location's lat/lon (2 decimals) is sent to api.open-meteo.com, marine-api.open-meteo.com and api.weather.gov,
@@ -526,8 +527,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     example: [{workspace: 1, output: eDP-1}, {workspace: 2, output: HDMI-A-1}]
 #   desktop_sway_trackpoint_id: ''        (roles/desktop/defaults) — empty disables TrackPoint config; set to device id found via:
 #     swaymsg -t get_inputs | grep -A2 TrackPoint
-#   desktop_i3_trackpoint_id: ""   (roles/desktop/defaults) — empty disables TrackPoint config;
-#     set to e.g. "TPPS/2 Elan TrackPoint" (find with: xinput list | grep -i track)
+#   desktop_i3_trackpoint_id: ""   (roles/desktop/defaults) — empty sets aside an Ansible-managed config on the next root apply.
+#     Set to e.g. "TPPS/2 Elan TrackPoint" (find with: xinput list | grep -i track)
 #   desktop_sway_trackpoint_accel_profile: flat   (roles/desktop/defaults) — flat avoids adaptive curve
 #   desktop_sway_trackpoint_pointer_accel: "-0.5" (roles/desktop/defaults) — cursor speed; tune -0.4 to -0.6
 #   desktop_sway_trackpoint_scroll_factor: 0.5    (roles/desktop/defaults) — TrackPoint scroll speed; lower = slower
@@ -912,5 +913,5 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     desktop_chrome_search_engines_extra here ([{name, keyword, url}], https, {searchTerms} in the URL)
 #   desktop_gnome_dynamic_workspaces: false     (roles/desktop/defaults)
 #   desktop_gnome_workspace_count: 4   (roles/desktop/defaults)
-#   desktop_gnome_xkb_options: [lv3:ralt_switch]  (roles/desktop/defaults)
+#   desktop_gnome_xkb_options: [lv3:ralt_switch]  (roles/desktop/defaults) — [] clears all keyboard options
 #   make workstation-audit            — private metadata report; no install/removal/service changes

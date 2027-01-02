@@ -17,7 +17,7 @@ exec --no-startup-id {{ desktop_i3_polkit_agent }}
 exec --no-startup-id clipit -n
 exec_always --no-startup-id nm-applet
 exec_always --no-startup-id autorandr --change
-{% if desktop_agent_layout_enabled %}
+{% if desktop_agent_layout_enabled | bool %}
 {% set layout_daemon = '--no-startup-id ' ~ ansible_facts['user_dir'] ~ '/.local/bin/agent-layout daemon --replace' %}
 exec_always {{ layout_daemon }}
 bindsym $mod+Ctrl+a exec --no-startup-id {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
@@ -94,7 +94,7 @@ bindsym $mod+Print exec --no-startup-id scrot -s ~/Pictures/screenshot-%F-%H-%M-
 
 # Session
 # i3 runs exec_always on restart only, so replace the daemon on a config reload too.
-bindsym $mod+Shift+r reload{{ '; exec ' ~ layout_daemon if desktop_agent_layout_enabled else '' }}
+bindsym $mod+Shift+r reload{{ '; exec ' ~ layout_daemon if desktop_agent_layout_enabled | bool else '' }}
 bindsym $mod+Ctrl+r restart
 bindsym $mod+Shift+e exec "i3-nagbar -t warning -m 'Exit i3?' -B 'Yes' 'i3-msg exit'"
 

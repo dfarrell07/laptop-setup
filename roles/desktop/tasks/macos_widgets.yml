@@ -99,15 +99,22 @@
         - DesktopCalendar.app/Contents/Info.plist
         - DesktopCalendar.app/Contents/_CodeSignature/CodeResources
         - calendar.entitlements
+        - DesktopCalendar.app/Contents/MacOS/desktop-calendar
       register: _desktop_calendar_built
 
     - name: Build and sign the Calendar app
       when: >-
         not _desktop_calendar_built.results[2].stat.exists
+        or not _desktop_calendar_built.results[4].stat.executable | default(false)
         or _desktop_calendar_built.results[0].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
         or _desktop_calendar_built.results[1].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
         or _desktop_calendar_built.results[3].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
       block:
+        - name: Invalidate the old Calendar signature before repair
+          ansible.builtin.file:
+            path: "{{ _desktop_calendar_app }}/Contents/_CodeSignature/CodeResources"
+            state: absent
+
         - name: Build the Calendar app
           ansible.builtin.command:
             argv:
@@ -132,7 +139,57 @@
               - --entitlements
               - "{{ _desktop_calendar_dir }}/calendar.entitlements"
               - "{{ _desktop_calendar_app }}"
+          register: _desktop_calendar_sign
           changed_when: true
+      always:
+        - name: Discard a partial Calendar signature so the next apply retries
+          ansible.builtin.file:
+            path: "{{ _desktop_calendar_app }}/Contents/_CodeSignature/CodeResources"
+            state: absent
+          when: _desktop_calendar_sign is defined and _desktop_calendar_sign is failed
+
+- name: Disable the widgets (macOS)
+  when: not desktop_macos_widgets | bool
+  block:
+    - name: Remove the widgets' configuration (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/config.json"
+        state: absent
+
+    - name: Unload the widgets' LaunchAgent
+      ansible.builtin.include_tasks: macos_agent.yml
+      vars:
+        _desktop_agent_item: {name: desktop-widgets, enabled: false}
+
+# bootout is asynchronous. When only Calendar is off, leave the live viewer alone:
+# its next collector reads the new config, but an old worker may still hold events.
+- name: Stop any remaining widget processes
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/pkill
+      - -u
+      - "{{ ansible_facts['user_uid'] }}"
+      - -f
+      - '^({{ _viewer }}{{ _python }} -I {{ _collector }}|{{ _reader }} events {{ _state }}/cache/(calendar/)?calendar-answer\.json)$'
+  vars:
+    _home: '{{ ansible_facts["user_dir"] | regex_escape }}'
+    _widgets: '{{ _home }}/\.local/share/laptop-setup/widgets'
+    _state: '{{ _home }}/\.cache/laptop-setup/widgets'
+    _collector: '{{ _widgets }}/collect\.py {{ _widgets }}/config\.json {{ _state }}/widgets\.json'
+    _viewer: >-
+      {% if not desktop_macos_widgets | bool %}{{ _home }}/\.local/bin/desktop-widgets /usr/bin/python3 {{ _collector }}|{% endif %}
+    _python: '(/[^[:space:]]*/)?(python3|Python)'
+    _app: '{{ _widgets }}/DesktopCalendar\.app'
+    _reader: '({{ _app }}/Contents/MacOS/desktop-calendar|/usr/bin/open -n -g -j -W {{ _app }} --args)'
+  register: _desktop_widgets_stop
+  retries: 12
+  delay: 1
+  until: _desktop_widgets_stop.rc != 0
+  failed_when: _desktop_widgets_stop.rc != 1
+  changed_when: _desktop_widgets_stop.attempts > 1
+  when:
+    - not desktop_macos_widgets | bool or not desktop_widgets_calendar | bool
+    - not ansible_check_mode
 
 # Turned off: the app and the events it read go
 - name: Remove the Calendar card's files (macOS)
@@ -143,23 +200,50 @@
     - .local/share/laptop-setup/widgets/DesktopCalendar.app
     - .local/share/laptop-setup/widgets/calendar.swift
     - .local/share/laptop-setup/widgets/calendar.entitlements
+    - .cache/laptop-setup/widgets/cache/calendar
     - .cache/laptop-setup/widgets/cache/calendar.json
     - .cache/laptop-setup/widgets/cache/calendar-answer.json
   when: desktop_macos_widgets | bool and not desktop_widgets_calendar | bool
 
-- name: Run or remove the widgets' LaunchAgent (macOS)
+# The viewer reads the previous board before collecting. Leave a calendar-free board alone on repeat runs.
+- name: Clear rendered Calendar events (macOS)
+  when: desktop_macos_widgets | bool and not desktop_widgets_calendar | bool
+  block:
+    - name: Find boards containing the Calendar card
+      ansible.builtin.find:
+        paths: "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets"
+        patterns: ['^widgets\.json(?:\.[0-9]+)?\Z']
+        use_regex: true
+        contains: '"title"\s*:\s*"Calendar"'
+        read_whole_file: true
+      register: _desktop_calendar_boards
+
+    - name: Remove boards containing Calendar events
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ _desktop_calendar_boards.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: _desktop_calendar_board_removal
+
+- name: Run the widgets' LaunchAgent (macOS)
   ansible.builtin.include_tasks: macos_agent.yml
+  when: desktop_macos_widgets | bool
   loop:
     - name: desktop-widgets
-      enabled: "{{ desktop_macos_widgets | bool }}"
+      enabled: true
       args:
         - "{{ ansible_facts['user_dir'] }}/.local/bin/desktop-widgets"
         - /usr/bin/python3
         - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/collect.py"
         - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/config.json"
         - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets/widgets.json"
-      # a rebuilt program needs a restart, as does a new bar height (read at start); the collector reads afresh
-      reload: "{{ (_desktop_widgets_build is defined and _desktop_widgets_build is changed) or _desktop_widgets_config is changed }}"
+      # a rebuilt program needs a restart, as does a new bar height (read at start); the collector reads afresh.
+      # The viewer keeps the board it holds when the file goes, so removed events need one too.
+      reload: >-
+        {{ (_desktop_widgets_build is defined and _desktop_widgets_build is changed) or _desktop_widgets_config is changed
+           or (_desktop_calendar_board_removal is defined and _desktop_calendar_board_removal is changed) }}
       reload_args:
         - "{{ _desktop_launchctl | default('/bin/launchctl') }}"
         - kickstart

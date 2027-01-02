@@ -68,15 +68,32 @@ class WallpaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             base = str(d / 'wallpaper.png')
-            for name in ('wallpaper.png', 'wallpaper-1e1e2e.png', 'wallpaper-notes.png', 'other.png'):
+            self.run_main(['#1e1e2e', base])
+            for name in ('wallpaper.png', 'wallpaper-123456.png', 'wallpaper-notes.png', 'other.png'):
                 (d / name).write_bytes(b'x')
             result, calls = self.run_main(['#00000080', base], screens='["screen 0", "screen 1"]')
             new = str(d / 'wallpaper-000000.png')
             self.assertEqual(calls[0][-2:], [new, 'set'])
             self.assertEqual(result, {'changed': [new, 'screen 0', 'screen 1',
-                                                  'removed ' + str(d / 'wallpaper-1e1e2e.png'), 'removed ' + base]})
+                                                  'removed ' + str(d / 'wallpaper-1e1e2e.png')]})
             self.assertEqual(pixels(Path(new).read_bytes())[2], {b'\x00\x00\x00'})
-            self.assertEqual(sorted(p.name for p in d.iterdir()), ['other.png', 'wallpaper-000000.png', 'wallpaper-notes.png'])
+            self.assertEqual(sorted(p.name for p in d.iterdir()),
+                             ['other.png', 'wallpaper-000000.png', 'wallpaper-123456.png', 'wallpaper-notes.png', 'wallpaper.png'])
+
+    def test_matching_names_do_not_authorize_replacing_pictures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'trip.png'
+            picture = wallpaper.png(bytes.fromhex('bcda12'))
+            target = base.with_name('trip-000000.png')
+            old = base.with_name('trip-1e1e2e.png')
+            for path in (base, old, target):
+                path.write_bytes(picture)
+            for flags in (['--check'], []):
+                with self.assertRaises(SystemExit):
+                    self.run_main(['#000000', str(base)] + flags)
+                self.assertEqual(target.read_bytes(), picture)
+            self.run_main(['#123456', str(base)])
+            self.assertEqual((base.read_bytes(), old.read_bytes()), (picture, picture))
 
     def test_check_reports_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,7 +101,7 @@ class WallpaperTests(unittest.TestCase):
             Path(base).write_bytes(b'x')
             result, calls = self.run_main(['#1e1e2e', base, '--check'], screens='["screen 0"]')
             want = str(Path(tmp) / 'wallpaper-1e1e2e.png')
-            self.assertEqual(result, {'changed': [want, 'screen 0', 'removed ' + base]})
+            self.assertEqual(result, {'changed': [want, 'screen 0']})
             self.assertEqual(calls[0][-2:], [want, 'list'])
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['wallpaper.png'])
 

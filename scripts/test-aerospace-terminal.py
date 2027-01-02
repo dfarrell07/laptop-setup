@@ -118,12 +118,18 @@ class AeroSpaceTests(unittest.TestCase):
             home = Path(directory)
             config = home / '.config/aerospace'
             config.mkdir(parents=True)
-            (config / 'aerospace.toml').write_text('live\n')
+            live = config / 'aerospace.toml'
+            live.write_text('restored custom config')
+            os.utime(live, (1, 1))
+            tasks.insert(0, {'ansible.builtin.copy': {'dest': str(live), 'content': 'live', 'backup': True}})
             for age, stamp in enumerate(['2026-01-01@10:00:00', '2026-02-01@10:00:00', '2026-03-01@10:00:00',
                                          '2026-04-01@10:00:00']):
-                old = config / f'aerospace.toml.{stamp}~'
+                old = config / f'aerospace.toml.{999 - age}.{stamp}~'
                 old.write_text(stamp)
                 os.utime(old, (1_000_000 + age, 1_000_000 + age))
+            manual = config / 'aerospace.toml.mine~'
+            manual.write_text('hand saved')
+            os.utime(manual, (1, 1))
             (config / 'other.toml.1~').write_text('not ours')
             play = home / 'test.yml'
             play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
@@ -134,9 +140,8 @@ class AeroSpaceTests(unittest.TestCase):
                     env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                     capture_output=True, text=True, timeout=max(60, TEST_TIMEOUT))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(sorted(p.name for p in config.iterdir()),
-                                 ['aerospace.toml', 'aerospace.toml.2026-03-01@10:00:00~',
-                                  'aerospace.toml.2026-04-01@10:00:00~', 'other.toml.1~'])
+                self.assertEqual(sorted(p.read_text() for p in config.iterdir()),
+                                 ['2026-04-01@10:00:00', 'hand saved', 'live', 'not ours', 'restored custom config'])
 
     def test_aerospace_starts_when_it_is_the_wm_and_not_running(self):
         production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
@@ -282,8 +287,21 @@ esac
                 self.assertEqual(result.returncode != 0, failed, result.stdout + result.stderr)
                 return (log.read_text() if log.exists() else ''), int(re.findall(r'changed=(\d+)', result.stdout)[-1])
 
+            bar = home / '.config/sketchybar'
+            (bar / 'plugins').mkdir(parents=True)
+            custom = ['sketchybarrc', 'plugins/status.sh', 'plugins/owner.sh', 'plugins/tokens.py']
+            for name in custom:
+                (bar / name).write_text('custom ' + name)
             (home / 'no-swiftc').touch()
             calls, _ = run()  # a failed build does not stop the bar
+            for name in custom:
+                with self.subTest(name=name):
+                    path = bar / name
+                    if name in ('plugins/owner.sh', 'plugins/tokens.py'):
+                        self.assertEqual(path.read_text(), 'custom ' + name)
+                    else:
+                        self.assertIn('Ansible managed', path.read_text())
+                        self.assertEqual([p.read_text() for p in bar.glob(name + '.*~')], ['custom ' + name])
             self.assertNotIn('swiftc', calls)
             self.assertIn('bootstrap', calls)
             (home / 'no-swiftc').unlink()

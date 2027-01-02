@@ -105,6 +105,7 @@ DOTFILES=(
   .config/environment.d/ssh-agent.conf
   .config/environment.d/containers.conf
   .config/environment.d/gotmpdir.conf
+  .config/environment.d/terminal.conf
   .config/git/config-work
   .config/git/config-personal
   .config/git/allowed_signers

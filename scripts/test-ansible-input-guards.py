@@ -1059,6 +1059,8 @@ class IsolatedPythonTests(unittest.TestCase):
                 argv = command.get('argv') if isinstance(command, dict) else None
                 # a list, or a template that builds one: [<python>, '-I', '-c', lookup(...)]
                 words = argv if isinstance(argv, list) else str(argv or '').split(", '-c'")[:1]
+                if words and words[0] in ('/usr/bin/pkill', '/usr/bin/pgrep'):
+                    continue  # its pattern names processes, Python ones included
                 at = next((i for i, word in enumerate(words) if 'python' in word), None)
                 if at is None:
                     continue

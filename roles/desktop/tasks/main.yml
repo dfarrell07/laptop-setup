@@ -62,7 +62,7 @@
 
 - name: Deploy or remove the desktop widgets (sway)
   ansible.builtin.include_tasks: linux_widgets.yml
-  when: is_linux and desktop_environment == 'sway'
+  when: is_linux and (desktop_environment == 'sway' or not desktop_linux_widgets | bool)
 
 # desktop_wm_browser and desktop_terminal go into the sway/i3 exec lines and environment.d (TERMINAL=): a known name only
 # (no paths, so no shells, sudo or env), as on macOS (scripts/parse-config.py --policy checks the same).
@@ -172,9 +172,7 @@
 
 # --- i3 TrackPoint config (X11 persistent, via xorg.conf.d) ---
 - name: TrackPoint config for i3 (X11, xorg.conf.d)
-  when:
-    - desktop_environment == 'i3'
-    - desktop_i3_trackpoint_id | length > 0
+  when: desktop_environment == 'i3'
   become: true
   tags: [become]
   block:
@@ -183,12 +181,32 @@
         path: /etc/X11/xorg.conf.d
         state: directory
         mode: "0755"
+      when: desktop_i3_trackpoint_id | length > 0
 
     - name: Deploy TrackPoint libinput config (i3/X11)
       ansible.builtin.template:
         src: xorg-trackpoint.conf.j2
         dest: /etc/X11/xorg.conf.d/90-trackpoint.conf
         mode: "0644"
+        backup: true
+      when: desktop_i3_trackpoint_id | length > 0
+
+    - name: Find a managed TrackPoint config when disabled
+      ansible.builtin.find:
+        paths: /etc/X11/xorg.conf.d
+        patterns: [90-trackpoint.conf]
+        read_whole_file: true
+        contains: '\A# (?:Ansible managed|{{ ansible_managed | regex_escape }})(?:\n|\Z)'
+      register: _desktop_trackpoint
+      when: desktop_i3_trackpoint_id | length == 0
+
+    # Xorg reads only *.conf. Keep edits and any previous disabled copies.
+    - name: Set aside the disabled TrackPoint config
+      ansible.builtin.command:
+        cmd: /usr/bin/mv -T --backup=numbered 90-trackpoint.conf 90-trackpoint.conf.disabled
+        chdir: /etc/X11/xorg.conf.d
+        removes: 90-trackpoint.conf
+      when: _desktop_trackpoint.matched | default(0) > 0
 
 # --- Sway config ---
 - name: Ensure Pictures directory exists for screenshots
@@ -255,15 +273,26 @@
     # sway-portals.conf applies only when XDG_CURRENT_DESKTOP=sway; a plain portals.conf would
     # also route GNOME sessions' screen sharing to the wlr backend, which fails on mutter.
     - name: Deploy xdg-desktop-portal sway-portals.conf (Sway screen sharing)
-      ansible.builtin.copy:
-        dest: "{{ ansible_facts['user_dir'] }}/.config/xdg-desktop-portal/sway-portals.conf"
-        mode: "0644"
-        content: |
-          # {{ ansible_managed }}
-          [preferred]
-          default=gtk
-          org.freedesktop.impl.portal.Screenshot=wlr
-          org.freedesktop.impl.portal.ScreenCast=wlr
+      vars:
+        _desktop_portal: "{{ ansible_facts['user_dir'] }}/.config/xdg-desktop-portal/sway-portals.conf"
+      block:
+        - name: Leave the portal symlink to its owner
+          ansible.builtin.debug:
+            msg: "Leaving symlink {{ _desktop_portal }} and its target unchanged. Manage the portal settings there."
+          when: _desktop_portal is link
+
+        - name: Write the Sway portal settings
+          ansible.builtin.copy:
+            dest: "{{ _desktop_portal }}"
+            mode: "0644"
+            backup: true
+            content: |
+              # {{ ansible_managed }}
+              [preferred]
+              default=gtk
+              org.freedesktop.impl.portal.Screenshot=wlr
+              org.freedesktop.impl.portal.ScreenCast=wlr
+          when: _desktop_portal is not link
 
     # GTK settings.ini (Sway: no GNOME settings daemon; GTK reads files directly)
     - name: Deploy GTK settings (Sway)
@@ -290,14 +319,27 @@
       when: _desktop_dconf_dark.failed | default(false)
 
 - name: Deploy TERMINAL environment.d config (Sway/i3)
-  ansible.builtin.copy:
-    content: "TERMINAL={{ desktop_terminal }}\n"
-    dest: "{{ ansible_facts['user_dir'] }}/.config/environment.d/terminal.conf"
-    mode: "0644"
+  vars:
+    _desktop_terminal_conf: "{{ ansible_facts['user_dir'] }}/.config/environment.d/terminal.conf"
   when:
     - is_linux
     - desktop_environment in ['sway', 'i3']
     - not system_is_container  # ~/.config/environment.d not created in containers (common task guards it)
+  block:
+    - name: Leave the terminal symlink to its owner
+      ansible.builtin.debug:
+        msg: "Leaving symlink {{ _desktop_terminal_conf }} and its target unchanged. Set TERMINAL there."
+      when: _desktop_terminal_conf is link
+
+    - name: Set TERMINAL in environment.d
+      ansible.builtin.lineinfile:
+        path: "{{ _desktop_terminal_conf }}"
+        regexp: '^\s*TERMINAL\s*='
+        line: "TERMINAL={{ desktop_terminal }}"
+        create: true
+        backup: true
+        mode: "0644"
+      when: _desktop_terminal_conf is not link
 
 # --- i3status config (shared by i3 and Sway) ---
 # The sway/i3 bar wrapper and the macOS bar (macos_bar.yml) render the same VPN list
@@ -616,17 +658,19 @@
     - name: List the AeroSpace config backups (macOS)
       ansible.builtin.find:
         paths: "{{ ansible_facts['user_dir'] }}/.config/aerospace"
-        patterns: ['aerospace.toml.*~']
+        use_regex: true
+        patterns: ['^aerospace\.toml\.[0-9]+\.[0-9]{4}-[0-9]{2}-[0-9]{2}@[0-9]{2}:[0-9]{2}:[0-9]{2}~\Z']
       register: _desktop_aerospace_backups
       check_mode: false  # read-only probe
 
+    # Ansible preserves the restored file's mtime. Field 3 is the backup timestamp, after the PID.
     - name: Keep only the newest AeroSpace config backups (macOS)
       ansible.builtin.file:
-        path: "{{ item.path }}"
+        path: "{{ ansible_facts['user_dir'] }}/.config/aerospace/{{ item | join('.') }}"
         state: absent
-      loop: "{{ (_desktop_aerospace_backups.files | sort(attribute='mtime', reverse=true))[desktop_aerospace_backups_kept | int :] }}"
-      loop_control:
-        label: "{{ item.path | basename }}"
+      loop: >-
+        {{ (_desktop_aerospace_backups.files | map(attribute='path') | map('basename') | map('split', '.')
+            | sort(attribute='3', reverse=true))[desktop_aerospace_backups_kept | int :] }}
 
     # start-at-login in the config starts AeroSpace from the next login on; this starts it now, in the background
     # and without sudo, so the first run tiles without a logout

@@ -425,10 +425,14 @@ class ChromeHelperTests(unittest.TestCase):
                 self.assertEqual(self.out('prefs'), 'unchanged\npersonal-unknown')
                 self.assertEqual(self.out('search', search_engines=[self.YT]), 'blocked')
 
-    def test_startup_during_backup_prevents_profile_and_database_writes(self):
+    def load_helper(self):
         loader = importlib.util.spec_from_file_location('chrome_helper', HELPER)
         helper = importlib.util.module_from_spec(loader)
         loader.loader.exec_module(helper)
+        return helper
+
+    def test_startup_during_backup_prevents_profile_and_database_writes(self):
+        helper = self.load_helper()
         self.profile('Default', {}, consumer())
         self.web_data('Default')
         lock = self.data / 'SingletonLock'
@@ -439,12 +443,15 @@ class ChromeHelperTests(unittest.TestCase):
             original(*args)
             lock.symlink_to(f'{socket.gethostname()}-{os.getpid()}')
 
+        previous = self.data / 'Default' / 'Web Data.laptop-setup-bak'
+        previous.write_bytes(b'earlier backup')
         for command, func in [('prefs', 'backup'), ('search', 'backup_sqlite')]:
             original = getattr(helper, func)
             with self.subTest(command=command), patch.object(helper, func, start):
                 self.assertEqual(helper.main([command, str(self.spec_file)]), 'running')
                 self.assertEqual(self.prefs('Default'), {})
                 self.assertEqual(self.engines('Default'), {})
+                self.assertEqual(previous.read_bytes(), b'earlier backup')
             lock.unlink(missing_ok=True)
 
     def test_busy_backup_returns_running_without_a_singleton_lock(self):
@@ -459,6 +466,22 @@ class ChromeHelperTests(unittest.TestCase):
             db.close()
         self.assertEqual(self.engines('Default'), {})
         self.assertFalse(list((self.data / 'Default').glob('.Web Data.*')))
+
+    def test_search_busy_commit_keeps_previous_backup(self):
+        import sqlite3
+        from contextlib import closing
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        path = self.data / 'Default' / 'Web Data'
+        previous = path.with_name('Web Data.laptop-setup-bak')
+        previous.write_bytes(b'earlier backup')
+        with closing(sqlite3.connect(path)) as reader:
+            reader.execute('PRAGMA journal_mode=DELETE')
+            reader.execute('BEGIN')
+            reader.execute('SELECT * FROM keywords').fetchall()  # allow BEGIN IMMEDIATE but block COMMIT
+            self.assertEqual(self.out('search', search_engines=[self.YT]), 'running')
+        self.assertEqual(self.engines('Default'), {})
+        self.assertEqual(previous.read_bytes(), b'earlier backup')
 
     def test_backup_without_sqlite_result_constants(self):
         import runpy
@@ -718,12 +741,145 @@ class ChromeHelperTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_overlapping_search_applies_preserve_ownership(self):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        helper = self.load_helper()
+        preview = helper.preview_search
+
+        # Give a second apply a chance to install wiki after the first planned the same addition.
+        # With serialization it waits until the first has published the GUID.
+        def overlap(*args):
+            nonlocal second
+            plan = preview(*args)
+            second = pool.submit(self.out, 'search', search_engines=[self.WIKI])
+            try:
+                second.result(timeout=1)
+            except TimeoutError:
+                pass
+            return plan
+
+        second = None
+        with ThreadPoolExecutor() as pool, patch.object(helper, 'preview_search', overlap):
+            first = helper.cmd_search(dict(self.spec, search_engines=[self.WIKI]), False)
+        self.assertCountEqual([first, second.result()], ['changed', 'unchanged'])
+        self.assertEqual(self.out('search', search_engines=[]), 'changed')
+        self.assertNotIn('wiki', self.engines('Default'))
+
+    def test_search_rechecks_rows_before_writing(self):
+        import sqlite3
+        from contextlib import closing
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        path = self.data / 'Default' / 'Web Data'
+        backup = path.with_name('Web Data.laptop-setup-bak')
+        backup.write_bytes(b'earlier backup')
+        helper = self.load_helper()
+        preview = helper.preview_search
+
+        def recovered(*args):
+            plan = preview(*args)
+            # A second writer completes the change between preview and BEGIN IMMEDIATE.
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO keywords (keyword,short_name,url,favicon_url,safe_for_autoreplace,sync_guid) "
+                           "VALUES ('wiki','Wikipedia',?,'',0,'USER')", (self.WIKI['url'],))
+            return plan
+
+        with patch.object(helper, 'preview_search', recovered):
+            result = helper.cmd_search(dict(self.spec, search_engines=[self.WIKI]), False)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('SELECT sync_guid FROM keywords').fetchall(), [('USER',)])
+        self.assertEqual(result, 'unchanged')
+        self.assertEqual(backup.read_bytes(), b'earlier backup')
+
+    def test_search_backup_covers_the_row_overwritten(self):
+        import sqlite3
+        from contextlib import closing
+        self.profile('Default', {}, consumer())
+        self.web_data('Default', [('wiki', 'Wiki', 'original', 0, 'USER')])
+        path = self.data / 'Default' / 'Web Data'
+        helper = self.load_helper()
+        backup = helper.backup_sqlite
+
+        def competing_edit(db, dest):
+            backup(db, dest)
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'locked'), other:
+                other.execute("UPDATE keywords SET url = 'late edit'")
+
+        for mode in ('delete', 'wal'):
+            with self.subTest(mode=mode), closing(sqlite3.connect(path, timeout=0)) as other:
+                self.assertEqual(other.execute('PRAGMA journal_mode=' + mode).fetchone()[0], mode)
+                with other:
+                    other.execute("UPDATE keywords SET url = 'original'")
+                with patch.object(helper, 'backup_sqlite', competing_edit):
+                    self.assertEqual(helper.cmd_search(dict(self.spec, search_engines=[self.WIKI]), False), 'changed')
+                self.assertEqual(self.engines('Default')['wiki'][1], self.WIKI['url'])
+                with closing(sqlite3.connect(path.with_name('Web Data.laptop-setup-bak'))) as saved:
+                    self.assertEqual(saved.execute('SELECT url FROM keywords').fetchone(), ('original',))
+
+    def test_search_rejects_a_snapshot_that_changed_during_copy(self):
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        journal = self.data / 'Default' / 'Web Data-journal'
+        journal.touch()
+        helper = self.load_helper()
+        copy = shutil.copyfile
+
+        def concurrent_write(src, dest):
+            copy(src, dest)
+            journal.unlink(missing_ok=True)
+
+        with patch.object(shutil, 'copyfile', concurrent_write):
+            self.assertEqual(helper.cmd_search(dict(self.spec, search_engines=[self.WIKI]), False), 'running')
+        self.assertEqual(self.engines('Default'), {})
+
+    def test_search_after_wal_crash(self):
+        self.check_search_recovery('WAL')
+
+    def test_search_after_rollback_crash(self):
+        self.check_search_recovery('DELETE')
+
+    def check_search_recovery(self, mode):
+        import sqlite3
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        path = self.data / 'Default' / 'Web Data'
+        # Exit without closing SQLite. In rollback mode spill a deletion to disk without committing it.
+        subprocess.run([sys.executable, '-c', """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA journal_mode=' + sys.argv[2])
+db.execute('PRAGMA cache_size=2')
+db.execute("INSERT INTO keywords (keyword,short_name,url,favicon_url,safe_for_autoreplace,sync_guid) "
+           "VALUES ('wiki','Wikipedia',?,'',0,'USER')", (sys.argv[3],))
+db.commit()
+if sys.argv[2] == 'DELETE':
+    db.execute('DELETE FROM keywords')
+    db.execute('CREATE TABLE spill (data BLOB)')
+    db.execute('INSERT INTO spill VALUES (zeroblob(100000))')
+os._exit(0)
+""", str(path), mode, self.WIKI['url']], check=True)
+        snapshot = {p: p.read_bytes() for p in path.parent.glob('Web Data*')}
+        self.assertTrue(path.with_name('Web Data-' + ('wal' if mode == 'WAL' else 'journal')).exists())
+        check = self.out('search', '--check', search_engines=[self.WIKI])
+        self.assertEqual({p: p.read_bytes() for p in path.parent.glob('Web Data*')}, snapshot)
+        self.assertEqual(self.out('search', search_engines=[self.WIKI, self.YT]), 'changed')
+        db = sqlite3.connect(path)
+        try:
+            self.assertEqual(db.execute('SELECT keyword FROM keywords ORDER BY keyword').fetchall(),
+                             [('wiki',), ('y',)])
+        finally:
+            db.close()
+        self.assertEqual(check, 'unchanged')
+
     def test_search_engines_go_into_personal_profiles_only(self):
         self.profile('Default', {}, consumer())
         self.profile('Profile 1', {}, WORK)
         self.web_data('Default', [('google.com', 'Google', 'https://www.google.com/search?q={searchTerms}', 1, 'G')])
         self.web_data('Profile 1')
         self.assertEqual(self.out('search', '--check', search_engines=[self.WIKI, self.YT]), 'changed')
+        self.assertFalse(self.state.exists())  # no ownership or lock file for a preview
         self.assertNotIn('wiki', self.engines('Default'))  # check mode writes nothing
         self.assertEqual(self.out('search'), 'changed')
         have = self.engines('Default')

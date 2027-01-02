@@ -188,24 +188,31 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   one cancels the load). Never
   `dconf reset /org/gnome/`: it wipes every GNOME setting. Restore or delete `~/.config/sway/config`, `~/.config/swaylock/config`,
   `~/.config/i3/config`, `~/.config/i3status/config`, `~/.config/xdg-desktop-portal/sway-portals.conf`,
-  `~/.config/gtk-3.0/settings.ini`, `~/.config/gtk-4.0/settings.ini`, `~/.config/alacritty/alacritty.toml` (in the `make backup`
-  directory; a Sway, swaylock or i3 config the run replaced is also beside it as `config.<timestamp>~`) and
-  `~/.config/environment.d/terminal.conf`; `sudo rm /etc/X11/xorg.conf.d/90-trackpoint.conf` where present.
+  `~/.config/gtk-3.0/settings.ini`, `~/.config/gtk-4.0/settings.ini` and `~/.config/alacritty/alacritty.toml` from the
+  `make backup` directory. Restore the `TERMINAL` line in `~/.config/environment.d/terminal.conf` from that backup or remove
+  the line if new. A changed terminal, portal, Sway, swaylock or i3 file also has a sibling `<file>.<pid>.<date>@<time>~`.
+  If the terminal or portal file is a symlink, the role leaves the link and its target alone.
+  For i3, clear `desktop_i3_trackpoint_id` and reapply with root tasks enabled. A file at
+  `/etc/X11/xorg.conf.d/90-trackpoint.conf` with the Ansible managed header moves to `90-trackpoint.conf.disabled`,
+  keeping any earlier disabled copies as numbered backups. Files without the header stay active.
+  To restore a saved copy, move it back to `90-trackpoint.conf`. Log in again for Xorg to pick up the change.
   Packages: `sudo dnf history list`, `sudo dnf history info <id>` for the one transaction the desktop run installed, then
   `sudo dnf history undo <id>`. Never `dnf remove` dconf or gnome-keyring by name: GDM and gnome-session depend on them.
 - **macOS undo:** first any step here that runs `make apply CHUNK=desktop` (widgets and agent-layout, the bar, a desktop Mac kept unlocked), since an apply
   writes the defaults again. Widgets: set `desktop_macos_widgets: false`; agent-layout: set
   `desktop_agent_layout_enabled: false`; then `make apply CHUNK=desktop NOSUDO=1`, which removes each job (and the widgets'
   files). To show Apple's widgets again, select On Desktop under System Settings > Desktop & Dock > Show Widgets
-  (`com.apple.WindowManager StandardHideWidgets`). The Calendar card alone: `desktop_widgets_calendar: false`, apply, then
+  (`com.apple.WindowManager StandardHideWidgets`). To remove just the Calendar card, set `desktop_widgets_calendar: false`
+  and apply. This clears cached events and the board containing them. Then run
   `tccutil reset Calendar local.laptop-setup.desktop-calendar`. Then `defaults delete <domain> <key>` for each entry in `desktop_macos_defaults` (macOS defaults return; for the
   `currentHost` one, `defaults -currentHost delete com.apple.screensaver idleTime`), then
   `killall Dock SystemUIServer Finder`; restore or delete `~/.config/ghostty/config` and `~/.config/aerospace/aerospace.toml`
   (both managed: a run replaces hand edits and keeps the old file beside it as `<file>.<pid>.<date>@<time>~`).
+  AeroSpace retains the newest `desktop_aerospace_backups_kept` such copies (two by default). Other names are left alone.
   Terminal.app's "When the shell exits" (`desktop_macos_terminal_shell_exit_action`) is back in Terminal > Settings >
   Profiles > Shell; set the variable to `''` first or the next run sets it again.
   The solid desktop (`desktop_macos_wallpaper_color`): set the variable to `''`, pick a picture in System Settings >
-  Wallpaper, then delete `~/.local/share/laptop-setup/wallpaper-*.png`.
+  Wallpaper, then remove only the generated colour file (by default `~/.local/share/laptop-setup/wallpaper-<rrggbb>.png`).
   With `desktop_environment: aerospace` the chunk also starts AeroSpace when it is not running (`aerospace-running`); quit
   it from its menu bar icon.
 - **macOS HostName:** `sudo scutil --set HostName ""` clears it, but the next desktop apply sets one again; to keep
@@ -221,7 +228,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   agent: `launchctl bootout gui/$(id -u)/com.laptop-setup.sketchybar` (and `.borders`), delete the plists, and choose
   Never in System Settings > Menu Bar > Automatically hide and show the menu bar (or
   `defaults write NSGlobalDomain _HIHideMenuBar -bool false` and log out). Left behind: `~/.local/bin/{sketchybar,borders}`,
-  `~/.config/sketchybar`, `~/.cache/sketchybar`.
+  `~/.config/sketchybar`, `~/.cache/sketchybar`. Restore replaced SketchyBar files from the adjacent
+  `<file>.<pid>.<date>@<time>~` backups. Unused plugins such as `owner.sh` and `tokens.py` stay in place.
 
 ### macOS remote access
 

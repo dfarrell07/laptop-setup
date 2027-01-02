@@ -398,7 +398,7 @@ desktop_gnome_ui_dconf:
   - key: /org/gnome/desktop/wm/preferences/num-workspaces
     value: "{{ desktop_gnome_workspace_count | int | string }}"
   - key: /org/gnome/desktop/input-sources/xkb-options
-    value: "{{ desktop_gnome_xkb_options | to_json }}"
+    value: "{{ desktop_gnome_xkb_options | to_json if desktop_gnome_xkb_options else '@as []' }}"
   # keyboard repeat delay — match Sway/i3 200ms
   - key: /org/gnome/desktop/peripherals/keyboard/delay
     value: "uint32 {{ desktop_wm_repeat_delay }}"

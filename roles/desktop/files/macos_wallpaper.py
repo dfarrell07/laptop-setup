@@ -4,13 +4,12 @@ Usage: macos_wallpaper.py '#rrggbb[aa]' /path/to/wallpaper.png [--check]
 
 Writes a small PNG of that colour (alpha ignored) as <stem>-<rrggbb>.png beside the given path, so a new colour is a
 new file: macOS caches a desktop picture by path and would keep showing the old one. Sets it on each screen whose
-picture is something else, then removes the given path and older <stem>-<rrggbb>.png files. It sets the picture
+picture is something else, then removes only exact matches for older generated colours. It sets the picture
 through NSWorkspace from JavaScript for Automation: AppKit, not AppleEvents to Finder or System Events, so no
 Automation or Accessibility prompt. NSWorkspace sets the current Space of each screen only; another Space still
 showing a removed file falls back to the default picture. Prints JSON {"changed": [...]}; --check reports and
 writes nothing.
 """
-import contextlib
 import glob
 import json
 import os
@@ -68,11 +67,16 @@ def write(path, data):
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        raise
+        os.link(tmp, path)  # publish atomically without replacing a file that appeared meanwhile
+    finally:
+        os.unlink(tmp)
+
+
+def matches(path, data):
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    with open(path, 'rb') as f:
+        return f.read(len(data) + 1) == data
 
 
 def main(argv):
@@ -85,12 +89,10 @@ def main(argv):
     path = target(colour, base)
     data = png(bytes.fromhex(colour[1:7]))
     changed = []
-    try:
-        with open(path, 'rb') as f:
-            same = f.read() == data
-    except FileNotFoundError:
-        same = False
-    if not same:
+    if os.path.lexists(path):
+        if not matches(path, data):
+            sys.exit(f'Refusing to replace an existing picture: {path}')
+    else:
         changed.append(path)
         if not check:
             write(path, data)
@@ -100,8 +102,9 @@ def main(argv):
         sys.exit('setting the desktop picture failed: ' + proc.stderr.strip()[-300:])
     changed += json.loads(proc.stdout or '[]')
     stem = os.path.splitext(base)[0]
-    for old in sorted(set(glob.glob(glob.escape(stem) + '*.png')) - {path}):
-        if old == base or re.fullmatch(re.escape(stem) + r'-[0-9a-f]{6}\.png', old):
+    for old in sorted(glob.glob(glob.escape(stem) + '-*.png')):
+        rgb = re.fullmatch(re.escape(stem) + r'-([0-9a-f]{6})\.png', old)
+        if old != path and rgb and matches(old, png(bytes.fromhex(rgb[1]))):
             changed.append('removed ' + old)
             if not check:
                 os.unlink(old)
