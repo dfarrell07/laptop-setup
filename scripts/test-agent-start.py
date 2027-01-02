@@ -5534,6 +5534,22 @@ class AgentStartResume(AgentStartBase):
     def argv(self, call):
         return (call / 'argv').read_text().split('\0')[:-1]
 
+    def test_checked_belongs_to_the_current_launch(self):
+        self.started()
+        self.assertIn('checked: yes', self.start('status', S).stdout)
+        result = self.resume()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('checked: yes', self.start('status', S).stdout)
+        args = ('restart', S, '--handoff', str(self.handoff()))
+        result = self.start(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('checked: yes', self.start('status', S).stdout)
+        tmux = self.bin / 'tmux'
+        tmux.write_text(tmux.read_text().replace('\n', '\ncase "$*" in *capture-pane*) exit 1 ;; esac\n', 1))
+        result = self.start(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('checked: yes', self.start('status', S).stdout)
+
     def test_a_running_session_is_stopped_and_resumed_with_its_flags_and_no_prompt(self):
         self.started(extra=['--model', 'opus', '--title', 'Fix CI'])
         (first,) = self.calls()
