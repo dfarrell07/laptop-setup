@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -446,10 +447,12 @@ class RestartTests(unittest.TestCase):
     def test_a_slow_stop_is_put_right_by_a_later_run_once_the_harness_is_gone(self):
         (self.home / 'slow').touch()
         self.marker()
-        result = self.run_it()
+        with mock.patch.dict(os.environ, TZ='UTC0'):
+            result = self.run_it()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(self.ledger()['pending']['id'], OLD)
-        self.run_it()  # still running: left alone
+        with mock.patch.dict(os.environ, TZ='EST5'):
+            self.run_it()  # same process after a timezone change: leave it alone
         self.assertEqual(len(self.calls()), 1)
         subprocess.run(['kill', str(self.old)], check=True)
         for _ in range(100):
