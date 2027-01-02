@@ -848,6 +848,20 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('repository folder is missing', done.stderr)
 
     def test_developer_requires_a_worktree_after_dispatch(self):
+        self.lost_repository('agentd sessions need a git repository')
+
+    def test_developer_cannot_fall_back_to_an_enclosing_repository(self):
+        git('init', '-q', '-b', 'main', cwd=self.roots)
+        folder = self.roots / 'src/proj'
+        folder.mkdir()
+        (folder / 'f').touch()
+        git('add', 'src/proj/f', cwd=self.roots)
+        git('commit', '-qm', 'outer', cwd=self.roots)
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=self.roots)
+        shutil.rmtree(folder)  # issue_setup clones the nested repository here
+        self.lost_repository('repository top changed')
+
+    def lost_repository(self, refusal):
         repo, ident = self.issue_setup()
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
         # Lose the repository after dispatch has checked it, during the launcher's classification.
@@ -856,7 +870,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         done = self.manager('upkeep')
         self.assertTrue((self.home / 'saved').exists(), done.stderr)
         self.assertFalse((self.home / 'launched').exists(), done.stderr)
-        self.assertIn('agentd sessions need a git repository', done.stderr)
+        self.assertIn(refusal, done.stderr)
 
     def test_a_developer_is_not_started_in_a_repository_that_reaches_above_the_roots(self):
         self.issue_setup()

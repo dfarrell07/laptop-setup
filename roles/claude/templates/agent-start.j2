@@ -1421,6 +1421,7 @@ swarm_folder() {
 # The commit a new worktree of repository $1 starts from: sets base (its name) and basec (its commit), or refuses. $2 D, $3 --here
 resolve_base() {
 	local ref
+	[ "${AGENT_START_REPO_TOP:-$1}" = "$1" ] || die "refused: repository top changed since agentd dispatch (got $1)"
 	if [ -n "$3" ]; then
 		base=HEAD
 		basec=$(git -C "$2" rev-parse --verify -q HEAD) || die "refused: $2 has no commit for --here"
