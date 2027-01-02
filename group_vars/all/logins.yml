@@ -265,7 +265,8 @@ _logins_catalog:
     args:
       config_dir: "{{ ansible_facts['user_dir'] }}/.grok-personal"
       argv: [test, -s, "{{ ansible_facts['user_dir'] }}/.grok-personal/auth.json"]
-    fix: "GROK_HOME=~/.grok-personal grok login (add --device-auth where no browser opens)"
+    hint: Add --device-auth where no browser opens.
+    fix: GROK_HOME=~/.grok-personal grok login
     blocks: "Grok sessions and delegate runs on grok:personal"
     lasts: provider-managed OAuth refresh; exact lifetime not exposed
     refreshable: false
