@@ -575,8 +575,10 @@ more often.
 - **Restart before compaction.** A clean restart from the handoff beats auto-compaction (a fresh start is about 38k
   tokens, a compaction leaves about 68k and loses detail). At Stop, a named session whose context reaches 70% of its
   compact window (140k of 200k; 70k of the manager's 100k), or that is over 6 hours old with at least 60k tokens, is
-  asked once for its handoff (at most 3 asks, 10 minutes apart). Once the file changed and the Stop payload shows no
-  background task or cron, the hook writes `~/.local/state/agent-handoff/restart-ready/<hash>.json` (`v`, `session_id`,
+  reminded to save its handoff (at most 3 asks, 10 minutes apart). Once the file changed and the Stop payload shows no
+  background task or cron, a Claude session matching its `agent-start` launch name and folder with
+  `~/.local/bin/agentd-restart` installed can request a restart. Other sessions keep their standing-work holds
+  and receive only a reminder. For an eligible session the hook writes `~/.local/state/agent-handoff/restart-ready/<hash>.json` (`v`, `session_id`,
   `session_name`, `pid`, `cwd` = the folder the session started in (what its handoff is keyed by), `current_cwd`,
   `transcript`, `transcript_mtime_ns`, `handoff`, `rev` = sha256 of the handoff, `at`, `reason`, `tokens`; mode 0600 in
   a 0700 folder), the contract for an executor. A hook that finds a claim under 2 hours old lets the session go idle
@@ -600,8 +602,8 @@ more often.
   and resumed by a later run once it is gone, as is a resume that failed, for up to 6 hours. A prompt that arrives in
   the milliseconds between the last transcript check and the SIGTERM would be lost. `agentd-restart --dry-run` shows
   what it would do. For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles
-  and the handoff stays current. With no executor, a later Stop can send it back to work and delete the marker.
-  The deadline itself never wakes an idle session. The hook tells the person `/clear` does the same as a restart.
+  and the handoff stays current. If the executor is removed, a later Stop can send it back to work and delete the marker.
+  The deadline itself never wakes an idle session. Use `/clear` to start fresh manually.
   The monitor asks only when the Stop payload carries
   `background_tasks` and `session_crons` and the run is not headless. Auto-compact stays on as the net: disabling it
   makes a session fail at the model limit. Scheduled and `delegate` runs are one-shot and never reach it.
