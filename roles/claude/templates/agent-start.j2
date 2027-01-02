@@ -2217,7 +2217,7 @@ resume_session() {
 	else
 		valid_handoff "$id" || die "refused: $id is not a session's handoff file (agent-handoff path)"
 	fi
-	case $want in *[!0-9]*) die "usage: agent-start resume S --session-id UUID [--pid P]" 2 ;; esac
+	case $want in *[!0-9]*) die "$kind: --pid must contain only digits" 2 ;; esac
 	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made" "${REVIVE:+4}"
 	meta_load "$sdir"
 	resume_refusal "$s"
