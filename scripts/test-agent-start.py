@@ -6422,6 +6422,36 @@ esac
         self.assertFalse((self.state() / S / 'conversation.prev').exists())  # taken back, not left
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
 
+    def test_a_short_backup_copy_preserves_both_conversations(self):
+        first, sid = self.kept()
+        state = self.state() / S
+        backup = state / 'conversation.prev'
+        backup.write_text('33333333-3333-4333-8333-333333333333\n')
+        cp = self.bin / 'cp'
+        cp.write_text(f'#!/bin/sh\ncase "$1" in */conversation) echo partial > "$2"; exit 1 ;; esac\n'
+                      f'exec {shutil.which("cp", path=SYSTEM_PATH)} "$@"\n')
+        cp.chmod(0o755)
+        result = self.resume()
+        self.assertEqual(backup.read_text(), '33333333-3333-4333-8333-333333333333\n')
+        self.assertEqual((state / 'conversation').read_text().strip(), sid)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), [first])
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can overwrite a read-only backup')
+    def test_a_failed_backup_leaves_the_current_conversation_and_starts_no_harness(self):
+        first, sid = self.kept()
+        state = self.state() / S
+        backup = state / 'conversation.prev'
+        old = '33333333-3333-4333-8333-333333333333'
+        backup.write_text(old + '\n')
+        backup.chmod(0o400)
+        result = self.resume()
+        self.assertEqual((state / 'conversation').read_text().strip(), sid)
+        self.assertEqual(backup.read_text().strip(), old)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('conversation.prev', result.stderr)
+        self.assertEqual(self.calls(), [first])
+
     def test_a_relaunch_of_the_same_conversation_leaves_the_backup_of_the_one_before_it(self):
         # a reboot between a restart and the new harness's first turn: the boot retry resumes the new id, and the last
         # conversation that holds work must stay reachable
