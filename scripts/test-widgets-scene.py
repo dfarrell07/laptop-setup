@@ -205,14 +205,14 @@ class RenderTests(unittest.TestCase):
         with patch.dict(os.environ, TZ="America/Santiago"):
             time.tzset()
             start = datetime(2026, 9, 6, 1).timestamp()
-            times = [start + i * 3600 for i in range(4)]  # 1, 2, 3, 4
-            hours = dict(time=times, temperature_2m=[10] * 4, weather_code=[0, 0, 61, 95])
+            times = [start + i * 3600 for i in range(-1, 4)]  # 23, then 1, 2, 3, 4
+            hours = dict(time=times, temperature_2m=[10] * 5, weather_code=[0, 0, 0, 61, 95])
             for marks in (collect.hour_marks(hours, start, times[-1], None),
                           collect.hours_row(hours, start)[0]["chart"]["marks"]):
                 self.assertEqual([(m["at"], m["icon"]) for m in marks],
-                                 [(start, collect.icon(61)), (times[2], collect.icon(95))])
+                                 [(start, collect.icon(61)), (times[3], collect.icon(95))])
             tide = dict(ROWS[2]["chart"], start=start, end=start + 86400, hours=[dict(at=start, thunder=True)], marks=[])
-            row, = scene.draw_rows([dict(chart=scene.read_chart(tide, times[2]))], 0, 392, times[2])
+            row, = scene.draw_rows([dict(chart=scene.read_chart(tide, times[3]))], 0, 392, times[3])
             self.assertNotIn('class="thunder"', row.svg)
 
     def test_autumn_forecast_block_includes_the_fourth_hour_until_three(self):
