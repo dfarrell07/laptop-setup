@@ -1653,13 +1653,56 @@ class LayoutTests(unittest.TestCase):
         hours = [{'at': now + h * 3600, 'icon': 'sun', 'temp': f'{h}°', 'mph': '9'} for h in (-6, 6)]
         chart = self.CHART | {'kind': 'sea', 'start': now - 43200, 'end': now + 43200, 'hours': hours}
         words = [line[0] for line in self.drawn('hours', chart, '632')]
-        self.assertTrue({'now', 'mph', '6°'} <= set(words), words)
+        self.assertTrue({'now', 'N↑ · wind mph', '6°'} <= set(words), words)
         self.assertNotIn('-6°', words)
 
     def test_a_year_of_one_number_has_no_range(self):
         season = {'now': 5, 'low': 5, 'high': 5, 'text': '5%', 'least': '5%', 'most': '5%', 'trend': 0}
         words = [line[0] for line in self.drawn('animals', [{'text': 'Gannet', 'season': season}], '392')]
         self.assertEqual(words, ['Gannet', '5%'])
+
+    def test_strip_warnings_and_gusts_never_overlap(self):
+        now = time.time()
+        start = now // 3600 * 3600
+        kinds = [{'thunder': True, 'fog': True}, {'low_vis': True}, {'fog': True, 'temp': '', 'icon': ''}, {'thunder': True}, {}]
+        hours = [{'at': start + i * 10800 + 3600, 'icon': 'sun.max.fill', 'temp': '-12°', 'mph': '25', 'gust': '100+',
+                  'from': 180, 'shore': 'on', **kinds[i % 5]} for i in range(9)]
+        chart = self.CHART | {'kind': 'sea', 'start': start, 'end': start + 28 * 3600, 'hours': hours}
+        for size in ('1280x800', '1512x945'):
+            done = subprocess.run([str(self.folder / 'layout'), 'board'], check=True, capture_output=True, text=True,
+                                  input=json.dumps({'cards': [{'title': 'Beach', 'rows': [{'text': '', 'chart': chart}]}]}),
+                                  timeout=60, env={**os.environ, 'BOUNDS': size})
+            boxes = [(line.split('|')[1], *map(float, line.split('|')[2:])) for line in done.stdout.splitlines()
+                     if line.startswith('bounds|') and line.split('|')[1]]
+            self.assertTrue({'Fog', 'Vis↓', '100+', 'onshore', 'offshore'} <= {b[0] for b in boxes}, boxes)
+            for i, (one, x, y, w, h) in enumerate(boxes):
+                for other, a, b, u, v in boxes[:i]:
+                    with self.subTest(size=size, one=one, other=other):
+                        self.assertTrue(x + w <= a or a + u <= x or y + h <= b or b + v <= y, (x, y, w, h, a, b, u, v))
+
+    def picture(self, scene, size='1512x945'):
+        target = self.folder / 'scene.png'
+        done = subprocess.run([str(self.folder / 'layout'), 'board', str(target)], check=True, capture_output=True, text=True,
+                              input=json.dumps({'cards': [{'title': 'Beach', 'scene': scene, 'rows': []}]}),
+                              timeout=60, env={**os.environ, 'BOUNDS': size})
+        return target.read_bytes(), {line.split('|')[1] for line in done.stdout.splitlines() if line.startswith('bounds|')}
+
+    def test_shore_wording_needs_a_shore_and_moonrise_says_its_phase(self):
+        moon = {'up': -10, 'bearing': 20, 'rise': -120, 'below': True, 'lit': 0.45, 'text': 'moonrise in 5h'}
+        for faces, caption in ((None, 'moonrise in 5h, 45% lit'), (90, 'moonrise in 5h, 45% lit, behind you')):
+            words = self.picture({'moon': moon, 'shore_faces': faces, 'faces': 180})[1]
+            self.assertIn(caption, words)
+            self.assertEqual('E' in words, faces is not None, words)
+
+    def test_day_animals_are_not_drawn_at_night_or_in_storms(self):
+        def scene(up, kind, *names):
+            return {'sun': {'up': up, 'bearing': 0, 'below': up < 0},
+                    'air': {'text': '', 'detail': '', 'cloud': 1, 'kind': kind, 'heavy': False},
+                    'life': [{'icon': name, 'chance': 20} for name in names]}
+        for up, kind, name, shown in ((-30, '', 'pelican', False), (30, 'storm', 'gannet', False),
+                                      (30, 'rain', 'monarch', False), (30, 'rain', 'pelican', True)):
+            with self.subTest(up=up, kind=kind, name=name):
+                self.assertEqual(self.picture(scene(up, kind, name))[0] != self.picture(scene(up, kind))[0], shown)
 
     def test_warnings_are_drawn_over_the_picture(self):
         beach = {'title': 'Beach', 'detail': 'here', 'scene': {}, 'rows': [{'text': 'Rip', 'color': 'bad'}]}
