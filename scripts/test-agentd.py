@@ -3374,6 +3374,20 @@ esac
         start = text.index("<<'PY' || true\n", text.index("read -r -d '' NUDGES_PY")) + len("<<'PY' || true\n")
         return text[start:text.index('\nPY\n', start)]
 
+    def test_a_fifo_handoff_fails_the_listing_without_waiting(self):
+        self.login_stub()
+        self.named_session('Busy Bee', 'Standing: go on\n')
+        handoff, = (self.home / '.local/state/agent-handoff').iterdir()
+        handoff.unlink()
+        os.mkfifo(handoff)
+        self.login_state_dir.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run([sys.executable, '-I', '-c', self.helper_code(), str(self.login_state_dir),
+                                 'list', 'claude', str(self.home / '.local/bin/agent-handoff'), str(self.mgr_dir)],
+                                input=(self.homes / 'claude/agents.json').read_text(), env=self.env(),
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('not a plain file', result.stderr)
+
     def test_a_fifo_at_the_nudge_lock_fails_without_waiting(self):
         state = self.home / '.local/state/agentd'
         state.mkdir(parents=True, exist_ok=True)
