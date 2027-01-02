@@ -118,6 +118,37 @@ class BackupInstallTests(unittest.TestCase):
         self.assertIn('exists: --force', self.backup().stderr)  # no silent overwrite
         self.assertEqual(self.backup('--force').returncode, 0)
 
+    def test_force_keeps_complete_archive_when_a_profile_is_unreadable(self):
+        self.assertEqual(self.backup().returncode, 0)
+        before = self.archive.read_bytes()
+        profile = self.old / 'Profile 1'
+        profile.chmod(0)
+        try:
+            result = self.backup('--force')
+        finally:
+            profile.chmod(0o700)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('nothing written', result.stderr)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_force_keeps_complete_archive_when_a_bookmark_link_dangles(self):
+        self.assertEqual(self.backup().returncode, 0)
+        before = self.archive.read_bytes()
+        bookmarks = self.old / 'Profile 1' / 'Bookmarks'
+        bookmarks.unlink()
+        bookmarks.symlink_to(self.old / 'unmounted')
+        self.assertNotEqual(self.backup('--force').returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_force_keeps_complete_archive_when_a_profile_is_not_a_directory(self):
+        self.assertEqual(self.backup().returncode, 0)
+        before = self.archive.read_bytes()
+        profile = self.old / 'Profile 1'
+        profile.rename(self.old / 'moved')
+        profile.write_text('not a directory')
+        self.assertNotEqual(self.backup('--force').returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), before)
+
     def test_refusals_before_writing(self):
         self.assertIn('fewer than 3', self.backup('--min-recipients', '3').stderr)
         self.assertIn('--machine', subprocess.run([sys.executable, '-I', str(BACKUP), '--chrome-dir', str(self.old)],

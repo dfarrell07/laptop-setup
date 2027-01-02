@@ -506,6 +506,7 @@ UNTRACKED_ALLOWED = re.compile(r'''(?x)
   | (?: group_vars/all | secrets )/(?:
       vault\.yml\.pre-shared (?: \.[A-Za-z0-9]{6} )?
       | vault\.yml\.(?:shared|import|pull)\.[A-Za-z0-9]{6}
+      | vault\.yml\.(?:shared|import|pull|pre-shared|init)\.tmp\.[A-Za-z0-9]{12}
       | vault\.yml\.shared\.tmp | \.vault-set\.[a-z0-9_]{8} )
   | scripts/vault-pass\.sh (?: \.sha256 | \.pre-shared[^/]* | \.new\.[^/]+ | \.[A-Za-z0-9]{6} )?
   | (?: \.venv | node_modules | collections | galaxy_cache | tmp | \.claude ) (?: /.* )?

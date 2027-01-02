@@ -116,7 +116,8 @@ class VaultPathTests(unittest.TestCase):
         for directory in ('group_vars/all', 'secrets'):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
             for name in ('vault.yml', '.vault-set.abcd1234', 'vault.yml.shared.abcdef',
-                         'vault.yml.pre-shared.abcdef', 'vault.yml.import.abcdef', 'vault.yml.pull.abcdef'):
+                         'vault.yml.pre-shared.abcdef', 'vault.yml.import.abcdef', 'vault.yml.pull.abcdef',
+                         *(f'vault.yml.{kind}.tmp.ABC123xyz456' for kind in ('shared', 'import', 'pull', 'pre-shared', 'init'))):
                 path = directory + '/' + name
                 if path == OLD:
                     continue
@@ -587,15 +588,13 @@ esac''')
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('updated', result.stdout)
 
-    def test_shared_install_cleans_only_its_own_abandoned_temps(self):
-        abandoned = self.vault.with_name('vault.yml.shared.ABC123')
-        abandoned.write_bytes(self.vault.read_bytes())
-        keep = self.vault.with_name('vault.yml.shared.notes')
-        keep.write_text('unrelated\n')
+    def test_shared_install_deletes_no_sibling_of_the_vault(self):
+        keep = [self.vault.with_name(f'vault.yml.shared.{name}') for name in ('backup', 'tmp.ABC123xyz456')]
+        for path in keep:
+            path.write_text('unrelated\n')
         result = self.shared_install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(abandoned.exists())
-        self.assertTrue(keep.exists())
+        self.assertEqual([path.exists() for path in keep], [True, True])
 
     def test_shared_install_checks_each_copy_chmod_and_rename_failure(self):
         before = self.vault.read_bytes()

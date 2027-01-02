@@ -118,6 +118,8 @@ secrets/vault.yml.pull.*
 /secrets/vault.yml
 /group_vars/all/.vault-set.*
 /secrets/.vault-set.*
+/group_vars/all/vault.yml.init.tmp.*
+/secrets/vault.yml.init.tmp.*
 /group_vars/all/vault.yml.shared.*
 /secrets/vault.yml.shared.*
 /group_vars/all/vault.yml.pre-shared.*

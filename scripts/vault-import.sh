@@ -46,7 +46,6 @@ fi
 # macOS, never $TMPDIR (agents point it at disk).
 secret_tmp=/run/user/$(id -u)
 [[ -d $secret_tmp && -O $secret_tmp ]] || secret_tmp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || secret_tmp=/tmp
-vault_cleanup_temps "$VAULT" import || die "cannot remove abandoned vault-import temp"
 tmp='' prev='' prev_sha=''
 wrote=false committed=false had_prev=false had_sha=false stub=true
 restore() {
@@ -61,7 +60,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
+tmp=$(vault_temp "$VAULT" import)
+prev=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
 prev_sha=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
 chmod 600 "$tmp" "$prev" "$prev_sha"
 if [[ -f $PASS_SH ]]; then

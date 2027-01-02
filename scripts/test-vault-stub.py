@@ -56,9 +56,13 @@ class VaultStubTests(unittest.TestCase):
 
 
 FAKE_DISPATCH = """#!/bin/bash
-# Fake verify-ansible-args.sh: log the call; for encrypt --output FILE -, keep stdin as FILE.plain and write a header.
+# Stand in for a round trip without a key.
 echo "$*" >> "$(dirname "$0")/calls.log"
-[ "$2 $3 $5" = "encrypt --output -" ] && cat > "$4.plain" && printf '$ANSIBLE_VAULT;1.1;AES256\\n3031\\n' > "$4"
+if [ "$2" = decrypt ]; then
+    grep -qx 3031 "$5" && cat scripts/plain
+else
+    cat > scripts/plain && printf '$ANSIBLE_VAULT;1.1;AES256\\n3031\\n' > "$4"
+fi
 """
 
 
@@ -139,7 +143,7 @@ class VaultInitTests(unittest.TestCase):
         return r.returncode, r.stdout + r.stderr
 
     def plain(self):
-        return self.repo / (self.VAULT + '.plain')
+        return self.repo / 'scripts/plain'
 
     def calls(self):
         log = self.repo / 'scripts/calls.log'
@@ -171,6 +175,18 @@ class VaultInitTests(unittest.TestCase):
         self.assertFalse(self.skip_worktree())
         self.assertEqual(self.calls(), [])
 
+    def test_short_write_with_success_status_keeps_plaintext(self):
+        self.write_pass("pass='fixture'")
+        self.write_keys()
+        vault = self.repo / self.VAULT
+        vault.write_text(STUB + 'vault_extra: only-copy\n')
+        before = vault.read_bytes()
+        (self.repo / 'scripts/verify-ansible-args.sh').write_text(FAKE_DISPATCH.replace('3031\\n', '30'))
+        rc, out = self.run_init()
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(vault.read_bytes(), before)
+        self.assertEqual(list(vault.parent.iterdir()), [vault])
+
     def test_encrypts_filled_stub_once(self):
         self.write_pass("pass='real-yubikey-derived'")
         self.write_keys()
@@ -179,6 +195,7 @@ class VaultInitTests(unittest.TestCase):
         self.assertTrue(self.skip_worktree())
         vault = self.repo / self.VAULT
         self.assertTrue(vault.read_text().startswith('$ANSIBLE_VAULT'))
+        self.assertEqual(vault.stat().st_mode & 0o777, 0o600)
         data = yaml.safe_load(self.plain().read_text())
         self.assertEqual(data['vault_ssh_auth_key'], (self.home / '.ssh/id_ed25519_sk').read_text())
         self.assertEqual(data['vault_ssh_auth_key_pub'].splitlines(),
@@ -186,7 +203,7 @@ class VaultInitTests(unittest.TestCase):
         rc, out = self.run_init()
         self.assertEqual(rc, 0, out)
         self.assertIn('already encrypted', out)
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual([call.split()[1] for call in self.calls()], ['encrypt', 'decrypt'])
 
     @unittest.skipUnless(HAVE_YAML, 'vault-init checks YAML only when python3 has PyYAML')
     def test_hand_filled_vault_kept_and_bad_yaml_refused(self):
