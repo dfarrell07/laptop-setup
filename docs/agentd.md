@@ -138,7 +138,9 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     detach. `bg S` detaches whatever is attached to S from elsewhere and leaves the session running. Both refuse a session
     that is not running, and they take only agent-start sessions (not the second table's).
   - `restart [SELECTOR] [--dry-run]` is `agentd-restart`, for running by hand what its timer runs
-    ([Restart before compaction](agent-config.md)). The manager's settings deny this command but allow
+    ([Restart before compaction](agent-config.md)). It reserves the session before the stop. Only a confirmed SIGTERM
+    permits fallback to the old conversation. A refusal or an interrupted request without confirmation cancels recovery.
+    The manager's settings deny this command but allow
     recovery of an existing conversation as described below.
   - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name) plus three
     columns at the end: SPEC (`swarm` when agent-start's record says the swarm started it (`--via swarm`), `-` otherwise), MACHINE (this machine's swarm id,

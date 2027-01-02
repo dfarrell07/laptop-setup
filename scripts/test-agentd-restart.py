@@ -45,6 +45,7 @@ STARTER = '''#!/bin/sh
 echo "$*" >> "$HOME/starter.log"
 [ "$1" = restart ] || { [ ! -e "$HOME/locked" ] || { echo "agent-start: another agent-start holds the lock" >&2; exit 1; }; exit 0; }
 [ ! -e "$HOME/refuse" ] || { echo "agent-start: refused: boom" >&2; exit 1; }
+echo "signalled: $6"
 [ ! -e "$HOME/slow" ] || { echo "agent-start: refused: it is still running 30 seconds after SIGTERM" >&2; exit 1; }
 kill "$(cat "$HOME/old.pid")" 2>/dev/null
 while kill -0 "$(cat "$HOME/old.pid")" 2>/dev/null; do sleep 0.05; done
@@ -435,6 +436,15 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(len(self.calls()), 1)  # no resume over a session that still runs
         self.assertNotIn('pending', self.ledger())
         self.assertNotIn('halt_until', self.ledger())
+
+    def test_an_interrupted_request_without_stop_confirmation_cannot_resume(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        pending = {'session': NAME, 'id': OLD, 'pid': self.ended(), 'at': time.time(), 'signalled': False}
+        ledger.write_text(json.dumps({str(self.handoff): {'pending': pending}}))
+        self.assertIn('without a confirmed stop', self.run_it().stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn('pending', self.ledger())
 
     def test_a_fresh_harness_that_ended_is_replaced_by_the_old_conversation(self):
         (self.home / 'new.pid').write_text(str(self.ended()))

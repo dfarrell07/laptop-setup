@@ -7040,10 +7040,16 @@ esac
         self.assertIn('reads as internal', result.stderr)
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), self.ID)  # not the one before the resume
 
+    def executor(self):
+        spec = importlib.util.spec_from_file_location('agentd_restart', ROOT / 'roles/claude/files/agentd-restart.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module, mock.Mock(agent_start=str(self.out / 'agent-start'), state=self.state())
+
     def test_restart_refuses_a_grown_conversation_of_a_session_that_ended_too(self):
         """The size the caller saw guards the conversation against a turn begun since, whether the session is still running or its
         harness ended while the lock was awaited."""
-        self.kept()
+        _, sid = self.kept()
         self.reboot()
         transcript = self.home / 'transcript.jsonl'
         transcript.write_text('{}\n')
@@ -7051,7 +7057,14 @@ esac
                             '--size', '2')
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('moved since it was checked', result.stderr)
-        self.assertEqual(len(self.calls()), 1)  # nothing started
+        transcript.write_text(json.dumps({'type': 'user', 'permissionMode': 'plan'}))
+        executor, opts = self.executor()
+        marker = {'handoff': str(self.handoff()), 'transcript': str(transcript)}
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            outcome, said = executor.restart(S, marker, {'id': sid, 'pid': 4194000}, 2, opts)
+        self.assertIn('moved since it was checked', said)
+        self.assertEqual(len(self.calls()), 1, said)
+        self.assertEqual(outcome, 'kept')
 
     def test_a_refused_resume_or_restart_keeps_the_boot_retry_mark(self):
         """A manager's request that is refused starts nothing, so it must not cancel the retry a failed boot try left."""
@@ -7130,7 +7143,8 @@ esac
         attach()  # a window nobody has typed in does not hold the session
         result = self.start(*args, str(transcript.stat().st_size))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout.splitlines()[0], r'\(a fresh conversation from \S+\) pid=\d+$')
+        self.assertEqual(result.stdout.splitlines()[0], f'signalled: {pid}')
+        self.assertRegex(result.stdout.splitlines()[1], r'\(a fresh conversation from \S+\) pid=\d+$')
 
     def test_stop_if_no_typing_ends_a_session_with_an_untouched_window_and_refuses_a_typed_one(self):
         self.started()
