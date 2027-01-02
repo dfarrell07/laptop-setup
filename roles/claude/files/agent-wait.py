@@ -76,9 +76,9 @@ def pid_alive(pid):
 def proc_state(pid):
     """The process state letter: /proc on Linux, ps elsewhere (macOS); '' when neither tells."""
     try:
-        with open(f'/proc/{pid}/stat') as f:
+        with open(f'/proc/{pid}/stat', 'rb') as f:
             stat_line = f.read()
-        return stat_line[stat_line.rfind(')') + 2:].split()[0]
+        return stat_line[stat_line.rfind(b')') + 2:].split()[0].decode('ascii')
     except (OSError, IndexError):
         pass
     try:

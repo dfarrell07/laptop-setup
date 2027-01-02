@@ -161,6 +161,16 @@ class AgentWaitTests(unittest.TestCase):
         self.assertEqual(wait('pr', 'x')[0], 2)
         self.assertEqual(wait('pr', '7', '--repo', 'not a repo')[0], 2)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux truncates comm at 15 bytes')
+    def test_pid_with_truncated_multibyte_name(self):
+        import shutil
+        link = self.dir / 'abcdefghijklmnü'
+        link.symlink_to(shutil.which('sleep'))
+        process = self.spawn([link, '1'])
+        code, last, err = wait('--every', '1s', 'pid', str(process.pid))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(last.startswith('WAIT-DONE'), last)
+
     def test_pid_done_when_the_process_ends(self):
         p = self.sleeper(1)
         code, last, _ = wait('--every', '1s', 'pid', str(p.pid))
