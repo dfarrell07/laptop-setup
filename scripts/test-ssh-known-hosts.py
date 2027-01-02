@@ -100,6 +100,23 @@ class KnownHostsTests(unittest.TestCase):
                     result = subprocess.run(['ssh-keygen', '-F', host, '-l', '-f', str(hosts)], capture_output=True)
                     self.assertEqual(result.returncode, 0, host)
 
+    def test_pinned_host_exclusion_preserves_indented_aliases(self):
+        from ansible.template import Templar, trust_as_template
+
+        block = yaml.safe_load((ROOT / 'roles/ssh/tasks/keyscan_host.yml').read_text())[1]
+        task = next(t['ansible.builtin.replace'] for t in block['block'] if 'ansible.builtin.replace' in t)
+        with tempfile.TemporaryDirectory() as directory:
+            hosts = Path(directory) / 'known_hosts'
+            for indent in ('  ', '\t'):
+                with self.subTest(indent=indent):
+                    line = f'{indent}git.example.com,alias.example.com {STALE_KEY} DOMAIN\\user'
+                    renderer = Templar(variables={'item': line, '_ks_host': 'git.example.com', '_ks_shared': True})
+                    pattern, replacement = [renderer.template(trust_as_template(task[k])) for k in ('regexp', 'replace')]
+                    hosts.write_text(re.sub(pattern, replacement, line) + '\n')
+                    for host, expected in [('alias.example.com', 0), ('git.example.com', 1)]:
+                        result = subprocess.run(['ssh-keygen', '-F', host, '-f', str(hosts)], capture_output=True)
+                        self.assertEqual(result.returncode, expected, hosts.read_text())
+
     def test_fresh_seed_is_private_and_repeat_is_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
