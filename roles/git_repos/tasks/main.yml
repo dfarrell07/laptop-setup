@@ -465,9 +465,12 @@
 
 - name: Fetch full history and all branches for formerly shallow clones  # noqa: command-instead-of-module
   ansible.builtin.shell:
-    cmd: >-
-      git remote set-branches origin '*' &&
-      git -c core.hooksPath=/dev/null fetch --quiet --unshallow origin
+    cmd: |
+      # Append for this fetch so configured exclusions still apply. Persist only after success.
+      all='+refs/heads/*:refs/remotes/origin/*'
+      git -c core.hooksPath=/dev/null -c remote.origin.fetch="$all" fetch --quiet --unshallow origin || exit 1
+      git config --fixed-value --get-all remote.origin.fetch "$all" >/dev/null ||
+        git remote set-branches --add origin '*'
     chdir: "{{ git_repos_base_dir }}/{{ item.item.dest }}"
   environment:
     GIT_TERMINAL_PROMPT: "0"
@@ -487,8 +490,8 @@
 - name: Report failed full-history fetches
   ansible.builtin.debug:
     msg: >-
-      FAILED to fetch the full history of {{ item.item.item.dest }} (it stays a shallow clone; re-run 'make repos'
-      when its host answers): {{ (item.stderr | default('', true) or item.msg | default('unknown error'))
+      FAILED to fetch the full history of {{ item.item.item.dest }} or configure branch tracking
+      (re-run 'make repos' after a fetch failure): {{ (item.stderr | default('', true) or item.msg | default('unknown error'))
       | string | trim | replace('\n', ' ') }}
   loop: "{{ _git_repos_unshallow.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | list }}"
   loop_control:

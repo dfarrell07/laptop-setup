@@ -404,6 +404,41 @@ class GitReposSkipTests(unittest.TestCase):
                       self.probe_output)
         self.assertIn(f"Skipping {urls['m']}, {urls['n']}: the host key of that SSH URL cannot be checked", self.probe_output)
 
+    def test_unshallow_preserves_fetch_rules_on_failure_and_retry(self):
+        local = self.home / 'src/shallow/repo'
+        self.advance_upstream('second')
+        for branch in ('feature', 'archive/old'):
+            git('branch', branch, cwd=self.bare)
+        git('clone', '-q', '--depth', '1', self.bare.as_uri(), str(local))
+        for rule in ('+refs/pull/*/head:refs/remotes/origin/pr/*', '^refs/heads/archive/*'):
+            git('config', '--add', 'remote.origin.fetch', rule, cwd=local)
+
+        def rules():
+            return subprocess.check_output(['git', 'config', '--get-all', 'remote.origin.fetch'], cwd=local, text=True).splitlines()
+
+        original = rules()
+        offline = self.home / 'offline'
+        self.bare.rename(offline)
+        result = self.run_update(local, '_git_repos_unshallow')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(rules(), original)
+        offline.rename(self.bare)
+        result = self.run_update(local, '_git_repos_unshallow')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(rules(), original + ['+refs/heads/*:refs/remotes/origin/*'])
+        self.assertFalse((local / '.git/shallow').exists())
+        branches = subprocess.check_output(['git', 'branch', '-r'], cwd=local, text=True)
+        self.assertIn('origin/feature', branches)
+        self.assertNotIn('origin/archive/old', branches)
+
+    def test_unshallow_does_not_duplicate_all_branches(self):
+        local = self.home / 'src/shallow/repo'
+        git('clone', '-q', '--depth', '1', '--no-single-branch', self.bare.as_uri(), str(local))
+        result = self.run_update(local, '_git_repos_unshallow')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rules = subprocess.check_output(['git', 'config', '--get-all', 'remote.origin.fetch'], cwd=local, text=True)
+        self.assertEqual(rules.splitlines(), ['+refs/heads/*:refs/remotes/origin/*'])
+
     def test_a_failed_unshallow_is_reported(self):
         # a shallow clone whose entry dropped depth, and whose origin is gone, so its full-history fetch fails
         gone = self.home / 'gone.git'
