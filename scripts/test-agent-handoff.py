@@ -996,6 +996,22 @@ class AgentHandoffTests(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(notes(), [])
 
+    def test_codex_work_getty_marks_the_default_home(self):
+        import shlex
+        from jinja2 import Environment
+        template = (ROOT / 'roles/claude/templates/agent-getty.j2').read_text()
+        renderer = Environment()
+        renderer.filters['quote'] = shlex.quote
+        launcher = renderer.from_string(template).render(ansible_facts={}, codex_work_config_dir=str(self.home / '.codex'),
+                                                         claude_agentd_compact_window=1)
+        codex = self.home / 'codex'
+        codex.write_text(f'#!/bin/sh\nexec python3 -I "{SCRIPT}" path\n')
+        codex.chmod(0o755)
+        command = launcher[:launcher.index('\n}', launcher.index('command_for()')) + 2]
+        path = subprocess.check_output(['bash', '-c', command + '\ncommand_for codex-work\n"${CMD[@]}"'],
+                                       cwd=self.repo, env=dict(self.env, PATH=f"{self.home}:{self.env['PATH']}"), text=True)
+        self.assertTrue(Path(path.strip()).with_suffix('.work').exists())
+
     def test_codex_work_launcher_marks_default_and_custom_homes(self):
         launcher = (ROOT / 'roles/dotfiles/templates/zshrc.j2').read_text().split('owork() (', 1)[1].split('\n)', 1)[0]
         session, path = self.standing_session()

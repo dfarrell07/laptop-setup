@@ -345,7 +345,7 @@ command_for() {
 	claude-personal) CMD=(env "${vertex[@]}" "${openai[@]}" CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL") ;;
 	claude-personal2) CMD=(env "${vertex[@]}" "${openai[@]}" CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$CLAUDE_PERSONAL2") ;;
 	# CODEX: the profile's codex, for remote-control here and for login status (codex_api_key_login)
-	codex-work) CODEX=(env "${vertex[@]}" "CODEX_HOME=$CODEX_WORK" "GIT_CONFIG_PARAMETERS=$UNSIGNED" codex); CMD=("${CODEX[@]}" remote-control --no-daemon); return ;;
+	codex-work) CODEX=(env "${vertex[@]}" AGENT_ACCOUNT=work "CODEX_HOME=$CODEX_WORK" "GIT_CONFIG_PARAMETERS=$UNSIGNED" codex); CMD=("${CODEX[@]}" remote-control --no-daemon); return ;;
 	codex-personal)
 		mkdir -p "$CODEX_PERSONAL" && chmod 700 "$CODEX_PERSONAL" || die "cannot create $CODEX_PERSONAL"
 		CODEX=(env "${vertex[@]}" "${openai[@]}" "CODEX_HOME=$CODEX_PERSONAL" "GIT_CONFIG_PARAMETERS=$UNSIGNED" codex)
