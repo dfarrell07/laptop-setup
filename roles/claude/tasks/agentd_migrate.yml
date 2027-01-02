@@ -35,6 +35,13 @@
     _am_units_dir: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
     _am_agents_dir: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
 
+# Match the launcher's pwd -P. On a rerun the old leaf may already be a link to the new folder.
+- name: Set physical conversation paths before the move
+  ansible.builtin.set_fact:
+    _am_old_project: >-
+      {{ agentd_home }}/projects/{{ ((_am_old_dir | dirname | realpath) ~ '/agent-manager') | regex_replace('[^A-Za-z0-9]', '-') }}
+    _am_new_project: "{{ agentd_home }}/projects/{{ _am_new_dir | realpath | regex_replace('[^A-Za-z0-9]', '-') }}"
+
 - name: Look for legacy agent-manager files
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -49,8 +56,8 @@
     - "{{ _am_units_dir }}/agent-manager-upkeep.service"
     - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-getty-claude-manager.plist"
     - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-manager-upkeep.plist"
-    - "{{ agentd_home }}/projects/{{ _am_old_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
-    - "{{ agentd_home }}/projects/{{ _am_new_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
+    - "{{ _am_old_project }}"
+    - "{{ _am_new_project }}"
   register: _am_found
 
 - name: Index the legacy file results
@@ -64,8 +71,8 @@
     _am_legacy_present: >-
       {{ (_am[_am_old_state].exists and _am[_am_old_state].isdir and not _am[_am_old_state].islnk)
          or (_am[_am_old_dir].exists and _am[_am_old_dir].isdir and not _am[_am_old_dir].islnk)
-         or (_am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
-             and not _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists)
+         or (_am[_am_old_project].exists
+             and not _am[_am_new_project].exists)
          or _am[_am_units_dir ~ '/agent-manager-upkeep.timer'].exists or _am[_am_units_dir ~ '/agent-manager-upkeep.service'].exists }}
 
 - name: Refuse a conflict between the old and the new folders
@@ -191,21 +198,21 @@
   ansible.builtin.command:
     argv:
       - mv
-      - "{{ agentd_home }}/projects/{{ _am_old_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
-      - "{{ agentd_home }}/projects/{{ _am_new_dir | regex_replace('[^A-Za-z0-9]', '-') }}"
+      - "{{ _am_old_project }}"
+      - "{{ _am_new_project }}"
   changed_when: true  # runs only when the old conversation folder is still there
   when:
-    - _am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
-    - not _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+    - _am[_am_old_project].exists
+    - not _am[_am_new_project].exists
 
 - name: Warn that both conversation folders exist
   ansible.builtin.debug:
     msg: >-
-      Both {{ agentd_home }}/projects/{{ _am_old_dir | regex_replace('[^A-Za-z0-9]', '-') }} and the one for {{ _am_new_dir }}
+      Both {{ _am_old_project }} and the one for {{ _am_new_dir }}
       exist: the old conversation was not moved. Merge or remove one by hand.
   when:
-    - _am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
-    - _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+    - _am[_am_old_project].exists
+    - _am[_am_new_project].exists
 
 # One release: sessions and scripts that still call agent-manager reach agentd. The release that drops this file must also
 # remove the shim (state: absent here); agentd.yml removes it only where the pair is off.
