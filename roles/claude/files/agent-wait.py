@@ -214,12 +214,13 @@ def run_group(argv, limit, output):
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     try:
-        stdout, stderr = proc.communicate(timeout=max(0.05, limit))
+        with proc:  # closes both pipes, also after a timeout
+            try:
+                stdout, stderr = proc.communicate(timeout=max(0.05, limit))
+            except subprocess.TimeoutExpired:
+                kill_group(proc.pid)
+                raise
         return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
-    except subprocess.TimeoutExpired:
-        kill_group(proc.pid)
-        proc.wait()
-        raise
     finally:
         RUNNING.clear()
 

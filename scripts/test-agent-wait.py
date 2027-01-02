@@ -106,6 +106,20 @@ class AgentWaitTests(unittest.TestCase):
         self.assertEqual(out.returncode, 3, out.stdout)
         self.assertLess(time.monotonic() - began, 4)
 
+    def test_a_timed_out_poll_closes_its_pipes(self):
+        probe = ('import gc, importlib.util, subprocess, sys\n'
+                 'spec = importlib.util.spec_from_file_location("aw", sys.argv[1])\n'
+                 'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n'
+                 'try:\n'
+                 '    mod.run_group(["sleep", "5"], .05, subprocess.PIPE)\n'
+                 'except subprocess.TimeoutExpired:\n'
+                 '    pass\n'
+                 'gc.collect()\n')
+        out = subprocess.run([sys.executable, '-I', '-W', 'always', '-c', probe, str(SCRIPT)],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('ResourceWarning', out.stderr)
+
     def test_pr_with_only_junk_entries_or_no_merge_state_is_not_done(self):
         code, last = self.wait_pr('{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[null]}', 0,
                                   '--timeout', '1s')
