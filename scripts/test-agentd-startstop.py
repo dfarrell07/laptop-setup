@@ -18,6 +18,7 @@ spec.loader.exec_module(AGENTD)
 SESSION = 'claude-personal-other-chief'
 # logs every call; status knows only $KNOWN, stop answers with $STOP_RC
 STUB_START = '''#!/bin/bash
+if [ "$1" = stop ] && [ "$2" = --if-no-typing ]; then [ "$#" = 6 ] || exit 2; fi
 printf 'start %s\\n' "$*" >> "$LOG"
 case $1 in
 status) [ "$2" = "$KNOWN" ] || { echo "agent-start: no session $2" >&2; exit 1; } ;;
@@ -125,6 +126,10 @@ class StartStopByName(unittest.TestCase):
         # a dead one is stopped too
         self.assertEqual(self.agentd('stop', 'chief', SWARM_JSON=plan('dead')).returncode, 0)
         self.assertEqual(self.calls()[-1], STOP)
+        # An unquoted directory splits into two operands and the launcher rejects the extra one.
+        result = self.agentd('stop', 'chief', SWARM_JSON=plan('running'),
+                             mutate=('--if-swarm "$pair" "$dir"', '--if-swarm "$pair" $dir'))
+        self.assertEqual(result.returncode, 2)
         # mutant: the typing guard not asked for
         self.agentd('stop', 'chief', SWARM_JSON=plan('running'),
                     mutate=('stop --if-no-typing --if-swarm', 'stop --if-swarm'))
