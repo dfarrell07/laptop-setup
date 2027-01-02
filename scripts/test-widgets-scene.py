@@ -2,7 +2,9 @@
 """The shared drawing of the widgets: a whole board gives well-formed SVG that stays inside the screen."""
 import itertools
 import importlib.util
+import os
 import re
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -69,8 +71,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("Tokens", list(root.itertext()))
 
     def test_empty_rows_take_no_space_or_place_before_alerts(self):
-        at = datetime(2026, 1, 1, 1).timestamp()  # no three-hour mark
-        sample, = collect.hours_row(dict(time=[at], temperature_2m=[10]), at)
+        at = datetime(2026, 1, 1, 1).timestamp()  # the midnight mark is outside the chart
+        sample, = collect.hours_row(dict(time=[at - 3600, at], temperature_2m=[10, 10]), at)
         alert = dict(text="Weather warning", color="warn")
 
         def draw(rows):
@@ -156,7 +158,7 @@ class RenderTests(unittest.TestCase):
         with patch("time.time", return_value=at[12]):
             root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, 799))
         words = list(root.itertext())
-        for word in ("13°", "N↑", "on", "off", "7", "After", *(s[2] for s in tide["sun"])):
+        for word in ("13°", "N↑ · wind mph", "onshore", "offshore", "7", "After", *(s[2] for s in tide["sun"])):
             self.assertIn(word, words)
         self.assertIn("18:00", " ".join(words))
         self.assertTrue({"6h", "12h", "18h"} & set(words))
@@ -165,6 +167,197 @@ class RenderTests(unittest.TestCase):
         self.assertIn("rotate(0)", root.find(".//*[@class='wind']").get("transform"))  # from south, points north
         self.assertIsNotNone(root.find(f".//*[@class='rain']/{SVG}rect[@height='12.0']"))  # 75% of 16 px
         self.assertIsNotNone(root.find(f".//{SVG}polyline"))
+
+    def test_gust_and_both_warnings_fit_between_the_key_and_high_water(self):
+        hours = [dict(at=1, temp="-12°", mph="24", gust="103", fog=True, thunder=True, shore="on"),
+                 dict(at=2.1, temp="8°", gust="27", low_vis=True), dict(at=3.2, temp="6°", fog=False, thunder=None)]
+        marks = [dict(at=1, value=4, text="High 04:00"), dict(at=5, value=0, text="Low 10:00")]
+        tide = scene.read_chart(dict(ROWS[2]["chart"], marks=marks, hours=hours), 0)
+        row, after = scene.draw_rows([dict(chart=tide), dict(text="After")], 0, 392, 0)
+        root = ET.fromstring("<svg>" + row.svg + "</svg>")
+        labels = {t.text: t for t in root.iter("text")}
+        self.assertTrue({"N↑ · wind / gust mph", "onshore", "offshore", "24", "103", "27", "6°"} <= labels.keys())
+        self.assertNotIn("0", labels)
+        self.assertLess(float(labels["N↑ · wind / gust mph"].get("y")), float(labels["-12°"].get("y")) - 10)
+        self.assertLess(float(labels["24"].get("y")), float(labels["103"].get("y")))
+        self.assertLess(float(labels["103"].get("y")), float(labels["04:00"].get("y")) - 11)
+        curve_ys = [float(p.split(",")[1]) for p in root.find("polyline").get("points").split()]
+        self.assertLess(float(labels["04:00"].get("y")), min(curve_ys))
+        self.assertGreater(float(labels["10:00"].get("y")) - 11, max(curve_ys))
+        self.assertLessEqual(float(labels["now"].get("y")), row.height)
+        self.assertGreater(after.height, 0)
+        self.assertEqual(len(root.findall(".//*[@class='thunder']")), 1)
+        for warning in ("Fog", "Vis↓"):
+            self.assertEqual(list(root.itertext()).count(warning), 1)
+
+    def test_narrow_strip_keeps_adjacent_warnings_and_leaves_unknown_readings_blank(self):
+        hours = [dict(at=3 + i * 3, temp="", gust="105", low_vis=True, thunder=True) for i in range(8)]
+        tide = dict(ROWS[2]["chart"], end=28, hours=hours, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, 2))], 0, 392, 2)
+        root = ET.fromstring("<svg>" + row.svg + "</svg>")
+        self.assertEqual(len(root.findall(".//*[@class='thunder']")), 8)
+        self.assertEqual(list(root.itertext()).count("105"), 8)
+        self.assertEqual(list(root.itertext()).count("Vis↓"), 8)
+        self.assertNotIn("0°", root.itertext())
+
+    def test_skipped_midnight_starts_the_forecast_at_one_until_three(self):
+        self.addCleanup(time.tzset)
+        with patch.dict(os.environ, TZ="America/Santiago"):
+            time.tzset()
+            start = datetime(2026, 9, 6, 1).timestamp()
+            times = [start + i * 3600 for i in range(4)]  # 1, 2, 3, 4
+            hours = dict(time=times, temperature_2m=[10] * 4, weather_code=[0, 0, 61, 95])
+            for marks in (collect.hour_marks(hours, start, times[-1], None),
+                          collect.hours_row(hours, start)[0]["chart"]["marks"]):
+                self.assertEqual([(m["at"], m["icon"]) for m in marks],
+                                 [(start, collect.icon(61)), (times[2], collect.icon(95))])
+            tide = dict(ROWS[2]["chart"], start=start, end=start + 86400, hours=[dict(at=start, thunder=True)], marks=[])
+            row, = scene.draw_rows([dict(chart=scene.read_chart(tide, times[2]))], 0, 392, times[2])
+            self.assertNotIn('class="thunder"', row.svg)
+
+    def test_autumn_forecast_block_includes_the_fourth_hour_until_three(self):
+        self.addCleanup(time.tzset)
+        with patch.dict(os.environ, TZ="America/New_York"):
+            time.tzset()
+            start = datetime(2026, 11, 1).timestamp()
+            times = [start + i * 3600 for i in range(5)]  # midnight, 1, 1, 2, 3
+            hours = dict(time=times, temperature_2m=[10] * 5, weather_code=[0, 0, 0, 45, 95],
+                         visibility=[5000, 5000, 5000, 1000, 5000], wind_gusts_10m=[0, 10, 10, 10, 40],
+                         precipitation_probability=[0, 10, 10, 10, 90])
+            mark, = collect.hour_marks(hours, start, start, None)
+            with self.subTest("combined forecast"):
+                self.assertTrue(mark.get("thunder") and mark.get("fog") and mark.get("low_vis"))
+                self.assertEqual((mark["icon"], mark["gust"], mark["rain"]), (collect.icon(95), "40", .9))
+            with self.subTest("temperature chart"):
+                self.assertEqual(collect.hours_row(hours, start)[0]["chart"]["marks"][0]["icon"], collect.icon(95))
+            tide = dict(ROWS[2]["chart"], start=start, end=start + 86400, hours=[mark], marks=[])
+            for now, visible in ((times[4] - 1, True), (times[4], False)):
+                with self.subTest(now=now):
+                    row, = scene.draw_rows([dict(chart=scene.read_chart(tide, now))], 0, 392, now)
+                    self.assertEqual("10°" in row.svg, visible)
+
+    def test_active_block_hazards_stay_visible_until_block_ends(self):
+        start = datetime(2026, 1, 15, 10).timestamp()
+        noon = start + 2 * 3600
+        for extra, check in ((dict(thunder=True), lambda r: bool(r.findall(".//*[@class='thunder']"))),
+                             (dict(gust="30"), lambda r: "30" in r.itertext()),
+                             (dict(fog=True), lambda r: "Fog" in r.itertext()),
+                             (dict(low_vis=True), lambda r: "Vis↓" in r.itertext())):
+            for offset, visible in ((300, True), (10799, True), (10800, False)):
+                with self.subTest(extra=extra, offset=offset):
+                    hours = [dict(at=noon, temp="10°", **extra), dict(at=noon + 21600, temp="12°")]
+                    tide = dict(ROWS[2]["chart"], start=start, end=start + 28 * 3600, hours=hours, marks=[])
+                    row, = scene.draw_rows([dict(chart=scene.read_chart(tide, noon + offset))], 0, 392, noon + offset)
+                    self.assertEqual(check(ET.fromstring("<svg>" + row.svg + "</svg>")), visible)
+        # Ordinary blocks whose start is before now are still skipped.
+        hours = [dict(at=noon, temp="10°"), dict(at=noon + 10800, temp="12°")]
+        tide = dict(ROWS[2]["chart"], start=start, end=start + 28 * 3600, hours=hours, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, noon + 300))], 0, 392, noon + 300)
+        words = set(ET.fromstring("<svg>" + row.svg + "</svg>").itertext())
+        self.assertNotIn("10°", words)
+        self.assertIn("12°", words)
+
+    def test_narrow_card_hazard_column_wins_collisions(self):
+        now = datetime(2026, 1, 15, 11, 55).timestamp()
+        noon = now + 300
+        # With the legend above the strip, adjacent columns all sit at their true times alongside thunder.
+        hours = [dict(at=noon, temp="8°", mph="5", gust="12"),
+                 dict(at=noon + 10800, temp="9°", mph="15", gust="30", fog=True, thunder=True),
+                 dict(at=noon + 21600, temp="10°", mph="6", gust="14")]
+        tide = dict(ROWS[2]["chart"], start=now - 7200, end=now + 26 * 3600, hours=hours, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, now))], 0, 392, now)
+        root = ET.fromstring("<svg>" + row.svg + "</svg>")
+        words = set(root.itertext())
+        self.assertEqual(len(root.findall(".//*[@class='thunder']")), 1)
+        self.assertTrue({"N↑ · wind / gust mph", "Fog", "8°", "9°", "10°"} <= words)
+        # Mid-strip ordinary column gives way to a colliding hazard column.
+        mid = [dict(at=4, temp="100°", mph="20"), dict(at=5, temp="7°", low_vis=True), dict(at=7, temp="11°")]
+        tide = dict(ROWS[2]["chart"], start=0, end=10, hours=mid, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, 0))], 0, 392, 0)
+        words = set(ET.fromstring("<svg>" + row.svg + "</svg>").itertext())
+        self.assertTrue({"Vis↓", "7°", "11°"} <= words)
+        self.assertNotIn("100°", words)
+        # When two warnings collide mid-strip, thunder keeps its readings and visibility keeps its warning.
+        clash = [dict(at=4, temp="7°", low_vis=True, mph="12"), dict(at=4.5, temp="9°", thunder=True, mph="15")]
+        tide = dict(ROWS[2]["chart"], start=0, end=10, hours=clash, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, 0))], 0, 392, 0)
+        root = ET.fromstring("<svg>" + row.svg + "</svg>")
+        words = set(root.itertext())
+        self.assertEqual(len(root.findall(".//*[@class='thunder']")), 1)
+        self.assertTrue({"N↑ · wind mph", "9°", "Vis↓"} <= words)
+        self.assertNotIn("7°", words)
+
+    def test_both_thunderstorms_show_at_the_right_edge(self):
+        noon = datetime(2026, 1, 15, 12).timestamp()
+        end = noon + 10800 + 120
+        now = end - 26 * 3600
+        hours = [dict(at=at, temp="10°", thunder=True) for at in (noon, noon + 10800)]
+        tide = dict(ROWS[2]["chart"], start=now - 7200, end=end, hours=hours, marks=[], runs=[[[noon, 1], [end, 2]]])
+        beach = dict(scene={}, rows=[dict(chart=tide)])
+        for width in (1280, 1920):
+            with self.subTest(width=width), patch("time.time", return_value=now):
+                root = ET.fromstring(scene.render(dict(cards=[beach, BOARD["cards"][1]]), width, 799))
+                bolts = root.findall(".//*[@class='thunder']")
+                self.assertEqual(len(bolts), 2)
+                first, last = [float(g.get("transform").split("(")[1].split()[0]) for g in bolts]
+                curve = root.find(f".//{SVG}polyline").get("points").split()
+                self.assertAlmostEqual(first, float(curve[0].split(",")[0]), delta=.1)
+                self.assertAlmostEqual(last + 14, float(curve[-1].split(",")[0]), delta=.1)
+
+    def test_visibility_warnings_clear_each_other_at_the_right_edge(self):
+        last = 28 * 3600 - 120
+        hours = [dict(at=at, temp="10°", low_vis=True, thunder=at == last) for at in (last - 10800, last)]
+        tide = dict(ROWS[2]["chart"], end=last + 120, hours=hours, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, 0))], 0, 392, 0)
+        root = ET.fromstring("<svg>" + row.svg + "</svg>")
+        first, second = [float(t.get("x")) for t in root.iter("text") if t.text == "Vis↓"]
+        bolt, = root.findall(".//*[@class='thunder']")
+        self.assertEqual(float(bolt.get("transform").split("(")[1].split()[0]), second)
+        self.assertLessEqual(first + 24, second)
+        self.assertLessEqual(second + 24, 392)
+
+    def test_header_legend_keeps_adjacent_warnings_and_units_on_narrow_strips(self):
+        noon = datetime(2026, 1, 15, 12).timestamp()
+        hours = [dict(at=noon, temp="8°", mph="15", gust="45", fog=True, thunder=True, shore="on"),
+                 dict(at=noon + 10800, temp="9°", mph="15", gust="30", thunder=True)]
+        marks = [dict(at=noon + 7200, value=4, text="High 14:00")]
+        for now in (noon - 300, noon + 3600, noon + 9000):  # 11:55, 13:00, 14:30
+            start = min(now - 7200, noon)
+            tide = dict(ROWS[2]["chart"], start=start, end=now + 26 * 3600, hours=hours, marks=marks)
+            for width in (392, 450, 520):
+                with self.subTest(now=now, width=width):
+                    row, = scene.draw_rows([dict(chart=scene.read_chart(tide, now))], 0, width, now)
+                    root = ET.fromstring("<svg>" + row.svg + "</svg>")
+                    labels = {node.text: node for node in root.iter("text")}
+                    self.assertEqual(len(root.findall(".//*[@class='thunder']")), 2)
+                    self.assertTrue({"Fog", "45", "8°", "9°", "30"} <= labels.keys())
+                    units = next((t for t in labels if "mph" in t), None)
+                    self.assertIsNotNone(units)
+                    self.assertIn("wind", units)
+                    self.assertIn("gust", units)
+                    self.assertTrue({"onshore", "offshore"} <= labels.keys())
+                    self.assertEqual(labels[units].get("y"), labels["onshore"].get("y"))
+                    self.assertEqual(labels[units].get("y"), labels["offshore"].get("y"))
+                    self.assertLess(float(labels[units].get("y")), float(labels["8°"].get("y")) - 10)
+                    if "14:00" in labels:
+                        self.assertLess(float(labels["45"].get("y")), float(labels["14:00"].get("y")) - 11)
+                    for node in root.iter("text"):
+                        self.assertGreaterEqual(float(node.get("x")), 0)
+                        self.assertLessEqual(float(node.get("y")), row.height)
+        # When the strip is too narrow for both units and the shore colour key, keep units and drop the colour key.
+        tide = dict(ROWS[2]["chart"], start=noon, end=noon + 28 * 3600, hours=hours, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, noon))], 0, 180, noon)
+        words = set(ET.fromstring("<svg>" + row.svg + "</svg>").itertext())
+        self.assertTrue(any("mph" in w for w in words))
+        self.assertTrue({"onshore", "offshore"}.isdisjoint(words))
+
+    def test_lower_bound_gust_fits_without_truncation_and_counts_plus_in_width(self):
+        hours = [dict(at=3 + i * 3, temp="", gust="105+", low_vis=True, thunder=True) for i in range(2)]
+        tide = dict(ROWS[2]["chart"], end=28, hours=hours, marks=[])
+        row, = scene.draw_rows([dict(chart=scene.read_chart(tide, 2))], 0, 392, 2)
+        words = list(ET.fromstring("<svg>" + row.svg + "</svg>").itertext())
+        self.assertEqual(words.count("105+"), 1)  # 4 chars + Vis↓ spans > 42 px, colliding with the neighbour
+        self.assertFalse(any("…" in w for w in words))
 
     def test_rain_stops_above_low_tide_captions(self):
         hours = [dict(at=5, temp="8°", rain=1)]
@@ -183,7 +376,7 @@ class RenderTests(unittest.TestCase):
                 hours = [dict(at=7, temp="8°", mph="14", shore=shore)]
                 beach = dict(scene={}, rows=[dict(text="Tide", chart=dict(ROWS[2]["chart"], hours=hours))])
                 root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, height))
-                self.assertTrue({"now", "mph", "14", "Predicted ft MLLW"} <= set(root.itertext()))
+                self.assertTrue({"now", "N↑ · wind mph", "14", "Predicted ft MLLW"} <= set(root.itertext()))
 
     def test_daily_forecasts_keep_the_icon_and_temperatures_together(self):
         days = [dict(name=name, icon=collect.icon(code), low=i, high=10 + i)
@@ -211,7 +404,7 @@ class RenderTests(unittest.TestCase):
         root = ET.fromstring("<svg>" + scene.chart(scene.read_chart(data, 0), 0, 0, 392, 110, 0) + "</svg>")
         top = float(root.find("polyline").get("points").split()[0].split(",")[1])
         labels = {node.text: float(node.get("y")) for node in root.iter("text")}
-        for key in ("on", "off"):
+        for key in ("onshore", "offshore"):
             self.assertLessEqual(labels[key], top - 8)
 
     def test_next_forecast_clears_key_and_neighbour(self):
@@ -228,15 +421,16 @@ class RenderTests(unittest.TestCase):
             with self.subTest(width=width), patch("time.time", return_value=now):
                 root = ET.fromstring(scene.render(dict(cards=[beach, BOARD["cards"][1]]), width, 799))
                 labels = {t.text: float(t.get("x")) for t in root.iter(SVG + "text")}
-                self.assertTrue({"N↑", "on", "off", "-12°", "45", "9°", "5"} <= labels.keys())
-                self.assertEqual("8°" in labels, width > 1536)  # left out where it collides, never pushed later
+                ys = {t.text: float(t.get("y")) for t in root.iter(SVG + "text")}
+                self.assertTrue({"N↑ · wind mph", "onshore", "offshore", "-12°", "45", "8°", "9°", "5"} <= labels.keys())
                 storm, second, *_ = [float(g.get("transform").split("(")[1].split()[0])
                               for g in root.findall(".//*[@data-icon]")]
                 self.assertIsNotNone(root.find(".//*[@data-icon='cloud.bolt.rain.fill']"))
                 self.assertIn("rotate(270)", root.find(".//*[@class='wind']").get("transform"))
-                self.assertGreaterEqual(storm, labels["N↑"] + 18)
-                self.assertGreaterEqual(second - 18, storm + 18)
+                self.assertLess(ys["N↑ · wind mph"], ys["-12°"] - 10)
+                self.assertGreaterEqual(second, storm + 40)
                 peak = float(root.find(f".//{SVG}polyline").get("points").split()[1].split(",")[0])
+                self.assertAlmostEqual(storm, peak, delta=.1)
                 rain = root.find(f".//*[@class='rain']/{SVG}rect")
                 self.assertAlmostEqual(float(rain.get("x")) + 2, peak, delta=.1)
                 self.assertAlmostEqual(labels["12h"] + 11.5, peak, delta=.1)
@@ -247,7 +441,7 @@ class RenderTests(unittest.TestCase):
         with patch("time.time", return_value=1):
             root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, 799))
         words = set(root.itertext())
-        self.assertFalse({"on", "off"} & words)
+        self.assertFalse({"onshore", "offshore"} & words)
         self.assertTrue({"0", "7"} <= words)
         self.assertEqual(len(root.findall(".//*[@class='wind']")), 1)
 
@@ -347,7 +541,7 @@ class RenderTests(unittest.TestCase):
                 data = scene.read_chart(dict(ROWS[2]["chart"], marks=marks, hours=hours), now=0)
                 root = ET.fromstring("<svg>" + scene.chart(data, 20, 0, width, 110, now=0) + "</svg>")
                 for high, times in ((True, ("01:00", "02:00")), (False, ("09:00", "10:00"))):
-                    left = 20 + (22 if combined and high else 0)
+                    left = 20
                     for time in times:
                         node, = [t for t in root.findall("text") if time in t.text]
                         x = float(node.get("x"))

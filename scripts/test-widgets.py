@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location('collect', ROOT / 'roles/desktop/files/widgets/collect.py')
@@ -143,6 +144,9 @@ class CollectTests(unittest.TestCase):
                                           '--max-filesize', '2000000', '-A'])  # -q first: no ~/.curlrc
             self.assertEqual(argv[12], collect.AGENT)
         self.assertTrue(curls[1][-1].endswith('point=12.35,-7.65'), curls[1][-1])
+        query = parse_qs(urlsplit(curls[0][-1]).query)
+        self.assertEqual(query['wind_speed_unit'], ['mph'])
+        self.assertTrue({'wind_gusts_10m', 'visibility', 'weather_code'} <= set(query['hourly'][0].split(',')))
         for i in (0, 2):
             self.assertIn('latitude=12.35&longitude=-7.65&', curls[i][-1])
             self.assertNotIn('fahrenheit', curls[i][-1])
@@ -249,7 +253,7 @@ class CollectTests(unittest.TestCase):
                 self.assertEqual(collect.air_now({'current': {'weather_code': code}}), {})
                 air = dict(self.AIR, weather_code=code)
                 self.assertEqual(collect.air_now({'current': air}), collect.air_now({'current': dict(air, weather_code=None)}))
-                hours = dict(weather_code=[code, 61, 0], is_day=[1] * 3)
+                hours = dict(time=[0, 3600, 7200], weather_code=[code, 61, 0], is_day=[1] * 3)
                 self.assertEqual(collect.hour_icon(hours, 0), collect.icon(61))
         self.assertTrue(collect.air_now({'current': {'weather_code': 95.0}})['air']['heavy'])
 
@@ -381,15 +385,35 @@ class CollectTests(unittest.TestCase):
 
     def test_both_forecasts_mark_the_worst_of_three_hours(self):
         start = dt.datetime(2026, 1, 1).timestamp()
-        codes = [0, 67, 95, 45, 86, 82, 61, 45, 3, 0, 61, 2, 0, 3, 0, 80]
+        codes = [0, 67, 95, 45, 86, 82, 61, 45, 3, 0, 61, 2, 0, 3, 0, 0, 80, 0]
         times = [start + i * 3600 for i in range(len(codes))]
         hours = {'time': times, 'temperature_2m': [10] * len(codes), 'weather_code': codes, 'is_day': [0] * len(codes)}
         for marks in (collect.hours_row(hours, start)[0]['chart']['marks'], collect.hour_marks(hours, start, times[-1], None)):
             self.assertEqual([m['icon'] for m in marks], [collect.icon(c, False) for c in (95, 86, 45, 61, 3, 80)])
-        hours |= {'weather_code': [51, 82, 3] + codes[3:], 'is_day': [0, 1] + [0] * (len(codes) - 2)}
-        self.assertEqual(collect.hour_icon(hours, 0), collect.icon(82, True))
-        hours['weather_code'][:3] = [61, 80, 3]
-        self.assertEqual(collect.hour_icon(hours, 0), collect.icon(61, False))
+        hours |= {'weather_code': [0, 51, 80, 3] + codes[4:], 'is_day': [0, 0, 1] + [0] * (len(codes) - 3)}
+        self.assertEqual(collect.hour_icon(hours, start), collect.icon(80, True))
+        hours['weather_code'][:4] = [0, 61, 80, 3]
+        self.assertEqual(collect.hour_icon(hours, start), collect.icon(61, False))
+
+    def test_hour_ending_hazards_and_rain_use_the_three_samples_ending_in_the_block(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        times = [start + i * 3600 for i in range(7)]
+        base = dict(time=times, temperature_2m=[10] * 7, is_day=[1] * 7)
+        # Thunder, precipitation codes and precipitation probability are hour-ending (i+1..i+3).
+        hours = base | dict(weather_code=[95, 0, 0, 61, 0, 0, 95],
+                            precipitation_probability=[90, 10, 20, 80, 0, 0, 0])
+        first, second = collect.hour_marks(hours, start, times[3], None)
+        self.assertEqual((first.get('thunder'), first['icon'], first['rain']), (None, collect.icon(61), .8))
+        self.assertEqual((second.get('thunder'), second['icon'], second['rain']), (True, collect.icon(95), 0))
+        # Fog, visibility and cloud stay instants (i..i+2).
+        hours = base | dict(weather_code=[0, 0, 0, 45, 0, 0, 3],
+                            visibility=[5000, 5000, 5000, 1000, 5000, 5000, 5000])
+        first, second = collect.hour_marks(hours, start, times[3], None)
+        self.assertEqual((first.get('fog'), first.get('low_vis'), first['icon']), (None, None, collect.icon(0)))
+        self.assertEqual((second.get('fog'), second.get('low_vis'), second['icon']), (True, True, collect.icon(45)))
+        hours = base | dict(weather_code=[0, 0, 0, 3, 0, 0, 0])
+        first, second = collect.hour_marks(hours, start, times[3], None)
+        self.assertEqual((first['icon'], second['icon']), (collect.icon(0), collect.icon(3)))
 
     def test_overflow_in_the_combined_forecast_costs_only_that_reading(self):
         start = dt.datetime(2026, 1, 1).timestamp()
@@ -401,16 +425,106 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((last['temp'], last['mph']), ('10°', '7'))
         self.assertNotIn('rain', last)
 
-    def test_rain_takes_the_highest_valid_probability_in_each_three_hours(self):
+    def test_rain_uses_the_known_maximum_in_each_block(self):
         start = dt.datetime(2026, 1, 1).timestamp()
         for bad in (None, 'bad', True, -1, 101, float('nan'), float('inf'), 10**400):
             with self.subTest(bad=bad):
-                hours = dict(time=[start + i * 3600 for i in range(9)], temperature_2m=[10] * 9,
-                             weather_code=[3] * 9, is_day=[1] * 9,
-                             precipitation_probability=[20, bad, 80, bad, 0, bad, bad, bad, bad])
-                wet, dry, unknown = collect.hour_marks(hours, start, hours['time'][-1], None)
-                self.assertEqual((wet['rain'], dry['rain']), (.8, 0))
-                self.assertNotIn('rain', unknown)
+                hours = dict(time=[start + i * 3600 for i in range(12)], temperature_2m=[10] * 12,
+                             weather_code=[3] * 12, is_day=[1] * 12,
+                             precipitation_probability=[20, 10, 80, 30, 0, bad, 0, bad, bad, bad, 20, 30])
+                marks = collect.hour_marks(hours, start, hours['time'][-1], None)
+                self.assertEqual([m.get('rain') for m in marks], [.8, None, None, .3])
+        # A complete zero block keeps 0, while an incomplete zero tail or gap omits rain.
+        zero = dict(time=[start + i * 3600 for i in range(6)], temperature_2m=[10] * 6,
+                    precipitation_probability=[90, 0, 0, 0, 0, 0])
+        self.assertEqual([m.get('rain') for m in collect.hour_marks(zero, start, zero['time'][-1], None)], [0, None])
+        # A gap in the timeline keeps in-block probabilities without pulling the following block's.
+        hours = dict(time=[start + i * 3600 for i in (0, 1, 3, 4)], temperature_2m=[10] * 4,
+                     precipitation_probability=[0, 10, 20, 90])
+        self.assertEqual(collect.hour_marks(hours, start, start, None)[0]['rain'], .2)
+        hours = dict(time=[start + i * 3600 for i in (0, 4, 5, 6)], temperature_2m=[10] * 4,
+                     precipitation_probability=[0, 90, 90, 90])
+        self.assertNotIn('rain', collect.hour_marks(hours, start, start, None)[0])
+
+    def test_missing_hour_keeps_samples_in_their_timestamp_block(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        times = [start + i * 3600 for i in (0, 1, 3, 4)]  # hour 2 missing
+        hours = dict(time=times, temperature_2m=[10] * 4, is_day=[1] * 4,
+                     weather_code=[0, 0, 45, 95], visibility=[5000, 5000, 500, 5000],
+                     wind_gusts_10m=[0, 15, 25, 99], precipitation_probability=[0, 0, 0, 90])
+        first, second = collect.hour_marks(hours, start, times[-1], None)
+        self.assertEqual((first.get('fog'), first.get('low_vis'), first.get('thunder')), (None, None, None))
+        self.assertEqual((first['icon'], first['gust'], first.get('rain')), ('', '25+', None))
+        self.assertEqual(collect.hours_row(hours, start)[0]['chart']['marks'][0]['icon'], '')
+        self.assertEqual((second.get('fog'), second.get('low_vis'), second.get('thunder')), (True, True, True))
+        self.assertEqual((second['icon'], second['gust'], second['rain']), (collect.icon(95), '99+', .9))
+        # A clear icon still needs every expected timestamp even when all present codes are clear.
+        clear = hours | dict(weather_code=[0, 0, 0, 0])
+        self.assertEqual(collect.hour_marks(clear, start, start, None)[0]['icon'], '')
+        # In-block hazards survive the missing hour.
+        self.assertEqual(collect.hour_marks(hours | dict(weather_code=[0, 45, 0, 0]), start, start, None)[0]['icon'],
+                         collect.icon(45))
+        self.assertEqual(collect.hour_marks(hours | dict(weather_code=[0, 0, 95, 0]), start, start, None)[0]['icon'],
+                         collect.icon(95))
+
+    def test_forecast_uses_the_three_gusts_ending_after_each_mark(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        hours = dict(time=[start + i * 3600 for i in range(16)], temperature_2m=[10] * 16,
+                     weather_code=[3] * 16, is_day=[1] * 16)
+        for bad in (None, '30', True, -1, float('nan'), float('inf'), 10**400):
+            with self.subTest(bad=bad):
+                hours['wind_gusts_10m'] = [99, 18, 22, 25.6, 0, bad, 0, 18, bad, 45, bad, bad, bad, 0, 0, 0]
+                marks = collect.hour_marks(hours, start, start + 15 * 3600, None)
+                self.assertEqual([m.get('gust') for m in marks], ['26', '0+', '45+', None, '0', None])
+                self.assertFalse(any('mph' in m for m in marks))
+        # A short tail or timeline gap marks the known peak with "+" without pulling the next block's gust.
+        tail = dict(time=[start + i * 3600 for i in range(3)], temperature_2m=[10] * 3, wind_gusts_10m=[99, 18, 45])
+        self.assertEqual(collect.hour_marks(tail, start, start, None)[0]['gust'], '45+')
+        gap = dict(time=[start + i * 3600 for i in (0, 1, 3, 4)], temperature_2m=[10] * 4,
+                   wind_gusts_10m=[0, 15, 25, 99])
+        self.assertEqual(collect.hour_marks(gap, start, start, None)[0]['gust'], '25+')
+        empty_gap = dict(time=[start + i * 3600 for i in (0, 4, 5, 6)], temperature_2m=[10] * 4,
+                         wind_gusts_10m=[0, 99, 99, 99])
+        self.assertNotIn('gust', collect.hour_marks(empty_gap, start, start, None)[0])
+
+    def test_visibility_and_thunder_survive_the_worst_sky_in_the_block(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        hours = dict(time=[start + i * 3600 for i in range(13)], temperature_2m=[10] * 13, is_day=[1] * 13,
+                     visibility=[None] * 6 + [4000, 1851, None, 1852, -1, False, 5000])
+        for storm in (95, 96, 97, 99):
+            hours['weather_code'] = [0, 45, storm, 48, 67, 3, 61, 3, 0, '95', None, 0, 0]
+            marks = collect.hour_marks(hours, start, start + 11 * 3600, None)
+            self.assertEqual([m.get('fog') for m in marks], [True, True, None, None])
+            self.assertEqual([m.get('low_vis') for m in marks], [None, None, True, None])
+            self.assertEqual([m.get('thunder') for m in marks], [True, None, None, None])
+            self.assertEqual(marks[1]['icon'], collect.icon(67))
+            self.assertEqual(marks[3]['icon'], '')
+            self.assertFalse(any('gust' in m for m in marks))
+
+    def test_missing_weather_codes_suppress_clear_sky_but_keep_hazards(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        times = [start + i * 3600 for i in range(4)]
+        base = dict(time=times, temperature_2m=[10] * 4, is_day=[1] * 4)
+        for codes in ([None, 0, 0, 0], [0, None, 0, 0], [0, 0, None, 0], [0, 0, 0, None], [0, 0, 0], [1, None, 0, 0],
+                      [3, None, 0, 0]):
+            with self.subTest(codes=codes):
+                mark, = collect.hour_marks(base | dict(weather_code=codes, visibility=[1000, 5000, 5000, 5000]),
+                                           start, start, None)
+                self.assertEqual((mark['icon'], mark['low_vis']), ('', True))
+        for codes, key, expected in (([45, None, 0, 0], 'fog', 45), ([0, None, 0, 95], 'thunder', 95)):
+            with self.subTest(codes=codes):
+                mark, = collect.hour_marks(base | dict(weather_code=codes), start, start, None)
+                self.assertEqual((mark.get(key), mark['icon']), (True, collect.icon(expected)))
+
+    def test_visibility_and_gusts_without_sky_data(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        hours = dict(time=[start + i * 3600 for i in range(4)], temperature_2m=[10, 11, 12, 13],
+                     visibility=[None, 0, None, None], wind_gusts_10m=[None, 21, 15, 18])
+        mark, = collect.hour_marks(hours, start, start, None)
+        self.assertEqual(mark, dict(at=start, temp='10°', icon='', low_vis=True, gust='21'))
+        hours.update(temperature_2m=[None, 11, 12, 13], weather_code=[0, 97, None, None])
+        mark, = collect.hour_marks(hours, start, start, None)
+        self.assertEqual((mark['temp'], mark['thunder'], mark['gust']), ('', True, '21'))
 
     def test_the_noon_sun_does_not_set_the_shore_for_the_forecast(self):
         now = dt.datetime(2026, 1, 1).timestamp()
@@ -422,10 +536,19 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(mark['from'], 180)
         self.assertNotIn('shore', mark)
 
+    def test_tide_chart_keeps_the_active_forecast_mark_after_two_hours(self):
+        start = dt.datetime(2026, 1, 1, 12).timestamp()
+        now = start + 10799
+        beach = {'rows': collect.tide_row([], [[now, 2]], now)}
+        hours = dict(time=[start + i * 3600 for i in range(4)], temperature_2m=[10] * 4, weather_code=[0, 0, 0, 95])
+        collect.unite(beach, {'rows': []}, hours, {'lat': 40, 'lon': -75})
+        first = beach['rows'][0]['chart']['hours'][0]
+        self.assertEqual((first['at'], first.get('thunder')), (start, True))
+
     def test_the_tide_and_the_weather_share_one_band(self):
         at = [NOW + 3600 * i for i in range(30)]
         hours = {'time': at, 'temperature_2m': [10] * 30, 'weather_code': [61] * 30, 'is_day': [1] * 30,
-                 'precipitation_probability': [20, 80, 130] * 10, 'wind_speed_10m': [7] * 30,
+                 'precipitation_probability': [20, 80, 30] * 10, 'wind_speed_10m': [7] * 30,
                  'wind_direction_10m': [180] * 30}
         beach = {'scene': {'shore_faces': 180}, 'rows': [{'chart': {'kind': 'sea', 'start': at[0], 'end': at[-1]}}]}
         ahead = {'rows': [{'chart': {'kind': 'heat'}}, {'days': []}]}
@@ -435,7 +558,9 @@ class CollectTests(unittest.TestCase):
         for mark in tide['hours']:
             self.assertEqual(dt.datetime.fromtimestamp(mark['at']).hour % 3, 0)
             self.assertEqual((mark['mph'], mark['shore']), ('7', 'on'))
-            self.assertTrue(0 <= mark['rain'] <= 1)
+            idx = at.index(mark['at'])
+            ahead_rain = hours['precipitation_probability'][idx + 1:idx + 4]
+            self.assertEqual(mark.get('rain'), max(ahead_rain) / 100 if ahead_rain else None)
         self.assertEqual({rises for _, rises, _ in tide['sun']}, {0, 1})
         self.assertEqual(ahead['rows'], [{'days': []}])
         # with no tide to share it, the forecast keeps its temperatures

@@ -6,7 +6,7 @@ nothing here. What does not fit a column is left out, and the column says how mu
 """
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from math import atan2, cos, degrees, hypot, isfinite, pi, radians, sin, sqrt
 from sys import float_info
 from xml.sax.saxutils import escape, quoteattr
@@ -130,8 +130,10 @@ def read_chart(data, now):
             marks.append(mark)
     if sea:
         for raw in sequence(data.get('hours')):
-            hour = reading(raw, 'temp icon mph shore', 'at from rain', required='at temp')
-            if hour and start <= hour['at'] <= end:
+            hour = reading(raw, 'temp icon mph gust shore', 'at from rain', 'fog low_vis thunder', 'at')
+            if not any(hour.get(k) for k in ('temp', 'gust', 'fog', 'low_vis', 'thunder')):
+                continue
+            if start <= hour['at'] <= end:
                 try:
                     hour['when'] = datetime.fromtimestamp(hour['at'])
                 except (OverflowError, OSError, ValueError):
@@ -253,6 +255,13 @@ def sky_icon(name, x, y):
     return ''.join(out) + '</g>'
 
 
+def forecast_extra(data):
+    hours = data['hours']
+    legend = any('mph' in h or 'gust' in h or h.get('shore') in ('on', 'off') for h in hours)
+    third = any('gust' in h or h.get('fog') or h.get('low_vis') for h in hours)
+    return (13 if legend else 0) + (13 if third else 0)
+
+
 def forecast(data, x, y, width, along, now=None):
     """Weather above the tide, rain and night within it, local time below."""
     hours, sun = data['hours'], data['sun']
@@ -278,14 +287,20 @@ def forecast(data, x, y, width, along, now=None):
         out = ['<g class="night" opacity=".22">', *out, '</g>']
     for at, _, text in sun:
         clock(at, text, '#cbbd8e')
+    wind, gusts = any('mph' in h for h in hours), any('gust' in h for h in hours)
     shore = any(h.get('shore') in ('on', 'off') for h in hours)
-    if hours:
-        out.append(label(x, y + 9, 'N↑', 20, 9, DIM))
-    if any('mph' in h for h in hours):
-        out.append(label(x, y + 19, 'mph', 20, 9, DIM))
-    if shore:
-        out += [label(x, y + 29, 'on', 20, 9, water), label(x, y + 39, 'off', 20, 9, sand)]
-    left, first = x + 20, True  # right edge of the wind key or the last column
+    base = y - forecast_extra(data)
+    if wind or gusts or shore:
+        parts = [name for name, on in (('wind', wind), ('gust', gusts)) if on]
+        units = ('N↑ · ' if wind else '') + (' / '.join(parts) + ' mph' if parts else '')
+        show_shore = shore and len(units) * 6 + (10 if units else 0) + 98 <= width
+        if units:
+            out.append(label(x, base + 9, units, width - (98 if show_shore else 0), 9, DIM))
+        if show_shore:
+            out += [label(x + width - 52, base + 9, 'onshore', 46, 9, water, end=True),
+                    label(x + width, base + 9, 'offshore', 48, 9, sand, end=True)]
+        base += 13
+    columns, warnings = [], []
     for hour in hours:
         at, when = hour['at'], hour['when']
         px = along(at)
@@ -295,25 +310,60 @@ def forecast(data, x, y, width, along, now=None):
             rain = 16 * clamp(hour['rain'])
             bar = box(clamp(px - 2, x, x + width - 4), y + 75 - rain, 4, rain, water)
             out.append('<g class="rain" opacity=".3">' + bar + '</g>')
+        temp = hour.get('temp', '')
+        # Share the gust line. Leave space to the right of the warning for three digits and a "+".
+        warning, size, offset = '', 10, -1
+        if hour.get('fog'):
+            warning, offset = 'Fog', 2
+        elif hour.get('low_vis'):
+            warning, size, offset = 'Vis↓', 9, 4
+        priority = 2 if hour.get('thunder') else 1 if warning else 0
         if now is not None and at < now:
-            continue  # weather already past: the next forecast comes first
-        # Only that first column may move off its time, to clear the key; one that collides is left out.
-        wide = 6 * max(len(hour['temp']), len(hour.get('mph', '')))  # 10 px type, as in fit()
-        if first:
-            px, first = max(px, left + 18), False
-        if px - 18 < left or px + wide > x + width:  # never shifted left at the far edge either
+            if not (priority or 'gust' in hour) or (when + timedelta(hours=3 - when.hour % 3)).timestamp() <= now:
+                continue
+        wide = max(6.5 * len(hour.get('mph', '')), offset + 6.5 * len(hour.get('gust', '')))
+        wide = max(wide, 6.5 * len(temp) - (4 if temp.startswith('-') else 0))  # minus and degree are narrower
+        if priority:
+            warnings.append((px, len(columns), 24 if warning else 14))
+        columns.append((priority, px, 18 + wide, warning, hour, temp, size, offset))
+    # Pack warnings from the right, leaving room for earlier ones at the left edge.
+    placed, right = {}, x + width
+    earliest = x + sum(glyph for _, _, glyph in warnings)
+    for px, i, glyph in sorted(warnings, reverse=True):
+        earliest -= glyph
+        left = max(x, clamp(px, earliest, right - glyph))
+        placed[i] = left, left + glyph, True
+        right = left
+    # Fit readings around all warnings, thunder first.
+    for want in (2, 1, 0):
+        for i, (priority, px, ink, *_) in enumerate(columns):
+            if priority != want or ink > width:
+                continue
+            left = clamp(px, x, x + width - ink)
+            right = left + max(36, ink)
+            if not any(j != i and left < b and a < right for j, (a, b, _) in placed.items()):
+                placed[i] = left, right, False
+    for i, (left, _, compact) in sorted(placed.items()):
+        _, _, _, warning, hour, temp, size, offset = columns[i]
+        if hour.get('thunder'):
+            out.append(f'<g class="thunder" transform="translate({left:.1f} {base:.1f})">' +
+                       path('M7 1H14L9 7H13L3 16L6 9H2Z', COLORS['warn']) + '</g>')
+        elif not compact and 'icon' in hour:
+            out.append(sky_icon(hour['icon'], left, base))
+        if warning:
+            out.append(label(left, base + 39, warning, 24, size, COLORS['warn']))
+        if compact:
             continue
-        left = px + 18  # an icon's width; true-time columns are spaced at least this well
-        if 'icon' in hour:
-            out.append(sky_icon(hour['icon'], px - 18, y))
-        out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
+        out.append(label(left + 17, base + 12, temp, 26, 10))
         if 'mph' in hour:
             color = {'on': water, 'off': sand}.get(hour.get('shore'), DIM)
             if 'from' in hour and hour['mph'] != '0':
                 turn = (hour['from'] + 180) % 360
-                out.append(f'<g class="wind" transform="translate({px-11:.1f} {y+22.5:.1f}) rotate({turn:g})">' +
+                out.append(f'<g class="wind" transform="translate({left+7:.1f} {base+22.5:.1f}) rotate({turn:g})">' +
                            path('M0-5L3 4L0 2L-3 4Z', color) + '</g>')
-            out.append(label(px - 3, y + 26, hour['mph'], 36, 10, color))
+            out.append(label(left + 17, base + 26, hour['mph'], 36, 10, color))
+        if 'gust' in hour:
+            out.append(label(left + 18 + offset, base + 39, hour['gust'], 26, 10))
     return out
 
 
@@ -321,6 +371,10 @@ def chart(data, x, y, width, height, now=None):
     """The runs of a chart over its span, with what is marked on it."""
     start, end, low, high = data['start'], data['end'], data['low'], data['high']
     combined = data.get('hours') or data.get('sun')
+    if combined:
+        extra = forecast_extra(data)
+        y += extra
+        height -= extra
     top, bottom = (y + 47, y + 75) if combined else (y + 16, y + height - 30)
 
     def along(at):
@@ -366,7 +420,7 @@ def chart(data, x, y, width, height, now=None):
     # Separate highs and lows. Push neighbours apart, then back up from the right edge.
     gap = 6
     for high_turn, row in turns.items():
-        left, right = x + (22 if combined and high_turn else 0), x + width
+        left, right = x, x + width
         limit = (right - left + gap) / len(row) - gap
         slots = []
         for px, mark in row:
@@ -475,7 +529,7 @@ def draw_row(row, x, width, now, leads):
         if plot.get('datum'):  # no current tide reading to carry the datum
             out.append(label(x, y + 11, DATUM, width, 11, DIM))
             y += 16
-        height = 124 if plot['hours'] or plot['sun'] else 90
+        height = 124 + forecast_extra(plot) if plot['hours'] or plot['sun'] else 90
         out.append(chart(plot, x, y, width, height, now))
         y += height
     for inner in draw_rows(row.get('body', ()), x + 10, width - 10, now):
