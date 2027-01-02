@@ -337,7 +337,8 @@ reboot or logout took the tmux server; a session the owner quit stays ended). Wi
 Of the ones that share a title only the newest is tried, and none while a running session has that title: the others
 are superseded and parked, so that only `revive S` brings them back, even when the newest then fails to start. A running
 one-shot (no `--keep`) under the title holds them back without parking them.
-A sole dead pane releases the title. If tmux cannot list the panes, login retries without parking either session.
+A sole dead pane releases the title. If tmux cannot list a possible owner's panes, the sweep defers that title
+without parking either session and continues with other titles. Each failure counts toward the login retry limit.
 `--dry-run` only names them. A login try leaves a `revive-try` mark (seconds to run, tries made) that makes the next
 revive count the session as cut off whatever exit code a harness that failed left. The launch takes the mark away when
 its harness has run a minute (`AGENT_START_RAN`) or someone typed in its terminal, so a later quit by the owner stays a

@@ -6407,6 +6407,52 @@ esac
         self.assertFalse((newer / 'parked').exists())
         self.assertTrue((self.state() / S / 'parked').exists())
 
+    def revive_records(self, records, probes):
+        """Run the real sweep and lock with deterministic tmux replies, stopping at spawn."""
+        for started, (name, title) in enumerate(records, 1):
+            d = self.state() / name
+            d.mkdir(mode=0o700, parents=True)
+            (d / 'meta').write_text(f'keep=1\npair=claude/personal\nstart={self.dir}\nstarted={started}\ntitle={title}\n')
+            (d / 'env').touch()
+            (d / 'meta.sum').write_text(self.digest(d))
+            (d / 'conversation').write_text(self.ID + '\n')
+        script = (self.out / 'agent-start').read_text()
+        dispatch = 'case ${1:-} in\nrun)'
+        stub = probes + """
+spawn_tmux() { echo "spawn $SESSION"; mv "$sdir/revive-try" "$sdir/done"; exit 0; }
+"""
+        path = self.work / 'sweep'
+        path.write_text(script.replace(dispatch, stub + dispatch))
+        return path
+
+    def test_pane_timeout_spends_only_its_own_titles_retry_budget(self):
+        script = self.revive_records([('other', 'Build'), ('older', 'fix CI.'), ('newer', 'Fix CI')], """
+live_within() { LIVE='newer
+owner'; }
+tmux_asked() {
+    echo "$*" >> "$HOME/probes"
+    case "$*" in *"=newer "*) return 124 ;; *"=owner "*) echo '1 %2' ;; esac
+}
+""")
+        # A dead owner of Build forces the clash check, which must never probe newer again.
+        owner = self.state() / 'owner'
+        owner.mkdir()
+        (owner / 'meta').write_text('title=Build\n')
+        preview = self.start('revive', '--dry-run', script=script)
+        self.assertIn('would revive other', preview.stdout, preview.stderr)
+        self.assertFalse((self.state() / 'newer/revive-try').exists())
+        (self.home / 'probes').unlink()
+        for expected in (1, 1, 0):
+            sweep = self.start('revive', script=script, AGENT_START_REVIVE_TRIES='2')
+            self.assertIn('spawn other', sweep.stdout, sweep.stderr)
+            self.assertEqual(sweep.returncode, expected, sweep.stdout + sweep.stderr)
+            self.assertNotIn('spawn older', sweep.stdout)
+            self.assertFalse((self.state() / 'older/parked').exists())
+            self.assertFalse((self.state() / 'older/revive-try').exists())
+            self.assertLessEqual((self.home / 'probes').read_text().count('=newer '), 1)
+            (self.home / 'probes').unlink()
+        self.assertEqual((self.state() / 'newer/revive-try').read_text().split()[1], '2')
+
     def test_revive_defers_the_title_on_a_pane_timeout_in_the_sweep(self):
         self.check_pane_timeout(1)
 
@@ -6429,7 +6475,7 @@ esac
         sweep = self.start('revive', AGENT_START_PROBE_SECS='1')
         for session in (newer, self.state() / S):
             self.assertFalse((session / 'parked').exists(), sweep.stdout + sweep.stderr)
-        self.assertEqual(sweep.returncode, 124 if probe == 1 else 1, sweep.stdout + sweep.stderr)
+        self.assertEqual(sweep.returncode, 1, sweep.stdout + sweep.stderr)
         self.assertIn('cannot list the panes', sweep.stderr)
         preview = self.start('revive', '--dry-run')
         self.assertIn('would revive forged', preview.stdout, preview.stderr)
