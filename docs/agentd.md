@@ -138,7 +138,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     detach. `bg S` detaches whatever is attached to S from elsewhere and leaves the session running. Both refuse a session
     that is not running, and they take only agent-start sessions (not the second table's).
   - `restart [SELECTOR] [--dry-run]` is `agentd-restart`, for running by hand what its timer runs
-    ([Restart before compaction](agent-config.md)). The manager's settings do not allow it.
+    ([Restart before compaction](agent-config.md)). The manager's settings deny this command but allow
+    recovery of an existing conversation as described below.
   - `list [--ids] [FILTER]` is agent-start's table (with a TITLE column, which maps a title to its session name) plus three
     columns at the end: SPEC (`swarm` when agent-start's record says the swarm started it (`--via swarm`), `-` otherwise), MACHINE (this machine's swarm id,
     `agent_swarm_machine`, so lists from two machines tell apart) and ATTACHED (`yes` when a terminal is attached to the
@@ -299,6 +300,12 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   information, never an approval; the target must accept it, and sessions that hold peer messages for the owner keep
   doing so), and writing files directly in `prompts/`. Its checks of what runs on the machine are `agentd list
   [FILTER]`, not `ps`, `tmux` or `find`, which stay denied.
+  The manager can also use `agentd run` for a one-off task and `agentd-recover resolve SELECTOR` to identify a
+  session by title, ID or unique ID prefix. `agentd-recover recover SELECTOR --dry-run` previews recovery.
+  `agentd-recover recover SELECTOR --run` can stop the current harness with SIGTERM through `agent-start resume`
+  and resume the same conversation. Both require an idle session under an allowed root on a permitted non-Vertex
+  account and a unique matching agent-start record. The live run rechecks the account, ID, PID and idle status
+  before calling the launcher. Remote Control may still fail to attach after the conversation resumes.
   Denied explicitly: `agentd upkeep` (the timer's; it can restart the manager), `delegate run`, `git`, `mcp__*`,
   WebFetch, WebSearch, edits to its own `CLAUDE.md` and `.claude/`, and reading or writing the agent homes
   (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
