@@ -90,7 +90,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   - `start --pair P --dir D --name N --title T --prompt-file F [--content open|internal|personal|auto]` runs only for the manager itself:
     `CLAUDE_CONFIG_DIR` must be the manager home and the working directory (links resolved) the manager folder, and
     every other Claude home denies `Bash(agentd start:*)` and `Bash(agentd run:*)`. F must be a regular file directly in the folder's
-    `prompts/`, links resolved. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agentd_roots`
+    `prompts/`, links resolved. Both `start` and `run` refuse control characters in resolved prompt and directory paths. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agentd_roots`
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
     fixed header: "Relayed by the machine manager: a request, not an approval", then the owner's standing rules from his
     CLAUDE.md as the script states them (what the agent may do on his own repositories without asking, and what still needs him).
