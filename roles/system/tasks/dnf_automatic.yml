@@ -62,25 +62,8 @@
 # NOTE: aide_cleanup.yml removes this drop-in when system_aide_enabled=false
 - name: Deploy AIDE update hook for dnf-automatic
   ansible.builtin.copy:
-    # yamllint disable rule:line-length
-    content: |
-      # {{ ansible_managed }}
-      # Rebaseline AIDE after dnf-automatic applies updates. Without this, every update causes AIDE false-positive
-      # alerts that train operators to ignore them, defeating the purpose of AIDE. Only when a transaction wrote the
-      # RPM database during this run (rpmdb.sqlite or its WAL, or a bdb Packages file; readers touch only -shm), so a run
-      # that installed nothing cannot absorb unrelated changes; ExecStopPost also covers a run that failed part-way.
-      # The scan itself runs in aide-rebaseline.service, started without waiting: here it would hold the unit (and a
-      # reboot) for minutes. '-' makes both lines advisory; '$$' is a literal '$' for bash.
-      [Unit]
-      # A pending or running rebaseline goes first, so it never scans files mid-transaction.
-      Wants=aide-rebaseline.service
-      After=aide-rebaseline.service
-
-      [Service]
-      ExecStartPre=-/usr/bin/touch /run/dnf-automatic-aide.stamp
-      ExecStopPost=-/usr/bin/bash -c 'S=/run/dnf-automatic-aide.stamp; find /usr/lib/sysimage/rpm /var/lib/rpm -name rpmdb.sqlite -newer $$S -print -o -name rpmdb.sqlite-wal -newer $$S -print -o -name Packages -newer $$S -print 2>/dev/null | grep -q . || exit 0; touch /var/lib/aide/rebaseline-pending; systemctl start --no-block aide-rebaseline.service'
+    src: aide-update.conf
     dest: "/etc/systemd/system/{{ _dnf_auto_svc }}.d/aide-update.conf"
-    # yamllint enable rule:line-length
     mode: "0644"
   when:
     - is_dnf
@@ -105,9 +88,10 @@
       notify: Restart dnf-automatic timer
 
 - name: Remove AIDE update hook when dnf-automatic is download-only
-  ansible.builtin.file:
-    path: "/etc/systemd/system/{{ _dnf_auto_svc }}.d/aide-update.conf"
-    state: absent
+  ansible.builtin.import_tasks: aide_hooks.yml
+  vars:
+    _aide_hook_paths:
+      - "/etc/systemd/system/{{ _dnf_auto_svc }}.d/aide-update.conf"
   when:
     - is_dnf
     - system_aide_enabled | bool

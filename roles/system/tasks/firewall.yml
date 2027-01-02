@@ -43,8 +43,32 @@
 - name: Check current default firewall zone
   ansible.posix.firewalld_info:
   register: system_firewall_info
-  failed_when: false
   when: system_firewalld_running | bool
+
+- name: Identify physical interfaces before changing their zones
+  ansible.builtin.set_fact:
+    _system_physical_interfaces: "{{ ansible_facts['interfaces'] | default([]) | reject('match', _excl_re) | list }}"
+  vars:
+    # wg=WireGuard; wt=NetBird (wt0) and wg-quick wt0 alias (Mullvad/custom WireGuard profiles)
+    _excl_re: "^(lo|tailscale\\d*|tun.*|w[gt].*|virbr.*|podman.*|cni.*\
+      |br-.*|veth.*|docker.*|kind.*|ovn-k8s.*|genev.*|breth.*|ovs-system\
+      |vxlan.*|cali.*|lxc.*|cilium.*|flannel.*|vnet.*|macvtap.*|tap.*|ppp.*)$"
+
+- name: Validate and switch SSH before moving any traffic into drop
+  ansible.builtin.import_tasks: sshd.yml
+
+# Admit the validated listener before moving any traffic into drop.
+- name: Open SSH port in firewall
+  ansible.posix.firewalld:
+    port: "{{ ssh_port }}/tcp"
+    zone: drop
+    permanent: true
+    immediate: true
+    state: enabled
+  notify: Apply firewall rules
+  when:
+    - system_firewalld_running | bool
+    - system_firewall_manage_zone | bool
 
 - name: Set default firewall zone to drop
   ansible.builtin.command:  # noqa: command-instead-of-module
@@ -66,12 +90,7 @@
     permanent: true
     immediate: true
     state: enabled
-  vars:
-    # wg=WireGuard; wt=NetBird (wt0) and wg-quick wt0 alias (Mullvad/custom WireGuard profiles)
-    _excl_re: "^(lo|tailscale\\d*|tun.*|w[gt].*|virbr.*|podman.*|cni.*\
-      |br-.*|veth.*|docker.*|kind.*|ovn-k8s.*|genev.*|breth.*|ovs-system\
-      |vxlan.*|cali.*|lxc.*|cilium.*|flannel.*|vnet.*|macvtap.*|tap.*|ppp.*)$"
-  loop: "{{ ansible_facts['interfaces'] | default([]) | reject('match', _excl_re) | list }}"
+  loop: "{{ _system_physical_interfaces }}"
   when:
     - system_firewalld_running | bool
     - system_firewall_manage_zone | bool  # paired with zone guard above
@@ -159,18 +178,6 @@
         permanent: true
         immediate: true
         state: "{{ 'enabled' if system_ipv6_accept_ra | int >= 2 else 'disabled' }}"
-      notify: Apply firewall rules
-
-    # Runs wherever the drop zone is managed (standard and hybrid CSB Fedora). RHEL CSB
-    # skips this block (IT owns zone policy; fallback below). On hybrid CSB, VPN access
-    # goes through IT's redhat zone via the ssh service override further down.
-    - name: Open SSH port in firewall
-      ansible.posix.firewalld:
-        port: "{{ ssh_port }}/tcp"
-        zone: drop
-        permanent: true
-        immediate: true
-        state: enabled
       notify: Apply firewall rules
 
     # On fresh provisioning with system_enable_cockpit=false (the default), this task is a

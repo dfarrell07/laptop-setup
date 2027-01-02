@@ -283,7 +283,6 @@ class TagTests(unittest.TestCase):
         'system : Gather service facts',
         'system : Ensure policycoreutils-python-utils is installed',
         'system : Apply pending handlers (hardening core)',
-        'system : Apply pending handlers (GRUB)',
         'system : Apply pending handlers (auditd)',
         'system : Apply pending handlers (chrony)',
         'system : Apply pending handlers (baseline, USBGuard)',

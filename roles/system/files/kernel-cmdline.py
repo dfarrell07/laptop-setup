@@ -68,22 +68,86 @@ def merge_arguments(text, settings):
     return ' '.join(values)
 
 
-def merge_grub(text, settings):
+def extract_grub_cmdline(text):
     lines = text.splitlines()
     positions = [i for i, line in enumerate(lines) if re.match(r'^\s*(?:export\s+)?GRUB_CMDLINE_LINUX=', line)]
     if len(positions) > 1:
         raise ValueError('Multiple GRUB_CMDLINE_LINUX assignments')
+    if not positions:
+        return None
+    _, value = lines[positions[0]].split('=', 1)
+    value = value.strip()
+    if not value or value[0] not in {'"', "'"} or value[-1] != value[0]:
+        raise ValueError('GRUB_CMDLINE_LINUX must use one quoted assignment')
+    return value[1:-1]
+
+
+def merge_grub(text, settings):
+    lines = text.splitlines()
+    positions = [i for i, line in enumerate(lines) if re.match(r'^\s*(?:export\s+)?GRUB_CMDLINE_LINUX=', line)]
+    value = extract_grub_cmdline(text)
     if positions:
         index = positions[0]
-        prefix, value = lines[index].split('=', 1)
-        value = value.strip()
-        if not value or value[0] not in {'"', "'"} or value[-1] != value[0]:
-            raise ValueError('GRUB_CMDLINE_LINUX must use one quoted assignment')
-        quote, value = value[0], value[1:-1]
+        prefix, raw = lines[index].split('=', 1)
+        quote = raw.strip()[0]
         lines[index] = prefix + '=' + quote + merge_arguments(value, settings) + quote
     else:
         lines.append('GRUB_CMDLINE_LINUX="' + merge_arguments('', settings) + '"')
     return '\n'.join(lines) + '\n'
+
+
+def grubby_will_rewrite(info, settings):
+    if not settings.get('grubby_active'):
+        return False
+    mode = settings['lockdown']
+    return any([
+        'lockdown=' in info and (not mode or ('lockdown=' + mode) not in info),
+        bool(mode) and ('lockdown=' + mode) not in info,
+        'amd_iommu=on' in info,
+        settings['intel'] and 'intel_iommu=on' not in info,
+        settings['passthrough'] and (settings['amd'] or settings['intel']) and 'iommu=pt' not in info,
+        not settings['passthrough'] and 'iommu=pt' in info,
+        'vsyscall=none' not in info,
+        settings['init_on_free'] and 'init_on_free=1' not in info,
+        not settings['init_on_free'] and 'init_on_free=1' in info,
+        'page_alloc.shuffle=1' not in info,
+        settings['remove_luks_key'] and 'rd.luks.key' in info,
+        not settings['luks_discards'] and 'rd.luks.allow-discards' in info,
+        not settings['luks_discards'] and 'rd.luks.options=discard' in info,
+    ])
+
+
+def has_sed_unsafe_chars(text):
+    return '&' in text or '\\' in text
+
+
+def grubby_unsafe_sources(settings, kernel_text=None, grub_cmdline=None,
+                          bls_dir=Path('/boot/loader/entries'), grubenv=Path('/boot/grub2/grubenv')):
+    """Return boot argument sources that installed grubby's sed/read would corrupt."""
+    info = settings.get('grubby_info', '')
+    if not grubby_will_rewrite(info, settings):
+        return []
+    unsafe = []
+    # grubby updates /etc/kernel/cmdline via `read` (no -r) + `echo`, keeping '&' and mangling '\'.
+    if kernel_text is not None and '\\' in kernel_text:
+        unsafe.append('/etc/kernel/cmdline')
+    if not settings.get('grubby_no_etc_grub') and grub_cmdline is not None and has_sed_unsafe_chars(grub_cmdline):
+        unsafe.append('/etc/default/grub')
+    if bls_dir.is_dir():
+        for entry in sorted(bls_dir.glob('*.conf')):
+            if entry.is_file() and any(
+                has_sed_unsafe_chars(opt)
+                for opt in re.findall(r'^[ \t]*options[ \t]+(.*)$', entry.read_text(errors='replace'), re.M)
+            ):
+                unsafe.append(str(entry))
+    if grubenv.is_file() and any(
+        has_sed_unsafe_chars(opt)
+        for opt in re.findall(r'^kernelopts=(.*)$', grubenv.read_text(errors='replace'), re.M)
+    ):
+        unsafe.append(str(grubenv))
+    if any(has_sed_unsafe_chars(val) for val in re.findall(r'^(?:args|root)="(.*)"$', info, re.M)):
+        unsafe.append('grubby --info=DEFAULT')
+    return unsafe
 
 
 def read_config(path):
@@ -106,13 +170,19 @@ def summarize(before, after):
 def main():
     settings = json.loads(sys.argv[1])
     kernel = Path('/etc/kernel/cmdline')
-    current, kernel_mode = read_config(kernel) if kernel.exists() or kernel.is_symlink() else (Path('/proc/cmdline').read_text(), '0644')
+    kernel_exists = kernel.exists() or kernel.is_symlink()
+    current, kernel_mode = read_config(kernel) if kernel_exists else (Path('/proc/cmdline').read_text(), '0644')
     merged = merge_arguments(current, settings)
-    result = {'kernel': merged + '\n', 'kernel_mode': kernel_mode, 'summary': summarize(current, merged)}
+    result = {'kernel': merged + '\n', 'kernel_mode': kernel_mode, 'kernel_exists': kernel_exists,
+              'summary': summarize(current, merged)}
     grub = Path('/etc/default/grub')
+    grub_cmdline = None
     if grub.exists() or grub.is_symlink():
-        current, grub_mode = read_config(grub)
-        result.update(grub=merge_grub(current, settings), grub_mode=grub_mode)
+        grub_text, grub_mode = read_config(grub)
+        grub_cmdline = extract_grub_cmdline(grub_text)
+        result.update(grub=merge_grub(grub_text, settings), grub_mode=grub_mode)
+    result['grubby_unsafe'] = grubby_unsafe_sources(
+        settings, kernel_text=current if kernel_exists else None, grub_cmdline=grub_cmdline)
     print(json.dumps(result))
 
 

@@ -73,17 +73,6 @@
         - /usr/local/lib/setuid-scan.sh
 
 # --- AIDE file integrity monitoring ---
-# Block-level guard: AIDE is DNF/RPM-only (aide package from Fedora/RHEL repos).
-# On non-DNF systems (Debian, macOS) this entire section skips cleanly.
-- name: Warn that AIDE (CIS 1.3) is disabled
-  ansible.builtin.debug:
-    msg: 'CIS 1.3 WARNING: system_aide_enabled=false — filesystem integrity monitoring inactive; set true in config.yml to enable'
-  when:
-    - is_dnf
-    - not system_aide_enabled | bool
-    - not csb_rhel
-    - not system_is_container
-
 - name: Warn that AIDE is not implemented for apt hosts
   ansible.builtin.debug:
     msg: 'CIS 1.3 WARNING: system_aide_enabled=true has no effect on apt hosts — AIDE setup is DNF/RPM-only.'

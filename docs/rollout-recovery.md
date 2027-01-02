@@ -622,13 +622,17 @@ Undo with `delegate-cron resume` and `make fleet-ensure-on`.
 - **Undo:**
   - To disable the timeout, set `system_tmout: 0` and re-run the role. It removes `/etc/profile.d/tmout.sh` and the timeout lines in
     `/etc/zshrc`, `/etc/zsh/zshrc` and `/etc/bash.bashrc` only while they keep the form it writes (any number of seconds); other edits are kept with a warning.
-  - AIDE: `system_aide_enabled: false` and re-run removes the units and package (or `sudo systemctl disable --now aide-check.timer`).
+  - AIDE: set `system_aide_enabled: false` and re-run. Only an unmodified, role-shipped dnf or dnf5
+    `aide-update.conf` hook is removed. The timer and services remain in place along with the package, configuration,
+    databases and pending markers. To stop scheduled checks, run `sudo systemctl disable --now aide-check.timer`.
   - Setuid scan (`system_setuid_scan_enabled`, default on, independent of AIDE): set it `false` and re-run, or
     `sudo systemctl disable --now setuid-scan.timer` and delete `/usr/local/lib/setuid-scan.sh`, `setuid-scan.{service,timer}`
     in `/etc/systemd/system` and `/var/lib/setuid-scan/`; `sudo systemctl daemon-reload`.
-  - GRUB password: `system_grub_password_enabled: false` and re-run removes the `set superusers=`, `password_pbkdf2` and CIS 1.4.2
-    comment lines from `/etc/grub.d/40_custom` (the file and any user entries stay), deletes `/etc/grub.d/41_protect_entries`, and
-    regenerates the config.
+  - GRUB password: set `system_grub_password_enabled: false` and re-run `make apply CHUNK=sys_optional` with the encrypted vault
+    unlocked. The role removes `/etc/grub.d/40_laptop_setup_password` and `/etc/grub.d/41_protect_entries`, then regenerates GRUB.
+    Both enable and disable remove the old CIS 1.4.2 comment and its adjacent root superuser and password lines from
+    `/etc/grub.d/40_custom` only when the whole legacy stanza matches. Other accounts and menu entries remain.
+    Review any edited legacy stanza manually. Restore entries overwritten by older runs from your backup.
   - Module lock (`system_modules_disabled`, default 0): once `kernel.modules_disabled=1` is active only a reboot clears it. Setting 0
     stops, disables and removes `kernel-modules-lockdown.service`; the role does not remove
     `/usr/local/libexec/laptop-setup-wait-firewalld.py`, so delete it by hand (`sudo rm /usr/local/libexec/laptop-setup-wait-firewalld.py`).
@@ -728,6 +732,9 @@ Undo with `delegate-cron resume` and `make fleet-ensure-on`.
 - **Verify:** `make verify CHUNK=sys_remote_access` (`sshd-hardening`, `sshd-port`, `sshd-port-bound`, `firewall-ssh-port`,
   `firewall-tailscale-permanent`); login from a second tailnet
   device, `sudo sshd -T`, and a local console login.
+- **Interrupted by a reboot or power loss:** if sshd then fails `sudo sshd -t`, move the drop-in it names (yours, not
+  `00-hardening.conf`) out of `sshd_config.d`, check again, `sudo systemctl start sshd`, then rerun the chunk. A `.pending-*`
+  directory there holds drop-ins the run had set aside.
 - **Undo:** keep a working session open until a fresh login succeeds. Most of these steps are skipped on RHEL CSB.
   1. sshd: delete `/etc/ssh/sshd_config.d/00-hardening.conf`, `sudo systemctl reload sshd`. The role also adds an `Include` line to
      `/etc/ssh/sshd_config` (backup `sshd_config.<pid>.<YYYY-MM-DD@HH:MM:SS>~`) and deletes every other
@@ -744,7 +751,7 @@ Undo with `delegate-cron resume` and `make fleet-ensure-on`.
      1025-65535 tcp/udp ports there: re-add only if wanted), then `sudo firewall-cmd --reload`. Zone files are also in the snapshot
      `/etc/firewalld/`.
   3. SELinux: `sudo semanage port -d -t ssh_port_t -p tcp 722`, only after sshd is back on port 22.
-  4. Crypto policy: only on hosts that are not `csb_detected` (a CSB host keeps IT's policy, nothing to undo), `sshd.yml` runs
+  4. Crypto policy: only on hosts that are not `csb_detected` (a CSB host keeps IT's policy, nothing to undo), `crypto_policy.yml` runs
      `update-crypto-policies --set DEFAULT:NO-SHA1`, which also affects TLS, dnf and Kerberos, and restarts
      sshd and chronyd. Undo there: `sudo update-crypto-policies --set <previous>` (`DEFAULT` on stock Fedora; value in `~/net-before.txt`).
   5. NetworkManager: delete `tailscale.conf`, `99-wifi-powersave.conf`, `99-dhcp-privacy.conf` and `99-dns.conf` under

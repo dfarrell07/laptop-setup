@@ -14,12 +14,12 @@ import sys
 
 PREAUTH = 'auth    required                        pam_faillock.so preauth'
 AUTHFAIL = 'auth    [default=die]                  pam_faillock.so authfail'
-CONTROL = re.compile(r'^(-?auth\s+)\[([^\]]*)\](.*)$')
+CONTROL = re.compile(r'^(\s*-?auth\s+)\[([^\]]*)\](.*)$')
 
 
 def is_rule(line):
     # '-auth' (module optional if missing) still counts as a rule for numeric jumps
-    return line.lstrip('-').startswith('auth')
+    return re.match(r'^\s*-?auth\s+', line) is not None
 
 
 def adjust(lines, at, delta, keep_if_landing_on=None):

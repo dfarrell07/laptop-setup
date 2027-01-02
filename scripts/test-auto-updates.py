@@ -720,7 +720,7 @@ class AutoUpdateTests(unittest.TestCase):
     def test_aide_rebaselines_only_after_an_rpm_transaction(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/dnf_automatic.yml').read_text())
         hook = next(t for t in tasks if t.get('name') == 'Deploy AIDE update hook for dnf-automatic')
-        lines = hook['ansible.builtin.copy']['content'].splitlines()
+        lines = (ROOT / 'roles/system/files' / hook['ansible.builtin.copy']['src']).read_text().splitlines()
         post = next(l for l in lines if l.startswith('ExecStopPost=-'))[len('ExecStopPost=-'):]
         self.assertIn('ExecStartPre=-/usr/bin/touch /run/dnf-automatic-aide.stamp', lines)
         self.assertIn('After=aide-rebaseline.service', lines)

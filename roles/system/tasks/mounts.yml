@@ -2,37 +2,160 @@
 # --- Harden /tmp mount options (CIS 1.1.2.x) ---
 # Writing to /etc/systemd/system/ triggers inotify → /tmp remount → clears Ansible temp files
 - name: Harden /tmp mount options (CIS 1.1.2.x)
-  # CSB posture: safe to deploy on RHEL CSB — the drop-in adds nosuid/nodev to /tmp (matching
-  # IT's SCAP baseline). Unlike /boot and /dev/shm, /tmp uses a pure drop-in (no boot service
-  # workaround needed) because systemd merges tmp.mount.d/*.conf at mount time, not at boot,
-  # so there is no fstab conflict with IT-managed entries.
   when: not system_is_container
+  vars:
+    # A native /etc or /run unit (or mask) overrides /etc/fstab; /etc/fstab overrides vendor /usr/lib units.
+    # Decide from one on-disk result (after daemon-reload if needed) for both the write and the warning.
+    _tmp_reload_failed: "{{ _tmp_preread_reload is failed }}"
+    _tmp_unit_text: >-
+      {{ (_tmp_native_content.content | default('') | b64decode) if _tmp_reload_failed else
+         (_tmp_unit_config.stdout | default('')) }}
+    _tmp_use_fstab: >-
+      {{ _tmp_fstab.rc == 0 and
+         ((not _tmp_native_unit.stat.exists) if _tmp_reload_failed else
+          (_tmp_unit_config.rc != 0 or
+           _tmp_unit_config.stdout is search('(?m)^# /(?:usr/)?lib/systemd/system/tmp\.mount$') or
+           (ansible_check_mode and _tmp_unit_config.stdout is search('(?m)^# /run/systemd/generator/tmp\.mount$')))) }}
+    _tmp_effective_type: >-
+      {{ _tmp_fstab.stdout.split()[0] if _tmp_use_fstab else
+         (_tmp_unit_text | regex_findall('(?m)^[ \t]*Type[ \t]*=(.*)$') | last
+          | default('auto' if _tmp_unit_text is search('(?m)^[ \t]*What[ \t]*=') else '') | trim) }}
+    _tmp_use_tmpfs: "{{ not _tmp_reload_failed and _tmp_effective_type == 'tmpfs' }}"
+    _tmp_remove_dropin: >-
+      {{ (_tmp_effective_type not in ['', 'tmpfs']) if _tmp_reload_failed else (not _tmp_use_tmpfs) }}
+    _tmp_dropin: |
+      # {{ ansible_managed }}
+      # IMPORTANT: Options= replaces all base unit options (no merge).
+      # Must include all options from tmp.mount base unit.
+      # Base: mode=1777,strictatime,nosuid,nodev,size=50%,nr_inodes=1m,x-systemd.graceful-option=usrquota
+      [Mount]
+      Options=mode=1777,strictatime,nosuid,nodev,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota
+    _tmp_dropin_noexec: "{{ _tmp_dropin | replace('nodev,size=50%%', 'nodev,noexec,size=50%%') }}"
   block:
+    # Options= replaces the whole fstab-generated option list. A disk filesystem
+    # cannot mount with tmpfs-only options like nr_inodes and size.
+    - name: Check the filesystem configured for /tmp at boot
+      ansible.builtin.command:
+        cmd: findmnt --fstab --mountpoint /tmp -nr -o FSTYPE,OPTIONS
+      register: _tmp_fstab
+      changed_when: false
+      check_mode: false
+      failed_when: _tmp_fstab.rc not in [0, 1] or _tmp_fstab.stderr | length > 0 or _tmp_fstab.stdout_lines | length > 1
+
+    - name: Check whether systemd has a stale view of tmp.mount  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: systemctl show tmp.mount --property=NeedDaemonReload,FragmentPath
+      register: _tmp_unit_state
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Check for a native /etc tmp.mount unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/tmp.mount
+      register: _tmp_native_unit
+
+    # Refresh generated units and FragmentPath when fstab or a native unit changed on disk.
+    - name: Reload systemd before reading persistent tmp.mount settings
+      ansible.builtin.systemd:
+        daemon_reload: true
+      register: _tmp_preread_reload
+      changed_when: false
+      # ignore_errors (not failed_when: false): keep .failed so a failed reload suppresses new drop-in writes.
+      ignore_errors: true
+      when: >-
+        'NeedDaemonReload=yes' in (_tmp_unit_state.stdout_lines | default([])) or
+        (_tmp_native_unit.stat.exists != ('FragmentPath=/etc/systemd/system/tmp.mount' in (_tmp_unit_state.stdout_lines | default([])))) or
+        ((_tmp_fstab.rc == 0 and not _tmp_native_unit.stat.exists) !=
+         ('FragmentPath=/run/systemd/generator/tmp.mount' in (_tmp_unit_state.stdout_lines | default([]))))
+
+    - name: Warn when systemd daemon-reload failed before updating /tmp drop-in
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: /tmp drop-in was not written because systemd daemon-reload failed.
+          Fix systemd and re-run once tmp.mount state can be reloaded.
+      when: _tmp_reload_failed
+
+    # Read the effective unit and its drop-ins on disk once; use this single
+    # result for both the tmpfs override decision and the disk-backed warning.
+    - name: Read persistent tmp.mount settings  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: systemctl cat tmp.mount
+      register: _tmp_unit_config
+      failed_when: false  # a host without a tmp.mount unit still falls back to fstab
+      changed_when: false
+      check_mode: false
+      when: not _tmp_reload_failed
+
+    - name: Read native /etc tmp.mount unit when systemd daemon-reload failed
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/tmp.mount
+      register: _tmp_native_content
+      failed_when: false
+      when:
+        - _tmp_reload_failed
+        - _tmp_native_unit.stat.exists
+
     - name: Ensure tmp.mount drop-in directory exists
       ansible.builtin.file:
         path: /etc/systemd/system/tmp.mount.d
         state: directory
         mode: "0755"
+      when: _tmp_use_tmpfs
 
     - name: Configure /tmp hardening drop-in (nosuid/nodev always; noexec when system_tmp_noexec)
-      vars:
-        _noexec_opt: "{{ ',noexec' if (system_tmp_noexec | bool and not csb_rhel) else '' }}"
       ansible.builtin.copy:
-        content: |
-          # {{ ansible_managed }}
-          # IMPORTANT: Options= replaces all base unit options (no merge).
-          # Must include all options from tmp.mount base unit.
-          # Base: mode=1777,strictatime,nosuid,nodev,size=50%,nr_inodes=1m,x-systemd.graceful-option=usrquota
-          [Mount]
-          Options=mode=1777,strictatime,nosuid,nodev{{ _noexec_opt }},size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota
+        content: "{{ _tmp_dropin_noexec if (system_tmp_noexec | bool and not csb_rhel) else _tmp_dropin }}"
         dest: /etc/systemd/system/tmp.mount.d/hardening.conf
         mode: "0644"
+      register: _tmp_dropin_write
+      when: _tmp_use_tmpfs
 
-    - name: Reload systemd after deploying tmp.mount drop-in
+    - name: Check for a stale tmpfs override on a non-tmpfs mount
+      ansible.builtin.stat:
+        path: /etc/systemd/system/tmp.mount.d/hardening.conf
+        checksum_algorithm: sha256
+      register: _tmp_previous
+      when: _tmp_remove_dropin
+
+    - name: Remove only an unmodified tmpfs override from an earlier run
+      ansible.builtin.file:
+        path: /etc/systemd/system/tmp.mount.d/hardening.conf
+        state: absent
+      register: _tmp_dropin_remove
+      when:
+        - _tmp_remove_dropin
+        - _tmp_previous.stat.checksum | default('') in [_tmp_dropin | hash('sha256'), _tmp_dropin_noexec | hash('sha256')]
+
+    - name: Reload systemd after updating tmp.mount drop-in  # noqa: no-handler
       ansible.builtin.systemd:
         daemon_reload: true
       changed_when: false
       failed_when: false
+      when: not _tmp_reload_failed and (_tmp_dropin_write is changed or _tmp_dropin_remove is changed)
+
+    - name: Warn about missing persistent hardening on a disk-backed /tmp
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: /tmp in {{ '/etc/fstab' if _tmp_from_fstab else 'tmp.mount' }} lacks {{ _missing | join(',') }}.
+          The live remount lasts only until reboot. Add these options to the persistent mount configuration.
+      vars:
+        _required: "{{ ['nosuid', 'nodev'] + (['noexec'] if system_tmp_noexec | bool and not csb_rhel else []) }}"
+        _tmp_from_fstab: >-
+          {{ _tmp_use_fstab or _tmp_unit_config.stdout is search('(?m)^# /run/systemd/generator/tmp\.mount$') }}
+        _unit_text: >-
+          {{ _tmp_unit_config.stdout
+             | regex_replace('(?ms)^# /etc/systemd/system/tmp\.mount\.d/hardening\.conf\n.*?(?=^# /|\Z)', '')
+             if (_tmp_dropin_remove is changed) else _tmp_unit_config.stdout }}
+        _options: >-
+          {{ _tmp_fstab.stdout.partition(' ')[2] | trim if _tmp_use_fstab else
+             _unit_text | regex_findall('(?m)^[ \t]*Options[ \t]*=(.*)$') | last | default('') | trim }}
+        _missing: "{{ _required | reject('in', _options.split(',')) | list }}"
+      when:
+        - not _tmp_reload_failed
+        - not _tmp_use_tmpfs
+        - _tmp_effective_type not in ['', 'tmpfs']
+        - _missing | length > 0
 
 - name: Check /tmp current mount options
   ansible.builtin.command:

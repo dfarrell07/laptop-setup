@@ -177,7 +177,9 @@
         path: /var/lib/aide/.rebaseline-pending
       become: true
       register: _aide_rebaseline_marker
-      when: ansible_facts['system'] == 'Linux'  # no AIDE (and no reason to escalate) on macOS
+      # A marker can outlive an interrupted run. Only honor it if the system role
+      # actually reached the database check with AIDE enabled on this host.
+      when: system_aide_db.stat is defined
       tags: [always, become, sys_optional]
 
     - name: Warn that the AIDE baseline build takes several minutes

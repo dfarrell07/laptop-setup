@@ -1,0 +1,30 @@
+---
+- name: Retire unmodified AIDE update hooks
+  vars:
+    # SHA-256 of the shipped inline hooks, including the managed header and final newline.
+    _aide_old_hooks:
+      - d2c3c49f2ac3976f6b819c5995decd156c930bc900d0dc3b321de5bf86a07cf6  # c72cb6d17
+      - 7941861419f53d3595fe7958bcb89ed214a7143828a879290400a0253cdd9da6  # fec4e823e
+      - a3082b69673a07d4b0abcb18ad4c7f8b1fd36af90e995b5a49ccae0c0c3d9013  # 07ab9806f
+      - be8ac78fbc6f93c89548f0ca7b171866c387d75ce17e8d2a9ac3afebd99751bb  # 06db73842
+      - 05c8bb7c13d5b99e2c663cb87b32ac328746277aadfed09f00d756f07185c75f  # b8d3cf86c
+      - f9f9d2d531245935fc847efdba688defe753bd49b2264bb4c89a66d7a3dec8ce  # 849e07c94
+  block:
+    - name: Check the dnf rebaseline hooks
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      register: _aide_hooks
+      loop: "{{ _aide_hook_paths }}"
+
+    - name: Remove only exact shipped AIDE update hooks
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        state: absent
+      loop: "{{ _aide_hooks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: >-
+        item.stat.checksum | default('') in
+        _aide_old_hooks + [lookup('file', role_path ~ '/files/aide-update.conf', rstrip=false) | hash('sha256')]
+      register: _aide_removed

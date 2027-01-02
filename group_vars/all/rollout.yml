@@ -298,11 +298,12 @@ rollout_catalog:
   sys_time_dns:
     secrets: false
     desc: chrony NTS, DNS-over-TLS, dnf-automatic, Flatpak update timer
-    paths: [roles/system/tasks/chrony.yml, roles/system/tasks/dnf_automatic.yml, roles/system/tasks/dns_over_tls.yml,
+    paths: [roles/system/tasks/chrony.yml, roles/system/tasks/dnf_automatic.yml, roles/system/tasks/aide_hooks.yml,
+            roles/system/tasks/dns_over_tls.yml,
             roles/system/templates/chrony-nts.conf.j2, roles/system/templates/dnf-automatic.conf.j2,
             roles/system/files/validate-chrony.py, roles/system/files/flatpak-update.*,
-            roles/system/files/aide-rebaseline.service, roles/system/*/main.yml, roles/system/tasks/hardening_core.yml,
-            common/tasks/become_probe.yml,
+            roles/system/files/aide-rebaseline.service, roles/system/files/aide-update.conf,
+            roles/system/*/main.yml, roles/system/tasks/hardening_core.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
@@ -314,9 +315,10 @@ rollout_catalog:
     secrets: true
     desc: Session timeout, AIDE, setuid scan, GRUB password, module-load lock
     paths: [roles/system/tasks/session_timeout.yml, roles/system/files/session-timeout.py,
-            roles/system/tasks/aide*.yml, roles/system/tasks/grub_password.yml,
+            roles/system/tasks/aide*.yml, roles/system/tasks/grub_password.yml, roles/system/tasks/grub_regenerate.yml,
             roles/system/tasks/kernel_modules_lockdown.yml, roles/system/templates/kernel-modules-lockdown.service.j2,
             roles/system/templates/aide-check.timer.j2, roles/system/files/wait-firewalld.py, roles/system/files/setuid-scan.*,
+            roles/system/files/aide-rebaseline.service, roles/system/files/aide-update.conf,
             roles/system/files/aide-check.service, roles/system/files/aide-notify@.service, roles/system/*/main.yml,
             roles/system/tasks/hardening_core.yml, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
@@ -342,7 +344,8 @@ rollout_catalog:
   sys_lockdown:
     secrets: false
     desc: Kernel lockdown and boot arguments (needs a reboot)
-    paths: [roles/system/tasks/kernel_lockdown.yml, roles/system/files/kernel-cmdline.py, roles/system/*/main.yml,
+    paths: [roles/system/tasks/kernel_lockdown.yml, roles/system/tasks/grub_regenerate.yml,
+            roles/system/files/kernel-cmdline.py, roles/system/*/main.yml,
             roles/system/tasks/hardening_core.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
@@ -406,7 +409,7 @@ rollout_catalog:
     desc: Firewall, NetworkManager zones, sshd (port 722, Tailscale inbound SSH)
     paths: [roles/system/tasks/firewall.yml, roles/system/tasks/nm.yml, roles/system/tasks/sshd.yml,
             roles/system/templates/sshd-hardening.conf.j2, roles/system/*/main.yml, roles/system/tasks/hardening_core.yml,
-            common/tasks/become_probe.yml,
+            roles/system/tasks/crypto_policy.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
