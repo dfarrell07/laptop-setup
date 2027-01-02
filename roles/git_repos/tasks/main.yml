@@ -520,8 +520,13 @@
 - name: Pull upstream changes (ff-only)  # noqa: command-instead-of-module
   ansible.builtin.shell:
     cmd: |
+      changes=$(git -c core.hooksPath=/dev/null status --porcelain --untracked-files=no) || exit 1
+      if [ -n "$changes" ]; then
+        echo dirty
+        exit 0
+      fi
       git -c core.hooksPath=/dev/null fetch --quiet &&
-      git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore FETCH_HEAD
+      git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --no-autostash FETCH_HEAD
     chdir: "{{ git_repos_base_dir }}/{{ item.dest }}"
   environment:
     LC_ALL: C  # ensure 'Already up to date' string is stable regardless of system locale
@@ -536,11 +541,20 @@
   register: git_repos_pull_results
   # during per-iteration eval, git_repos_pull_results is the current item result (not the accumulated .results list)
   changed_when: >-
-    git_repos_pull_results.rc == 0 and
+    git_repos_pull_results.rc == 0 and git_repos_pull_results.stdout != 'dirty' and
     'Already up to date' not in git_repos_pull_results.stdout
   # NOTE: ignore_errors: true sets failed=true on non-zero rc in .results, making rc and failed attribute filters reliable
   ignore_errors: true  # retries omitted: ignore_errors still records failed=true per item, so retries would never trigger
   timeout: 120
+
+- name: Report skipped dirty checkouts
+  ansible.builtin.debug:
+    msg: "Skipping {{ item.item.dest }} because it has staged or unstaged changes."
+  loop: >-
+    {{ git_repos_pull_results.results | default([]) | selectattr('stdout', 'defined')
+       | selectattr('stdout', 'equalto', 'dirty') | list }}
+  loop_control:
+    label: "{{ item.item.dest }}"
 
 - name: Report failed pulls
   ansible.builtin.debug:
