@@ -6019,6 +6019,8 @@ esac
         meta = self.state() / S / 'meta'
         if damage == 'empty':
             meta.write_text('')  # a crash that cut the file before its keep line
+        elif damage == 'missing':
+            meta.unlink()
         else:
             meta.chmod(0)
             try:
@@ -6049,6 +6051,19 @@ esac
             self.assertIn('was started before and not stopped', result.stderr)
             self.assertEqual(record.read_bytes(), original)
             self.assertEqual((sdir / 'meta').read_bytes(), b'')
+
+    def test_missing_meta_with_a_conversation_explains_how_to_free_the_name(self):
+        self.reap_after_meta_damage('missing')
+        sdir = self.state() / S
+        saved = self.home / 'saved-session'
+        original = (sdir / 'conversation').read_bytes()
+        result = self.start(*self.run_args(extra=['--keep']))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'move {sdir} outside {self.state()}', result.stderr)
+        self.assertNotIn('agent-start stop', result.stderr)
+        sdir.rename(saved)
+        self.started(extra=['--keep'])
+        self.assertEqual((saved / 'conversation').read_bytes(), original)
 
     def test_reap_leaves_a_kept_session_whose_meta_cannot_be_read(self):
         self.reap_after_meta_damage('unreadable')

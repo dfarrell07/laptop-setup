@@ -1777,9 +1777,13 @@ EOF4
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
 	# a run killed before it wrote the record (a power cut during git worktree add): under the lock no other run is making it, and
 	# list, stop and reap do not see it, so nothing else would ever clear the name. An empty record (its name reached the disk, its bytes did not) is the same
-	if [ -d "$sdir" ] && [ ! -L "$sdir" ] && [ ! -s "$sdir/meta" ] && ! has_conversation "$sdir"; then
-		rm -rf -- "$sdir"
-		log "removed the unfinished record of $SESSION (its run was killed)"
+	if [ -d "$sdir" ] && [ ! -L "$sdir" ] && [ ! -s "$sdir/meta" ]; then
+		if ! has_conversation "$sdir"; then
+			rm -rf -- "$sdir"
+			log "removed the unfinished record of $SESSION (its run was killed)"
+		elif [ ! -f "$sdir/meta" ]; then
+			die "refused: $SESSION has a conversation but no meta file. To preserve it and free the name, move $sdir outside $STATE"
+		fi
 	fi
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
