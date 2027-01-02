@@ -2751,6 +2751,17 @@ exec({code!r})
         # the first of a month: the day before is in the month before
         self.assertEqual(due(utc(2026, 12, 1, 8)), utc(2026, 11, 30, 9))  # 03:00 EST
 
+    def test_upkeep_crossing_four_records_when_the_restart_finished(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.mutated('agentd', '-c "$DUE_PY"', '-c "$DUE_PY" "$START"')
+        executable(self.bin / 'date', '#!/bin/sh\necho 1798862401\n')  # 04:00:01 UTC
+        result = self.manager('upkeep', env={'TZ': 'UTC', 'START': '1798862399'})
+        self.assertEqual(result.stdout, 'manager restarted\n', result.stderr)
+        marker = self.home / '.local/state/agentd/last-restart'
+        self.assertEqual(marker.read_text(), '1798862401\n')
+        self.manager('upkeep', env={'TZ': 'UTC', 'START': '1798863300'})  # 04:15
+        self.assertEqual(len(self.restarts()), 1)
+
     def test_a_last_restart_that_cannot_be_kept_restarts_nothing(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
         marker = self.home / '.local/state/agentd/last-restart'

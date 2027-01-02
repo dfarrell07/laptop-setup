@@ -189,7 +189,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   2 hours). The manager's permissions include `run`; reading the result is not included.
 - **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`); a run is stopped after 10 minutes (Linux: `TimeoutStartSec`). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
-  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. When the
+  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. The day is counted from the successful restart, even if upkeep began before 04:00. When the
   manager is not listed and its pane sits on Claude's first-run, theme or login screen (the home is signed out, or the
   seeded onboarding keys are not applied yet: `make apply CHUNK=agents`), it fails with "manager stuck: needs sign-in"
   instead, so the unit shows in `systemctl --user --failed`; `agent-getty ls` says `running (needs sign-in)` and the
