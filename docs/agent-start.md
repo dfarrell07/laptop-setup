@@ -222,7 +222,7 @@ otherwise nothing runs it on a timer. A tmux server that cannot be reached is an
 form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough) skips a session that is the swarm's
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
 `+swarm`.
-A `--keep` session is skipped too.
+A `--keep` session is skipped too. If a failed start leaves either kind in place, use `agent-start stop S`.
 
 ## Data classes: `--content`
 
