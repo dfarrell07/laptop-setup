@@ -2192,6 +2192,22 @@ revive_tries() {
 	echo "$tries"
 }
 
+# Only a single dead pane establishes that the session ended. The selected pane may be an auxiliary one.
+dead_pane() {
+	local panes
+	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_dead} #{pane_id}' 2>/dev/null) || return 1
+	[[ $panes =~ ^1[[:space:]]%[0-9]+$ ]] || return 1
+	echo "${panes#* }"
+}
+
+# A retained dead pane does not hold its own title. Remember its id for the under-lock revive.
+revive_running() {
+	alive "$1" || return 1
+	dead=$(dead_pane "$1") || return 0
+	LIVE=$(printf '%s\n' "$LIVE" | grep -vxF -- "$1")
+	return 1
+}
+
 # Permanent refusals shared by resume and the login preview, after meta_load.
 resume_refusal() {
 	refusal=''
@@ -2207,7 +2223,7 @@ resume_refusal() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen mark refusal
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen mark refusal dead=''
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
@@ -2234,7 +2250,7 @@ resume_session() {
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
 	! result_done "$s" "$kind" || { unlock; die "refused: $s wrote its result, so it is done"; } # one that came while the lock was awaited
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
-	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
+	if [ -n "${REVIVE:-}" ] && revive_running "$s"; then unlock; echo "running: $s"; return 0; fi
 	# the name may have been stopped and started again while this waited: the folder then holds another session, whose record
 	# is not the one read above (its folder, flags and conversation), and joining the two would resume one under the other's
 	[ "$(cat "$sdir/attempt" 2>/dev/null)" = "$seen" ] || { unlock; die "refused: $s was stopped and started again meanwhile"; }
@@ -2264,6 +2280,11 @@ resume_session() {
 	# meanwhile may have written one last
 	if [ -n "$RESTART_TRANSCRIPT" ] && [ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" != "$RESTART_SIZE" ]; then
 		unlock; die "refused: the conversation of $s moved since it was checked"
+	fi
+	if [ -n "$dead" ]; then
+		# Check in tmux itself in case someone has respawned the pane.
+		tmux_asked if-shell -F -t "$dead" '#{pane_dead}' "kill-pane -t $dead" &&
+			session_absent "$s" || die "refused: could not clear the dead pane of $s"
 	fi
 	if alive "$s"; then
 		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
@@ -3002,7 +3023,7 @@ cut_off() {
 }
 
 revive() {
-	local e s tok id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred='' refusal
+	local e s tok id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred='' refusal dead
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -3015,18 +3036,18 @@ revive() {
 	load_live
 	if [ -n "$one" ]; then
 		sessions | grep -Fxq -- "$one" && kept "$one" || die "refused: $one is not a session started with --keep"
-		if alive "$one"; then echo "running: $one"; return 0; fi
+		if revive_running "$one"; then echo "running: $one"; return 0; fi
 	fi
 	# the newest first: of two that share a title the later one is the replacement, and only the first gets it
 	for s in ${one:-$(for t in $(sessions); do echo "$(meta_get "$STATE/$t" started) $t"; done | sort -rn | cut -d ' ' -f 2)}; do
 		if [ -z "$one" ]; then
 			kept "$s" || continue
-			if alive "$s"; then continue; fi
+			if revive_running "$s"; then continue; fi
 			cut_off "$s" || continue
 			# run refuses a title in use, so revive does too: its replacement, started since, does the same work. The older one is
 			# parked when the replacement is a --keep one, so that it does not come back once that has ended
 			load_live
-			if alive "$s"; then continue; fi # revived by hand while the listing was taken: never parked
+			if revive_running "$s"; then continue; fi # revived by hand while the listing was taken: never parked
 			title=$(meta_get "$STATE/$s" title)
 			if [ -n "$title" ] && title_taken "$title"; then
 				[ -n "$dry" ] || supersede_by_running "$s" "$title"
@@ -3202,7 +3223,7 @@ reap_reason() {
 	if ! alive "$s"; then
 		rc=$(cat "$STATE/$s/exited" 2>/dev/null)
 		case $rc in '' | *[!0-9]*) echo ended ;; *) echo "harness exited, rc $rc" ;; esac
-	elif [ "$(t display-message -p -t "=$s:" '#{pane_dead}' 2>/dev/null)" = 1 ]; then echo 'its pane is dead'
+	elif dead_pane "$s" >/dev/null; then echo 'its pane is dead'
 	elif [ -z "$ended_only" ]; then
 		act=$(screen_at "$s") || act=$now
 		idle=$((now - act))

@@ -1985,6 +1985,15 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(out.returncode, 1)
         self.assertIn('cannot be reached: error connecting to x (Permission denied)', out.stderr)
 
+    def test_reap_spares_a_live_harness_beside_a_dead_auxiliary_pane(self):
+        self.started()
+        self.tmux('set-window-option', '-t', f'={S}:', 'remain-on-exit', 'on')
+        self.assertEqual(self.tmux('split-window', '-t', f'={S}:', 'true').returncode, 0)
+        self.assertTrue(wait_for(lambda: self.tmux('display-message', '-p', '-t', f'={S}:',
+                                                   '#{pane_dead}').stdout.strip() == '1'))
+        out = self.start('reap', '--ended-only', '--dry-run')
+        self.assertEqual((out.returncode, out.stdout), (0, ''), out.stderr)
+
     def test_reap_stops_exited_ended_and_idle_sessions_but_not_one_that_just_wrote_its_result(self):
         for n in ('done', 'gone', 'busy'):
             self.started(name=n)
@@ -6326,6 +6335,17 @@ esac
         result = self.start('reap', '--ended-only', AGENT_START_RESULT_IDLE='0')
         self.assertNotIn('parked', result.stdout)
         self.assertFalse((self.state() / S / 'parked').exists())
+
+    def test_revive_replaces_a_sole_dead_pane(self):
+        self.kept()
+        self.tmux('set-window-option', '-t', f'={S}:', 'remain-on-exit', 'on')
+        self.assertEqual(self.tmux('respawn-pane', '-k', '-t', f'={S}:', 'true').returncode, 0)
+        self.assertTrue(wait_for(lambda: self.tmux('display-message', '-p', '-t', f'={S}:',
+                                                   '#{pane_dead}').stdout.strip() == '1'))
+        (self.state() / S / 'exited').write_text('137\n')
+        self.assertEqual(self.start('revive', '--dry-run').stdout, f'would revive {S}\n')
+        result = self.start('revive', S)
+        self.assertIn(f'resumed: {S}', result.stdout, result.stderr)
 
     def test_revive_by_name_refuses_a_session_without_keep(self):
         self.started()
