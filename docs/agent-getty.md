@@ -34,9 +34,10 @@ manager.
   another shell, `ls` and `attach` default `TMUX_TMPDIR` on Linux to the unit's directory (`$XDG_RUNTIME_DIR/tmux`) when it
   exists. `ls` shows `running (needs sign-in)` for a Claude pair whose pane sits on Claude's first-run, theme or login screen,
   and `running (not connected)` for a Claude daemon that shows no Connected line for 15 minutes while a session it started runs.
-  `stale <claude pair>` exits 0 for a daemon with no session whose `claude` file (the link on `PATH` resolved, noted at its
-  start) is no longer the one on `PATH`, at most once per 6 hours (`AGENT_GETTY_STALE_HOLD`); a re-linked or touched link to
-  the same file is not a change, and a daemon without a note is never named.
+  `stale <claude pair>` exits 0 for a daemon with no session (the manager: idle, which upkeep has checked) whose `claude`
+  file (the link on `PATH` resolved, noted at its start) is no longer the one on `PATH`, at most once per 6 hours
+  (`AGENT_GETTY_STALE_HOLD`); a re-linked or touched link to the same file is not a change, and a daemon without a note
+  (started by an older script) gets one at the first look and is not named then.
 - Pairs and their accounts mirror the shell launchers: `claude-personal` (`cper`), `claude-personal2` (`cper2`),
   `codex-work` (`owork`), `codex-personal` (`oper`). Claude daemons get `--permission-mode` from `claude_default_mode`
   and the name `<host>-<pair>`; Claude's trust question for `agent_getty_dir` (default `~`) is answered, since that folder is

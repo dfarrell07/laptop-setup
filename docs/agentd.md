@@ -200,7 +200,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). It
   restarts the manager for two reasons only, and only when it shows `idle` (otherwise the next run tries again):
   **Claude was updated** since the manager started (`agent-getty stale claude-agentd`: the claude on `PATH`, links
-  resolved, is another file than the one noted at the manager's start; an update is named once per 6 hours), or **a
+  resolved, is another file than the one noted at the manager's start, or at its first check for a manager an older release started; an update is named once per 6 hours), or **a
   name is waiting** in `login-nudges.json` that the manager has not read (a sign-in came back; at most one wake-up per
   3 hours for a name). Never on a clock. Both restarts continue the manager's last conversation, so the Remote Control
   app and peer lists keep one session; a restart for a name leaves `~/.local/state/agentd/nudge-start`, which makes
@@ -213,8 +213,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   that is not listed for any other reason (a wedged pane, a prompt Claude changed) fails the run with "manager stuck: not
   seen as a session" once it has been missing for three runs in a row and three hours (the count and the first run's time
   are in `~/.local/state/agentd/missed`, so a suspended laptop's one run after a long sleep is not enough); any run that sees
-  it idle or busy clears them. The
-  restart clears its context and picks up a Claude update. Each run also restarts a Claude daemon pair (not the manager)
+  it idle or busy clears them. A
+  restart for a Claude update continues its conversation (see above). Each run also restarts a Claude daemon pair (not the manager)
   that `agent-getty stale` names (only pairs listed plain `running`): no session it started runs and the `claude` on
   `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a
   pair with a session is left for a later hour. `agent-start-reap.timer` runs `agent-start reap

@@ -4,7 +4,6 @@ prompt answering), the role's folder and permissions, the agentd wrapper (refusa
 only through it, --content auto with a stub data-group, the idle-only restart for an update or a sign-in), the upkeep units and plists on both
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
-import datetime
 import fcntl
 import hashlib
 import importlib.util
@@ -2769,6 +2768,43 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual((out.returncode, out.stderr), (1, 'agentd: the restart failed\n'))
         state = self.home / '.local/state/agentd'
         self.assertEqual([p.name for p in state.glob('*-start')], [])
+
+    def test_a_restart_cut_off_by_the_upkeep_deadline_leaves_no_start_marker_behind(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        (self.home / 'updated').unlink()
+        self.nudges_file({'personal/Mac Setup': {'name': 'Mac Setup', 'account': 'personal', 'at': int(time.time())}})
+        executable(self.bin / 'systemctl', '#!/bin/sh\n: > "$HOME/in-restart"\nsleep 30\n')
+        proc = subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            self.assertTrue(wait_for(lambda: (self.home / 'in-restart').exists()))
+            self.assertTrue((self.home / '.local/state/agentd/nudge-start').exists())
+            os.killpg(proc.pid, signal.SIGTERM)  # what the upkeep supervisor does at its deadline
+            proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+        self.assertFalse((self.home / '.local/state/agentd/nudge-start').exists())
+
+    def test_a_clock_that_went_back_does_not_hold_a_wake_up_for_ever(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        (self.home / 'updated').unlink()
+        now = int(time.time())
+        path = self.nudges_file({'personal/Mac Setup': {'name': 'Mac Setup', 'account': 'personal', 'at': now,
+                                                        'woke': now + 20 * 3600}})
+        # a wake-up stamped in the future (the clock jumped back) holds nothing: it is asked again and stamped with now
+        self.assertIn('manager restarted: a sign-in came back', self.manager('upkeep').stdout)
+        self.assertLessEqual(json.loads(path.read_text())['pending']['personal/Mac Setup']['woke'], int(time.time()))
+
+    def test_a_name_the_manager_could_not_be_shown_wakes_nothing(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        (self.home / 'updated').unlink()
+        self.nudges_file({'personal/A & B': {'name': 'A & B', 'account': 'personal', 'at': int(time.time())}})
+        self.assertNotIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(self.restarts(), [])
 
     def test_two_upkeeps_at_once_restart_the_manager_once(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})

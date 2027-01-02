@@ -1185,7 +1185,7 @@ def read_plain(path, size=-1, errors="strict"):
 
 class Store:
     """login-nudges.json: {"pending": {"ACCOUNT/NAME": {"name", "account", "at", "read"}}, "listed": {"ACCOUNT/NAME": epoch}},
-    under a lock: the same title on two accounts is two entries ("woke": the wake-up that asked the manager to read it). A time in the future (a clock that jumped) counts as now."""
+    under a lock: the same title on two accounts is two entries ("woke": the wake-up that asked the manager to read it). A time in the future (a clock that jumped) counts as now, except a "woke", which holds nothing."""
 
     def __init__(self, state, now):
         self.path = os.path.join(state, "login-nudges.json")
@@ -1205,12 +1205,18 @@ class Store:
                 self.data["listed"][key] = now
         for value in self.data["pending"].values():
             if isinstance(value, dict):
-                for field in ("at", "read", "woke"):
+                for field in ("at", "read"):
                     if isinstance(value.get(field), int) and value[field] > now:
                         value[field] = now
 
     def save(self):
         write(self.path, json.dumps(self.data, indent=1, sort_keys=True) + "\n")
+
+
+def sendable(entry):
+    """Whether the manager can be shown the title unchanged."""
+    name = entry["name"]
+    return not (UNSAFE.search(name) or name != name.strip())
 
 
 def fresh(entry, now):
@@ -1307,14 +1313,15 @@ def main(argv):
             store.save()
         for key, value in sorted(pending.items(), key=lambda item: (item[1]["name"], item[0])):
             name = value["name"]
-            if UNSAFE.search(name) or name != name.strip():
+            if not sendable(value):
                 say("skipping " + nudge_id(key) + ": cannot show the title unchanged")
                 continue
             print(nudge_id(key) + " " + name)
     elif mode == "wake":  # prints wake when a name waits that the manager has not read and no wake-up was asked for in the last HOLD; stamps it
         store = Store(state, now)
         waiting = [v for v in store.data["pending"].values() if fresh(v, now) and "read" not in v
-                   and not (isinstance(v.get("woke"), int) and now - v["woke"] < HOLD)]
+                   and sendable(v)
+                   and not (isinstance(v.get("woke"), int) and 0 <= now - v["woke"] < HOLD)]
         if waiting:
             for value in waiting:
                 value["woke"] = now
@@ -1491,11 +1498,14 @@ upkeep() {
 	# naming an update is recorded and held for hours (agent-getty stale), so it is asked only when the restart can follow
 	if "$AGENT_GETTY" stale claude-agentd 2>/dev/null; then why="Claude was updated"; fi
 	if [ "$(nudges_py wake)" = wake ]; then
-		why="a sign-in came back"
-		touch "$STATE/nudge-start" || die "cannot write $STATE/nudge-start" # agent-getty: continue, and read the names
+		why="${why:+$why, }a sign-in came back"
+		# agent-getty: continue, and read the names; a restart cut off (the supervisor's deadline) takes the marker back
+		trap 'rm -f "$STATE/nudge-start"; exit 1' HUP INT TERM
+		touch "$STATE/nudge-start" || die "cannot write $STATE/nudge-start"
 	fi
 	[ -n "$why" ] || return 0
 	restart_manager || { rm -f "$STATE/nudge-start"; die "the restart failed"; }
+	trap - HUP INT TERM
 	echo "manager restarted: $why"
 }
 

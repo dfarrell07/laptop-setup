@@ -12,8 +12,8 @@
 #   agent-getty needs-signin <claude pair>
 #                               exit 0 when that pair's pane shows such a screen (agentd upkeep asks)
 #   agent-getty stale <claude pair>
-#                               exit 0 when that daemon runs no session and the claude on PATH is another file than the one it
-#                               started with (at most once per 6 hours; agentd upkeep then restarts it, to pick up the update)
+#                               exit 0 when that daemon runs no session (the manager: always asked) and the claude on PATH is
+#                               another file than the one it started with (at most once per 6 hours; agentd upkeep then restarts it, to pick up the update)
 #   agent-getty manager-pane    the claude-agentd pane's own command (seeds trust, then runs Claude); not for people
 # Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-agentd, an interactive Claude session
 # with Remote Control that starts agents for the owner (docs/agentd.md). Each has its own tmux server
@@ -259,11 +259,12 @@ note_claude() {
 
 # Whether the claude on PATH is another file than the daemon's, and no restart for it was named in the last STALE_HOLD
 # seconds (a link that flips between two files must not restart the pair every hour). A daemon with no note (started
-# by an older script) is not stale. Naming a restart is recorded.
+# by an older script) is not stale yet: the first look records the claude on PATH as its baseline, so a later update is
+# named. Naming a restart is recorded.
 claude_newer_than_daemon() {
 	local noted now
-	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || return 1
 	now=$(command -v claude) && now=$(resolve_path "$now") || return 1
+	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || { printf '%s\n' "$now" > "$(claude_file)"; return 1; }
 	[ "$now" != "$noted" ] || return 1
 	[ -z "$(find "$(stale_file)" -mmin -$(((STALE_HOLD + 59) / 60)) 2>/dev/null)" ] || return 1
 	touch "$(stale_file)"
