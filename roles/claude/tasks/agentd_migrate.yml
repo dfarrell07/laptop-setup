@@ -33,7 +33,9 @@
     _am_new_state: "{{ ansible_facts['user_dir'] }}/.local/state/agentd"
     _am_new_dir: "{{ agentd_dir }}"
     _am_units_dir: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
-    _am_agents_dir: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
+    _am_jobs: >-
+      {{ ['com.' ~ dotfiles_github_user ~ '.claude-getty-claude-manager',
+          'com.' ~ dotfiles_github_user ~ '.claude-manager-upkeep'] }}
 
 # Match the launcher's pwd -P. On a rerun the old leaf may already be a link to the new folder.
 - name: Set physical conversation paths before the move
@@ -54,8 +56,6 @@
     - "{{ _am_old_bin }}"
     - "{{ _am_units_dir }}/agent-manager-upkeep.timer"
     - "{{ _am_units_dir }}/agent-manager-upkeep.service"
-    - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-getty-claude-manager.plist"
-    - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-manager-upkeep.plist"
     - "{{ _am_old_project }}"
     - "{{ _am_new_project }}"
   register: _am_found
@@ -142,9 +142,7 @@
     - name: Look for the legacy jobs loaded in launchd
       ansible.builtin.command:
         argv: [launchctl, print, "gui/{{ ansible_facts['user_uid'] }}/{{ item }}"]
-      loop: &am_jobs
-        - "com.{{ dotfiles_github_user }}.claude-getty-claude-manager"
-        - "com.{{ dotfiles_github_user }}.claude-manager-upkeep"
+      loop: "{{ _am_jobs }}"
       register: _am_loaded
       changed_when: false
       failed_when: _am_loaded.rc not in [0, 113]  # 0: loaded; 113: launchd does not know the job; any other answer says nothing
@@ -162,7 +160,7 @@
     - name: Check that the legacy jobs are gone
       ansible.builtin.command:
         argv: [launchctl, print, "gui/{{ ansible_facts['user_uid'] }}/{{ item }}"]
-      loop: *am_jobs
+      loop: "{{ _am_jobs }}"
       register: _am_boot_check
       changed_when: false
       # loaded now (after bootout, or first seen only now), or not answered: stop before the plist and the folder go
@@ -170,11 +168,9 @@
 
     - name: Remove the legacy agent-manager plists
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ ansible_facts['user_dir'] }}/{{ item.0 }}/{{ item.1 }}.plist"
         state: absent
-      loop:
-        - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-getty-claude-manager.plist"
-        - "{{ _am_agents_dir }}/com.{{ dotfiles_github_user }}.claude-manager-upkeep.plist"
+      loop: "{{ ['Library/LaunchAgents', '.local/share/laptop-setup/launchd'] | product(_am_jobs) | list }}"
 
 # Move, then leave a link at the old path: a session started before the rename still reads
 # ~/.local/state/agent-manager/prompts and runs in ~/.local/share/agent-manager until its next restart.

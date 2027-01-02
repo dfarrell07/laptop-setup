@@ -4414,6 +4414,28 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertTrue(plist.exists())
             self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
 
+    def test_login_loader_cannot_reload_legacy_jobs(self):
+        from ansible.template import Templar, trust_as_template
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            tasks, renderer = self.migration_paths(home)
+            mac = next(t for t in tasks if 'LaunchAgents (macOS)' in t['name'])
+            remove = mac['block'][-1]
+            for folder in ('Library/LaunchAgents', '.local/share/laptop-setup/launchd'):
+                directory = home / folder
+                directory.mkdir(parents=True)
+                for job in ('claude-getty-claude-manager', 'claude-manager-upkeep'):
+                    (directory / f'com.someone.{job}.plist').touch()
+            for item in renderer.template(trust_as_template(remove['loop'])):
+                context = Templar(variables=dict(renderer.available_variables, item=item))
+                Path(context.template(trust_as_template(remove['ansible.builtin.file']['path']))).unlink()
+            stubs = self.stub_service_managers(name, 'exit 0', '[ "$1" != print ]')
+            output = subprocess.check_output(['sh', ROOT / 'roles/common/files/laptop-launchd-load.sh'],
+                                             env=dict(os.environ, HOME=str(home), LAPTOP_LAUNCHCTL=str(stubs / 'launchctl')),
+                                             text=True)
+            self.assertNotIn('claude-manager', output)
+            self.assertFalse(list(home.rglob('*claude-manager*.plist')))
+
     def test_macos_removes_the_old_plists_once_the_jobs_are_gone(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
