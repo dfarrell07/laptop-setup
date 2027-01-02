@@ -2240,14 +2240,18 @@ resume_session() {
 	[ -z "$refusal" ] || die "refused: $refusal" "${REVIVE:+4}"
 	! result_done "$s" "$kind" || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
-	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" "${REVIVE:+4}"
 	title=$M_title
 	SESSION=$s
 	short_lock_wait
 	lock
 	load_live
 	# stopped or reaped while this waited for the lock
-	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
+	valid_sdir "$sdir" || die "refused: $s was stopped meanwhile"
+	# A missing mount may appear after login. Only that sweep spends tries waiting for it.
+	if [ ! -d "$start" ] || [ -L "$start" ]; then
+		[ -n "${REVIVE_LOGIN:-}" ] && [ -n "$start" ] && [ ! -e "$start" ] && [ ! -L "$start" ] ||
+			die "refused: its folder $start is gone, so the conversation has nowhere to continue" "${REVIVE:+4}"
+	fi
 	! result_done "$s" "$kind" || { unlock; die "refused: $s wrote its result, so it is done"; } # one that came while the lock was awaited
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && revive_running "$s"; then unlock; echo "running: $s"; return 0; fi
@@ -2275,6 +2279,7 @@ resume_session() {
 		# a session that cannot start (its harness dies at once on every try) must not be tried, and leave a failure note, forever
 		[ "$tries" -lt "$REVIVE_TRIES" ] || { unlock; die "refused: $s failed $tries revive tries in a row, so the login revive leaves it (agent-start revive $s tries it again)" "${REVIVE:+4}"; }
 		printf '%s %s\n' "$RAN_OK" $((tries + 1)) > "$sdir/revive-try"
+		[ -d "$start" ] && [ ! -L "$start" ] || die "cannot revive $s yet: its folder $start is missing" 7
 	fi
 	# a turn begun since the caller looked (input typed while this waited for the lock) would be lost; a session that ended
 	# meanwhile may have written one last
@@ -3086,7 +3091,7 @@ revive() {
 		# a try that fails leaves revive-try (written in resume_session, taken away by launch), so the next one is made
 		login=1
 		[ -z "$one" ] || login=''
-		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
+		# exit 4 is a refusal no later try can change (a symlink, or it has failed every try): it asks for no retry
 		st=0
 		tok=$$-$SECONDS-$RANDOM
 		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title REVIVE_ATTEMPT=$tok resume_session "$s" "$id"); then
@@ -3099,6 +3104,7 @@ revive() {
 		fi
 		# refused for good (4): an older session of the title may have it. No try made (6, or 5: the lock stayed taken): no older
 		# one is tried or parked, and a lock that stayed taken asks for the retry (rc stays 1)
+		[ "$st" != 7 ] || continue # missing folder: ask for a retry without reserving the title, as in the preview
 		if [ "$st" = 6 ] || [ "$st" = 5 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
 	done
 	# a try is made once its harness has stayed up RAN_OK seconds (or its end was the owner's: the launch took the mark

@@ -6377,16 +6377,34 @@ esac
         self.assertTrue((self.state() / S / 'meta').exists())
         self.assertEqual(self.start('revive', S).returncode, 1)
 
-    def test_revive_does_not_ask_for_a_retry_of_a_session_whose_folder_is_gone(self):
+    def test_revive_retries_a_late_folder_at_login(self):
         _, sid = self.kept()
         self.reboot()
         shutil.rmtree(self.dir)
         sweep = self.start('revive')
-        self.assertEqual(sweep.returncode, 0, sweep.stdout + sweep.stderr)
+        self.assertEqual(sweep.returncode, 1, sweep.stdout + sweep.stderr)
         self.assertIn('its folder', sweep.stderr)
+        self.assertEqual((self.state() / S / 'revive-try').read_text().split()[1], '1')
         self.assertEqual(self.start('revive', S).returncode, 1)
         self.assertEqual(self.resume(session_id=sid).returncode, 1)  # exit 4 is for the login sweep only
         self.assertEqual(len(self.calls()), 1)
+        self.dir.mkdir()
+        again = self.start('revive')
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn(f'resumed: {S}', again.stdout)
+
+    def test_missing_folder_budget_excludes_symlinks_and_expires(self):
+        self.kept()
+        self.reboot()
+        shutil.rmtree(self.dir)
+        self.dir.symlink_to(self.home)
+        self.assertEqual(self.start('revive').returncode, 0)
+        self.assertFalse((self.state() / S / 'revive-try').exists())
+        self.dir.unlink()
+        for expected in (1, 1, 0):
+            sweep = self.start('revive', AGENT_START_REVIVE_TRIES='2')
+            self.assertEqual(sweep.returncode, expected, sweep.stdout + sweep.stderr)
+        self.assertIn('failed 2 revive tries', sweep.stderr)
 
     def test_revive_does_not_ask_for_a_retry_of_a_session_no_try_can_change(self):
         # a meta the resume refuses (a via it does not know) is refused on every try, and a sum that is wrong is left by the sweep
