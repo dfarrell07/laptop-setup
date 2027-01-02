@@ -1076,7 +1076,7 @@
   loop: "{{ _getty_all }}"
   when: is_macos
 
-# The machine manager's daily restart, agent-start's daily reap and the restart-ready executor (agentd.yml
+# The machine manager's upkeep, agent-start's daily reap and the restart-ready executor (agentd.yml
 # deploys the Linux timers)
 - name: Add the machine manager upkeep jobs to the launchd agent list (macOS)
   ansible.builtin.set_fact:

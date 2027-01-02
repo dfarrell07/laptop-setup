@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The machine manager (docs/agentd.md): agent-getty's claude/agentd pane (its command, account, trust and no
 prompt answering), the role's folder and permissions, the agentd wrapper (refusals, the relayed header, bypass
-only through it, --content auto with a stub data-group, the idle-only daily restart), the upkeep units and plists on both
+only through it, --content auto with a stub data-group, the idle-only restart for an update or a sign-in), the upkeep units and plists on both
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
 import datetime
@@ -545,7 +545,7 @@ esac
     def data_group_says(self, body):
         executable(self.data_group, '#!/bin/bash\necho "$*" >> "$HOME/data-group.log"\n' + body)
 
-    # --- helpers for: the daily restart ---
+    # --- helpers for: the manager restart ---
 
     def agents_json(self, *entries):
         executable(self.bin / 'claude', '#!/bin/bash\n[ "$1 $2" = "agents --json" ] || exit 9\n'
@@ -1291,17 +1291,28 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         # the startup prompt is for a new conversation: a continued one would re-read its whole context to answer it
         self.assertFalse(any('agentd list' in a for a in argv), argv)
 
-    # --- the daily restart ---
+    # --- a restart is for a Claude update or a sign-in that came back, never for the clock ---
 
-    def test_the_daily_restart_starts_a_new_conversation_once(self):
+    def test_a_restart_for_a_sign_in_continues_the_conversation_and_sends_the_nudge_prompt(self):
+        self.transcript()
+        marker = self.home / '.local/state/agentd/nudge-start'
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        self.getty()
+        (argv,) = self.started('claude', 1)
+        self.assertEqual(argv[:4], ['--continue', '-n', 'agentd (Test Lab)', '--remote-control'])
+        self.assertEqual(argv[-1], 'Run `agentd session-state --nudges` and send what it lists.')
+        self.assertFalse(marker.exists(), 'nudge-start is for one start only')
+
+    def test_a_fresh_start_left_by_an_older_release_no_longer_clears_the_conversation(self):
         self.transcript()
         fresh = self.home / '.local/state/agentd/fresh-start'
         fresh.parent.mkdir(parents=True, exist_ok=True)
         fresh.touch()
         self.getty()
         (argv,) = self.started('claude', 1)
-        self.assertEqual(argv[:3], ['-n', 'agentd (Test Lab)', '--remote-control'])
-        self.assertFalse(fresh.exists(), 'fresh-start is for one start only')
+        self.assertEqual(argv[0], '--continue')
+        self.assertFalse(any('agentd' in a and 'list' in a for a in argv[4:]), argv)
 
     def test_a_conversation_that_cannot_be_continued_gives_way_to_a_new_one(self):
         self.transcript()
@@ -2606,7 +2617,7 @@ class AgentManagerListTests(AgentManagerFixture, unittest.TestCase):
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
 class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
-    """list that leaves sessions out and filters them, --group auto, the daily restart, units and plists."""
+    """list that leaves sessions out and filters them, --group auto, the manager restart, units and plists."""
 
     variants = (('nop2', {'claude_personal2_instance_enabled': False}),)
     units = ('agentd-upkeep.service', 'agentd-upkeep.timer', 'agent-start-reap.service',
@@ -2742,16 +2753,26 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
         self.assertTrue((self.home / 'data-group.log').exists())
 
-    def test_a_failed_restart_leaves_no_fresh_start_behind(self):
+    def stale_manager(self):
+        """An agent-getty whose `stale claude-agentd` says yes while $HOME/updated exists, and that lists no pair."""
+        executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\ncase $1 in\nls) ;;\n'
+                   'stale) echo "$2" >> "$HOME/stale.log"; [ "$2" = claude-agentd ] && [ -e "$HOME/updated" ];;\n*) exit 1;;\nesac\n')
+        (self.home / 'updated').touch()
+
+    def test_a_failed_restart_leaves_no_start_marker_behind(self):
+        # a later crash or reboot must still continue the conversation with no prompt
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        self.nudges_file({'personal/Mac Setup': {'name': 'Mac Setup', 'account': 'personal', 'at': int(time.time())}})
         executable(self.bin / 'systemctl', '#!/bin/sh\nexit 1\n')
         out = self.manager('upkeep')
         self.assertEqual((out.returncode, out.stderr), (1, 'agentd: the restart failed\n'))
-        self.assertFalse((self.home / '.local/state/agentd/fresh-start').exists(),
-                         'a later crash or reboot must still continue the conversation')
+        state = self.home / '.local/state/agentd'
+        self.assertEqual([p.name for p in state.glob('*-start')], [])
 
     def test_two_upkeeps_at_once_restart_the_manager_once(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
         # the restart is held until the test lets it go: the second run arrives while the first is in it, however busy the host is
         executable(self.bin / 'systemctl', '#!/bin/sh\necho "$*" >> "$HOME/systemctl.log"\n: > "$HOME/in-restart"\n'
                    'while [ ! -e "$HOME/release" ]; do sleep 0.1; done\n')
@@ -2764,7 +2785,7 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         finally:
             (self.home / 'release').write_text('')
         out, err = first.communicate(timeout=60)
-        self.assertEqual((first.returncode, out), (0, 'manager restarted\n'), err)
+        self.assertEqual((first.returncode, out), (0, 'manager restarted: Claude was updated\n'), err)
         self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'])
         self.assertEqual(self.manager('upkeep').returncode, 0, 'the lock is free again when a run ends')
 
@@ -2805,68 +2826,6 @@ exec({code!r})
             except ProcessLookupError:
                 pass
 
-    def test_the_last_four_oclock_is_right_across_both_clock_changes(self):
-        if not Path('/usr/share/zoneinfo/America/New_York').exists():
-            self.skipTest('no time zone data')
-        text = (TEMPLATES / 'agentd.j2').read_text()
-        code = re.search(r"^DUE_PY='(.*?)'$", text, re.M | re.S).group(1)
-
-        def due(now):
-            out = subprocess.run([sys.executable, '-I', '-c', code, str(now)], capture_output=True, text=True,
-                                 env={'TZ': 'America/New_York'})
-            self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.split()[0], str(now))
-            return int(out.stdout.split()[1])
-        utc = lambda y, mo, d, h, mi=0: int(datetime.datetime(y, mo, d, h, mi, tzinfo=datetime.timezone.utc).timestamp())  # noqa: E731
-        # autumn, 2026-11-01 (02:00 EDT becomes 01:00 EST): 03:00 EST is before that day's 04:00, so the last one is 04:00 EDT the day before
-        self.assertEqual(due(utc(2026, 11, 1, 8)), utc(2026, 10, 31, 8))
-        self.assertEqual(due(utc(2026, 11, 1, 17)), utc(2026, 11, 1, 9))  # noon: 04:00 EST the same day
-        # spring, 2026-03-08 (02:00 EST becomes 03:00 EDT): 03:30 EDT is before 04:00, the last one is 04:00 EST the day before
-        self.assertEqual(due(utc(2026, 3, 8, 7, 30)), utc(2026, 3, 7, 9))
-        self.assertEqual(due(utc(2026, 3, 8, 9)), utc(2026, 3, 8, 8))  # 05:00 EDT: 04:00 EDT the same day
-        # the first of a month: the day before is in the month before
-        self.assertEqual(due(utc(2026, 12, 1, 8)), utc(2026, 11, 30, 9))  # 03:00 EST
-
-    def test_upkeep_crossing_four_records_when_the_restart_finished(self):
-        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
-        self.mutated('agentd', '-c "$DUE_PY"', '-c "$DUE_PY" "$START"')
-        # Cross 04:00 UTC only when the restart stub records the call.
-        executable(self.bin / 'date', '#!/bin/sh\nif [ -s "$HOME/systemctl.log" ]; then echo 1798862401; else echo 1798862399; fi\n')
-        self.assertEqual(subprocess.check_output([self.bin / 'date', '+%s'], env=self.env(), text=True), '1798862399\n')
-        result = self.manager('upkeep', env={'TZ': 'UTC', 'START': '1798862399'})
-        self.assertEqual(result.stdout, 'manager restarted\n', result.stderr)
-        marker = self.home / '.local/state/agentd/last-restart'
-        self.assertEqual(marker.read_text(), '1798862401\n')
-        self.manager('upkeep', env={'TZ': 'UTC', 'START': '1798863300'})  # 04:15
-        self.assertEqual(len(self.restarts()), 1)
-
-    def test_a_last_restart_that_cannot_be_kept_restarts_nothing(self):
-        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
-        marker = self.home / '.local/state/agentd/last-restart'
-        marker.mkdir(parents=True)  # a directory: the write would fail after the restart, and every idle run would restart again
-        result = self.manager('upkeep')
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('last-restart is not a plain file', result.stderr)
-        self.assertEqual(self.restarts(), [])
-        self.assertNotIn('manager restarted', result.stdout)
-        marker.rmdir()
-        marker.symlink_to(self.home / 'elsewhere')  # a link is no better
-        self.assertEqual(self.manager('upkeep').returncode, 1)
-        self.assertEqual(self.restarts(), [])
-        marker.unlink()
-        os.mkfifo(marker)  # a read of it would block for ever
-        self.assertEqual(self.manager('upkeep', timeout=30).returncode, 1)
-        marker.unlink()
-        (self.home / 'future').write_text(str(int(time.time()) + 10 ** 6))
-        marker.symlink_to(self.home / 'future')  # a link to a time in the future is not "restarted today"
-        result = self.manager('upkeep', timeout=30)
-        self.assertEqual((result.returncode, 'already today' in result.stdout), (1, False), result.stdout)
-        self.assertEqual(self.restarts(), [])
-        marker.unlink()
-        self.assertIn('manager restarted', self.manager('upkeep').stdout)
-        self.assertEqual(marker.read_text().strip().isdigit(), True)
-        self.assertEqual([p.name for p in marker.parent.glob('.last-restart*')], [], 'no temporary file is left')
-
     def test_incomplete_manager_entry_prevents_restart(self):
         mgr = {'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'}
         busy = {'cwd': str(self.mgr_dir), 'status': 'busy'}
@@ -2880,8 +2839,9 @@ exec({code!r})
         self.agents_json(mgr, dict(busy, kind='bg'))
         self.assertEqual(self.manager('session-state').stdout, 'idle\n')
 
-    def test_upkeep_restarts_only_an_idle_manager_once_a_day(self):
+    def test_upkeep_restarts_only_an_idle_manager_and_only_for_a_claude_update(self):
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
+        self.stale_manager()  # Claude was updated since the manager started: only the manager's state holds a restart back
         self.assertFalse((self.home / '.local/state/agentd/last-seen').exists())
         self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         self.assertEqual(self.manager('session-state').stdout, 'busy\n')
@@ -2915,7 +2875,8 @@ exec({code!r})
         seen.unlink(missing_ok=True)  # session-state records a busy or idle manager too
         (self.home / '.local/state/agentd/missed').unlink(missing_ok=True)  # the earlier runs' misses
         self.agents_json(other)  # not running at all
-        self.assertIn('manager is missing', self.manager('upkeep').stdout)
+        result = self.manager('upkeep')
+        self.assertIn('manager is missing', result.stdout, (result.returncode, result.stderr))
         self.assertEqual(self.restarts(), [])
         self.assertFalse(seen.exists())
         # two entries for the folder: the busier one counts
@@ -2923,28 +2884,96 @@ exec({code!r})
                          {'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         self.assertEqual(self.manager('session-state').stdout, 'busy\n')
         self.agents_json(other, {'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
-        self.assertIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertIn('manager restarted: Claude was updated', self.manager('upkeep').stdout)
         self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'])
-        self.assertTrue((self.home / '.local/state/agentd/fresh-start').exists(),
-                        'the daily restart asks agent-getty for a new conversation')
-        # the next hourly runs the same day leave it alone
-        self.assertIn('restarted already today', self.manager('upkeep').stdout)
+        state = self.home / '.local/state/agentd'
+        self.assertEqual([p.name for p in state.glob('*-start')], [], 'an update restart continues the conversation: no marker')
+        # a later run with no newer Claude restarts nothing, whatever the hour
+        (self.home / 'updated').unlink()
+        self.assertNotIn('manager restarted', self.manager('upkeep').stdout)
         self.assertEqual(len(self.restarts()), 1)
-        # A marker two days old predates the most recent local 04:00 even across a clock change.
-        (self.home / '.local/state/agentd/last-restart').write_text(f'{int(time.time()) - 2 * 86400}\n')
-        self.assertIn('manager restarted', self.manager('upkeep').stdout.splitlines())
-        self.assertEqual(len(self.restarts()), 2)
         # macOS: the getty's LaunchAgent is kicked
-        (self.home / '.local/state/agentd/last-restart').unlink()
+        (self.home / 'updated').touch()
         executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
         self.manager('upkeep')
         self.assertEqual(len(self.restarts('launchctl')), 1)
         self.assertRegex(self.restarts('launchctl')[0], r'^kickstart -k gui/\d+/com\.someone\.claude-getty-claude-agentd$')
-        # mutation: without the idle check a busy manager is restarted
-        (self.home / '.local/state/agentd/last-restart').unlink()
+        # a busy manager is not even asked: the hold on naming an update is kept for the run that can restart
+        (self.home / 'stale.log').unlink()
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
+        self.assertIn('manager is busy: not restarted', self.manager('upkeep').stdout)
+        self.assertFalse((self.home / 'stale.log').exists())
+        # mutation: without the idle check a busy manager is restarted
         self.mutated('agentd', 'if [ "$state" != idle ]; then', 'if false; then')
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
+
+    def nudges_file(self, pending, listed=None):
+        path = self.home / '.local/state/agentd/login-nudges.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'pending': pending, 'listed': listed or {}}))
+        return path
+
+    def test_an_idle_manager_is_restarted_for_a_sign_in_that_came_back_and_told_to_read_it(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        (self.home / 'updated').unlink()  # no update: only the waiting name
+        self.assertNotIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(self.restarts(), [])
+        now = int(time.time())
+        path = self.nudges_file({'personal/Mac Setup': {'name': 'Mac Setup', 'account': 'personal', 'at': now}})
+        # a busy manager waits: the next run tries again, and the wake-up is not used up
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
+        self.assertNotIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(self.restarts(), [])
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        out = self.manager('upkeep')
+        self.assertIn('manager restarted: a sign-in came back', out.stdout)
+        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'])
+        self.assertTrue((self.home / '.local/state/agentd/nudge-start').exists(), 'agent-getty reads it at the start')
+        self.assertFalse((self.home / '.local/state/agentd/fresh-start').exists())
+        self.assertIsInstance(json.loads(path.read_text())['pending']['personal/Mac Setup']['woke'], int)
+        # the manager has not read the name yet: the next runs leave it alone for the hold, not restart every 15 minutes
+        self.assertNotIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(len(self.restarts()), 1)
+        # an old wake-up that came to nothing is tried once more
+        data = json.loads(path.read_text())
+        data['pending']['personal/Mac Setup']['woke'] = now - 4 * 3600
+        path.write_text(json.dumps(data))
+        self.assertIn('manager restarted: a sign-in came back', self.manager('upkeep').stdout)
+        self.assertEqual(len(self.restarts()), 2)
+
+    def test_a_name_the_manager_has_read_or_that_is_too_old_wakes_nothing(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        (self.home / 'updated').unlink()
+        now = int(time.time())
+        self.nudges_file({'personal/Read': {'name': 'Read', 'account': 'personal', 'at': now - 600, 'read': now - 300},
+                          'personal/Old': {'name': 'Old', 'account': 'personal', 'at': now - 8 * 86400},
+                          'personal/Bad': 'not an entry'})
+        self.assertNotIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(self.restarts(), [])
+
+    def test_an_update_and_a_waiting_name_together_restart_the_manager_once_with_the_prompt(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        self.stale_manager()
+        self.nudges_file({'personal/Mac Setup': {'name': 'Mac Setup', 'account': 'personal', 'at': int(time.time())}})
+        self.assertIn('manager restarted', self.manager('upkeep').stdout)
+        self.assertEqual(len(self.restarts()), 1)
+        self.assertTrue((self.home / '.local/state/agentd/nudge-start').exists())
+
+    def test_the_manager_is_stale_when_claude_changed_since_it_started(self):
+        # agent-getty notes the claude the manager started with, as it does for a daemon pair. The pair's "no session runs" test
+        # is skipped: the manager's own tool processes are below its pane, and upkeep has already seen it idle
+        self.transcript()
+        self.getty()
+        self.started('claude', 1)
+        note = self.home / '.local/state/agent-getty/agent-getty-claude-agentd.claude'
+        self.assertTrue(wait_for(note.exists), 'the start did not note the claude it used')
+        stale = lambda: self.run_script('agent-getty', 'stale', 'claude-agentd').returncode  # noqa: E731
+        self.assertEqual(stale(), 1, 'the same claude as at the start')
+        note.write_text('/somewhere/else/claude\n')
+        self.assertEqual(stale(), 0)
+        self.assertEqual(stale(), 1, 'named once: a link that keeps flipping restarts nothing every hour')
 
     def test_a_manager_not_seen_for_three_hours_of_runs_fails_the_unit(self):
         # a wedged pane (not a sign-in screen) listed nowhere: the journal's "missing" line alone hid it for a day

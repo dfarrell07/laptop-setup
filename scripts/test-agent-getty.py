@@ -1412,11 +1412,11 @@ class AgentGettyTests(unittest.TestCase):
         self.assertEqual(self.stale(env), 1)
         (logs / 'agent-getty-claude-personal.stale').unlink()
         self.assertEqual(self.stale(env), 0)
-        # no daemon: nothing to restart; the manager and other harnesses are not for this
+        # no daemon: nothing to restart; other harnesses are not for this
         (logs / 'agent-getty-claude-personal.stale').unlink()
         self.stop_server(env, 'claude-personal')
         self.assertEqual(self.stale(env), 1)
-        self.assertEqual(self.stale(env, 'claude-agentd'), 2)
+        self.assertEqual(self.stale(env, 'claude-agentd'), 1)  # the manager is asked about too (no pane here)
         self.assertEqual(self.stale(env, 'codex-work'), 2)
 
     def test_a_relinked_or_touched_claude_with_the_same_target_is_not_stale(self):

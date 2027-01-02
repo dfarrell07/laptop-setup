@@ -153,7 +153,7 @@ session-state  the manager's own session in claude agents --json: idle, busy, un
                in ~/.local/state/agentd, with its .lock and temporary files)
 upkeep         the timer's step, every 15 minutes (the manager may not run it: it can restart the manager itself):
                put a session waiting on a sign-in screen on the owner's todo list (todo-here, id
-               agentd-stalled-NAME, cleared once no session shows one), restart the manager once a day after 04:00, only while it is idle, and a Claude
+               agentd-stalled-NAME, cleared once no session shows one), restart the manager, only while it is idle, when Claude was updated or a name from a sign-in that came back waits to be read (never on the clock; the conversation is continued), and a Claude
                daemon pair that runs no session and is older than the installed Claude; exits 1
                ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen, and
                ("stuck: not seen") once the manager has not shown as a session for 3 hours of runs in a row;
@@ -1185,7 +1185,7 @@ def read_plain(path, size=-1, errors="strict"):
 
 class Store:
     """login-nudges.json: {"pending": {"ACCOUNT/NAME": {"name", "account", "at", "read"}}, "listed": {"ACCOUNT/NAME": epoch}},
-    under a lock: the same title on two accounts is two entries. A time in the future (a clock that jumped) counts as now."""
+    under a lock: the same title on two accounts is two entries ("woke": the wake-up that asked the manager to read it). A time in the future (a clock that jumped) counts as now."""
 
     def __init__(self, state, now):
         self.path = os.path.join(state, "login-nudges.json")
@@ -1205,7 +1205,7 @@ class Store:
                 self.data["listed"][key] = now
         for value in self.data["pending"].values():
             if isinstance(value, dict):
-                for field in ("at", "read"):
+                for field in ("at", "read", "woke"):
                     if isinstance(value.get(field), int) and value[field] > now:
                         value[field] = now
 
@@ -1311,6 +1311,15 @@ def main(argv):
                 say("skipping " + nudge_id(key) + ": cannot show the title unchanged")
                 continue
             print(nudge_id(key) + " " + name)
+    elif mode == "wake":  # prints wake when a name waits that the manager has not read and no wake-up was asked for in the last HOLD; stamps it
+        store = Store(state, now)
+        waiting = [v for v in store.data["pending"].values() if fresh(v, now) and "read" not in v
+                   and not (isinstance(v.get("woke"), int) and now - v["woke"] < HOLD)]
+        if waiting:
+            for value in waiting:
+                value["woke"] = now
+            store.save()
+            print("wake")
     elif mode == "done":  # ID...: every account's entry with that id
         ids = argv[2:]
         if not ids or not all(ID.fullmatch(i) for i in ids):
@@ -1430,27 +1439,20 @@ nudges() {
 }
 
 # Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs) and looks for stalled sessions
-# (check_stalls), then notes a sign-in that came back (check_logins). Then, once a day: due at 04:00 local time, then every run retries until the manager is idle. A busy or waiting manager is left alone. One that is not seen
-# is too, but a pane on Claude's first-run, theme or login screen fails the run at once (sign-in, even when claude agents
+# (check_stalls), then notes a sign-in that came back (check_logins). The manager is restarted for two reasons only, and only
+# while it is idle (a busy or waiting one is left alone, and the next run tries again): Claude was updated since it started
+# (agent-getty stale), or a name is waiting that it has not read (a sign-in came back: login-nudges.json). There is no
+# restart on the clock: each restart that starts a new session would tell the owner's phone. Both restarts continue the
+# manager's last conversation (agent-getty: --continue); the sign-in one asks it, through its start prompt, to read the
+# names (nudge-start), since nothing else can message a running session. A manager that is not seen is left alone
+# too, but a pane on Claude's first-run, theme or login screen fails the run at once (sign-in, even when claude agents
 # --json itself fails on a signed-out home), and any other manager not seen for MISSED_LIMIT runs in a row fails it too
-# (a wedged pane, a changed prompt), over MISSED_SECS at least: systemctl --user --failed shows it, where "missing" in the journal did not. The restart
-# clears its context (fresh-start: agent-getty starts a new conversation under the same name instead of continuing) and
-# picks up a Claude update.
-# The epoch now and that of the last 04:00 local time, from the calendar: a day is not always 86400 s (a clock change makes it 23 or 25 h)
-# and 04:00 of a day is found by the clock, so a restart is never due twice, or an hour early, that night. A time as $1 is for tests
-DUE_PY='import sys, time
-now = int(sys.argv[1]) if len(sys.argv) > 1 else int(time.time())
-t = time.localtime(now)
-due = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 4, 0, 0, 0, 0, -1))
-if due > now:
-    due = time.mktime((t.tm_year, t.tm_mon, t.tm_mday - 1, 4, 0, 0, 0, 0, -1))
-print(now, int(due))'
+# (a wedged pane, a changed prompt), over MISSED_SECS at least: systemctl --user --failed shows it, where "missing" in the journal did not.
 MISSED_LIMIT=3
 MISSED_SECS=10740 # 3 hours, less a timer's jitter
 upkeep() {
-	local now due last state missed since tmp
-	IFS=' ' read -r now due <<< "$("$(pybin)" -I -c "$DUE_PY")"
-	[ -n "$due" ] || die "cannot read the time of day"
+	local now state missed since why=''
+	now=$(date +%s) || die "cannot read the time of day"
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	restart_stale_pairs
 	check_stalls
@@ -1458,9 +1460,6 @@ upkeep() {
 	dispatch
 	# run records older than list shows
 	[ ! -d "$STATE/headless" ] || find "$STATE/headless" -type f -mtime +6 -exec rm -f {} +
-	last=0 # a FIFO would block the read, and a link is not followed (it could name a file of any time)
-	if [ -f "$STATE/last-restart" ] && [ ! -L "$STATE/last-restart" ]; then last=$(head -c 40 "$STATE/last-restart" 2>/dev/null) || last=0; fi
-	case $last in '' | *[!0-9]*) last=0 ;; esac
 	state=$(session_state) || state=error # every run, so last-seen stays current; its own message is on stderr
 	case $state in
 	idle | busy) rm -f "$STATE/missed" ;;
@@ -1488,19 +1487,16 @@ upkeep() {
 			fi
 		fi ;;
 	esac
-	if [ "$last" -ge "$due" ]; then echo "manager restarted already today"; return 0; fi
-	if [ "$state" != idle ]; then echo "manager is $state: not restarted, the next run tries again"; return 0; fi
-	# a marker that cannot be kept would have every idle run restart the manager and call it done
-	if [ -e "$STATE/last-restart" ] || [ -L "$STATE/last-restart" ]; then
-		{ [ -f "$STATE/last-restart" ] && [ ! -L "$STATE/last-restart" ] && [ -r "$STATE/last-restart" ]; } ||
-			die "$STATE/last-restart is not a plain file we can read: remove it (no restart was made)"
+	if [ "$state" != idle ]; then echo "manager is $state: not restarted"; return 0; fi
+	# naming an update is recorded and held for hours (agent-getty stale), so it is asked only when the restart can follow
+	if "$AGENT_GETTY" stale claude-agentd 2>/dev/null; then why="Claude was updated"; fi
+	if [ "$(nudges_py wake)" = wake ]; then
+		why="a sign-in came back"
+		touch "$STATE/nudge-start" || die "cannot write $STATE/nudge-start" # agent-getty: continue, and read the names
 	fi
-	touch "$STATE/fresh-start" || die "cannot write $STATE/fresh-start" # agent-getty: a new conversation, not --continue
-	restart_manager || { rm -f "$STATE/fresh-start"; die "the restart failed"; }
-	tmp=$(mktemp "$STATE/.last-restart.XXXXXX") || die "the manager was restarted, but $STATE is not writable: the next run restarts it again"
-	{ date +%s > "$tmp" && mv -f "$tmp" "$STATE/last-restart"; } ||
-		{ rm -f "$tmp"; die "the manager was restarted, but the time could not be kept in $STATE/last-restart: the next run restarts it again"; }
-	echo "manager restarted"
+	[ -n "$why" ] || return 0
+	restart_manager || { rm -f "$STATE/nudge-start"; die "the restart failed"; }
+	echo "manager restarted: $why"
 }
 
 # Git repositories (a .git folder or file) directly under a root, or one folder further down; a link is skipped at
