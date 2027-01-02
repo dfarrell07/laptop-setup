@@ -4407,9 +4407,14 @@ class RoleAndSmokeTests(unittest.TestCase):
                 directory.mkdir(parents=True)
                 for job in ('claude-getty-claude-manager', 'claude-manager-upkeep'):
                     (directory / f'com.someone.{job}.plist').touch()
-            for item in renderer.template(trust_as_template(remove['loop'])):
+            loop = remove['loop']
+            items = [trust_as_template(v) for v in loop] if isinstance(loop, list) else trust_as_template(loop)
+            for item in renderer.template(items):
                 context = Templar(variables=dict(renderer.available_variables, item=item))
-                Path(context.template(trust_as_template(remove['ansible.builtin.file']['path']))).unlink()
+                args = {k: context.template(trust_as_template(v)) for k, v in remove['ansible.builtin.file'].items()}
+                self.assertTrue(Path(args['path']).resolve().is_relative_to(home.resolve()))
+                subprocess.run([sys.executable, '-m', 'ansible.modules.file'], check=True, capture_output=True,
+                               input=json.dumps({'ANSIBLE_MODULE_ARGS': args}), text=True)
             stubs = self.stub_service_managers(name, 'exit 0', '[ "$1" != print ]')
             output = subprocess.check_output(['sh', ROOT / 'roles/common/files/laptop-launchd-load.sh'],
                                              env=dict(os.environ, HOME=str(home), LAPTOP_LAUNCHCTL=str(stubs / 'launchctl')),
