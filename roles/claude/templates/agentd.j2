@@ -223,6 +223,14 @@ account_refused() {
 	esac
 }
 
+# A successful start proves the account is signed in.
+clear_login_reminder() {
+	local login
+	if login=$(login_name "$1") && todo_has "agentd-login-$login"; then
+		"$TODO" 'done' "agentd-login-$login" </dev/null >/dev/null 2>&1
+	fi
+}
+
 # The session a refused start left, from agent-start's last line $1 (empty when none, or a name that is not one)
 left_in_place() {
 	local left
@@ -319,6 +327,7 @@ dispatch() {
 		fi
 		case $rc in
 		0)
+			clear_login_reminder claude/personal
 			session=$(printf '%s\n' "$out" | sed -n 's/^session: //p' | head -n 1)
 			dir=$(printf '%s\n' "$out" | sed -n 's/^dir: //p' | head -n 1)
 			if issue started "$id" "$session" "$dir"; then
@@ -494,7 +503,7 @@ headless_list() {
 }
 
 start() {
-	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login seen='' got top
+	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err seen='' got top
 	manager_only start # only the manager starts bypass agents
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -567,10 +576,7 @@ start() {
 		account_refused "$pair" "$(tail -n 1 "$err")"
 	else cat -- "$err" >&2; fi
 	rm -f -- "$err"
-	# a session that started proves the account is signed in: clear what an earlier refusal queued
-	if [ "$rc" = 0 ] && login=$(login_name "$pair") && todo_has "agentd-login-$login"; then
-		"$TODO" 'done' "agentd-login-$login" </dev/null >/dev/null 2>&1
-	fi
+	[ "$rc" != 0 ] || clear_login_reminder "$pair"
 	return "$rc"
 }
 
