@@ -97,7 +97,7 @@ def checks(data, repo, number, needed):
         elif (name, str(newer[run]['id'])) in seen:
             continue  # the newer run reports this very job: its own check says how it went
         elif newer[run].get('conclusion') != 'success':  # it ended badly and its jobs may never show: the failure stands
-            settled.append((name, pending, bad, run))
+            settled.append((name, pending, bad, str(newer[run]['id'])))  # a rerun goes to the newer run
     return settled
 
 
