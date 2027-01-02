@@ -4125,6 +4125,31 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertEqual(paths.problems(str(base / 'alice/../new'), str(base / 'new2'), str(base / 'new'), []),
                              ["agentd_dir is the owner's home directory"])
 
+    def migration_paths(self, home):
+        from ansible.template import Templar, trust_as_template
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/agentd_migrate.yml').read_text())
+        variables = {'ansible_facts': {'user_dir': str(home)}, 'agentd_home': str(home / '.claude-manager'),
+                     'agentd_dir': f'{home}/.local/share/agentd/', 'dotfiles_github_user': 'someone'}
+        for task in tasks:
+            if 'ansible.builtin.stat' in task:
+                break
+            for key, value in task.get('ansible.builtin.set_fact', {}).items():
+                variables[key] = Templar(variables=variables).template(trust_as_template(value))
+        return tasks, Templar(variables=variables)
+
+    def test_migration_uses_physical_project_keys(self):
+        from ansible.template import trust_as_template
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'link'
+            home.symlink_to(name)
+            self.old_machine(home)
+            tasks, renderer = self.migration_paths(home)
+            move = next(t for t in tasks if t['name'].startswith("Move the manager's conversation"))
+            paths = [renderer.template(trust_as_template(arg)) for arg in move['ansible.builtin.command']['argv'][1:]]
+            for path, folder in zip(paths, ('agent-manager', 'agentd'), strict=True):
+                physical = (home / '.local/share' / folder).resolve()
+                self.assertEqual(Path(path).name, re.sub('[^A-Za-z0-9]', '-', str(physical)))
+
     def test_an_existing_agent_manager_machine_is_migrated_in_place(self):
         """Old state dir, folder, wrapper and conversation move to the agentd names; a running session's old paths keep working."""
         with tempfile.TemporaryDirectory() as name:
