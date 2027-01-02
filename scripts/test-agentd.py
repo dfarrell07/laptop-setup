@@ -1798,6 +1798,26 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         result = self.manager(*args, cwd=self.work, env={'CLAUDE_CONFIG_DIR': str(self.homes / 'claude')})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_run_refuses_resolved_paths_ending_in_a_newline(self):
+        self.fake_delegate()
+        repo = self.repo()
+        prompt = self.prompt.with_name('task.md\n')
+        prompt.write_text('Different instructions\n')
+        folder = repo.with_name('proj\n')
+        folder.mkdir()
+        for target in (prompt, folder):
+            link = target.parent / 'link'
+            link.symlink_to(target)
+            for path in (target, link):
+                with self.subTest(path=path):
+                    if target == prompt:
+                        result = self.manager('run', '--effort', 'review', '--prompt-file', str(path))
+                    else:
+                        result = self.run_one_off('--dir', str(path))
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('control characters', result.stderr)
+        self.assertFalse((self.home / 'delegate.calls').exists())
+
     def test_the_prompt_file_must_be_a_regular_file_directly_in_prompts(self):
         src = self.repo()
         outside = self.work / 'task.md'

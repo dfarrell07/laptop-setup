@@ -161,11 +161,22 @@ EOF
 }
 
 die() { echo "agentd: $1" >&2; exit "${2:-1}"; }
-abspath() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); } # -P: a link before a .. is resolved first, as the harness's open does
+# Resolve links before .. as open does. Keep trailing newlines until the resolved path has been checked.
+abspath() {
+	local path
+	path=$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P && printf .) || return 1
+	path=${path%$'\n.'}
+	case $path in *[[:cntrl:]]*) echo "paths with control characters are not supported" >&2; return 1 ;; esac
+	printf '%s\n' "$path"
+}
 pybin() {
 	if [ -x "$PY" ]; then echo "$PY"; else command -v python3 || die "python3 is not installed"; fi
 }
-realpath_of() { "$(pybin)" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+realpath_of() { "$(pybin)" -I -c 'import os, sys
+path = os.path.realpath(sys.argv[1])
+if any(ord(c) < 32 or ord(c) == 127 for c in path):
+    sys.exit("paths with control characters are not supported")
+print(path)' "$1"; }
 under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
 
 # The logins.yml name of a pair's login (docs/logins.md); a pair without one of its own returns 1
