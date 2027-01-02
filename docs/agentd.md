@@ -165,7 +165,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     `agent-swarm` installed (`agent_swarm_enabled`). `status` is read-only: the applied spec (digest, serial, signature, whether
     the spec folder still matches) from `agent-swarm status --json`, `ensure`'s switch and, per agent of this machine, its kind
     (standing or scheduled), pair and for a standing one its state (`running`, `missing`, `dead` or `blocked`) and session, from
-    `agent-swarm ensure --plan --json`, which writes nothing. It exits 1 when agent-swarm reports an error or the plan gave no
+    `agent-swarm ensure --plan --json`, which writes nothing. Session IDs are shown in full, including in stop commands for dropped agents. It exits 1 when agent-swarm reports an error or the plan gave no
     JSON or exited non-zero. `ensure --plan` is `agent-swarm ensure --plan --expect-applied DIGEST` (the digest `status` showed, so
     the plan is of that spec or refused; with nothing applied it is a plain plan and records nothing), and a plan that ends clean is recorded (`~/.local/state/agentd/fleet-plan-seen`, the
     applied digest) unless an agent session ran it. `ensure` without `--plan` is `agent-swarm ensure --expect-applied DIGEST`,

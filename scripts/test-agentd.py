@@ -2163,12 +2163,15 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('error: pointer damaged', result.stdout)
 
     def test_fleet_status_shows_the_state_of_dropped_sessions(self):
-        self.swarm_stub(plan={'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
-                                          {'name': 'live', 'session': 's-live', 'state': 'running'}]})
+        live = 'claude-personal-' + 'x' * 62 + '-a'
+        self.swarm_stub(plan={'agents': [{'name': 'health', 'session': live, 'state': 'running'}],
+                              'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
+                                          {'name': 'live', 'session': live + 'b', 'state': 'running'}]})
         result = self.manager('fleet', 'status')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('dropped from the spec, dead: old (agent-start stop s-old)', result.stdout)
-        self.assertIn('dropped from the spec, still running: live (agent-start stop s-live)', result.stdout)
+        self.assertIn(f'running   {live}\n', result.stdout)
+        self.assertIn(f'dropped from the spec, still running: live (agent-start stop {live}b)', result.stdout)
 
     def test_fleet_status_exits_1_on_an_error_and_says_what_a_standing_agent_is_blocked_by(self):
         self.swarm_stub(status={'machine': None, 'applied': None, 'errors': ['spec: unreadable\x1b[31m'], 'agents': []},
