@@ -1659,7 +1659,7 @@ for a in agents:
     standing = a.get("keepalive") is True
     state = clean(row.get("state", "?"), 9) if standing else "-"
     print("%-20s %-10s %-18s %-9s %s" % (clean(a.get("name", "-"), 20), "standing" if standing else "scheduled", clean(a.get("pair", "-"), 18),
-                                         state, clean(row.get("session", "-"), 80) if standing else "-"))
+                                         state, clean(row.get("session", "-"), None) if standing else "-"))
     if row.get("why"):
         print("    %s" % clean(row["why"], 160))
 if not agents:
@@ -1673,7 +1673,7 @@ dropped = plan.get("dropped") if plan is not None and isinstance(plan.get("dropp
 for d in dropped:
     if isinstance(d, dict):
         state = "dead" if d.get("state") == "dead" else "still running"
-        print("dropped from the spec, %s: %s (agent-start stop %s)" % (state, clean(d.get("name", "-"), 40), clean(d.get("session", "-"), 80)))
+        print("dropped from the spec, %s: %s (agent-start stop %s)" % (state, clean(d.get("name", "-"), 40), clean(d.get("session", "-"), None)))
 errors = st.get("errors") if isinstance(st.get("errors"), list) else []
 for e in errors:
     print("error: %s" % clean(e, 300))
