@@ -7110,6 +7110,33 @@ esac
         spec.loader.exec_module(module)
         return module, mock.Mock(agent_start=str(self.out / 'agent-start'), state=self.state())
 
+    def test_pending_restart_resumes_after_pid_reuse(self):
+        _, sid = self.kept()
+        self.reboot()
+        pid = os.getpid()
+        launched = self.state() / S / 'launched'
+        stamp = launched.read_text().splitlines()[0]
+        old = '00000000-0000-0000-0000-000000000000:1' if sys.platform.startswith('linux') else 'Thu Jan  1 00:00:00 1970'
+        args = ['resume', S, '--session-id', sid, '--pid', str(pid)]
+        pin = ['--generation', self.generation()]
+        for record in (stamp, f'{stamp}\n{os.getppid()} {old}'):
+            launched.write_text(record + '\n')
+            refused = self.start(*args, *pin)
+            self.assertIn(f'process {pid} is still running', refused.stderr)
+
+        launched.write_text(f'{stamp}\n{pid} {old}\n')
+        self.assertIn(f'process {pid} is still running', self.start(*args).stderr)
+        executor, opts = self.executor()
+        ledger = executor.Ledger(self.home / 'restarts.json')
+        ledger.pending('handoff', {'session': S, 'id': sid, 'pid': pid, 'started_utc': 'another start',
+                                   'generation': self.generation(), 'at': time.time(), 'signalled': True})
+        with mock.patch.dict(os.environ, self.env(), clear=True), mock.patch('builtins.print') as output:
+            executor.reconcile(ledger, opts)
+        self.assertIn('the old conversation is resumed', output.call_args.args[0])
+        self.assertFalse(ledger.unfinished())
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        self.assertIn(sid, self.argv(self.calls()[1]))
+
     def test_pending_restart_cannot_resume_into_a_reused_name(self):
         first, sid = self.kept()
         executor, opts = self.executor()

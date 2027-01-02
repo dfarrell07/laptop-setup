@@ -2451,9 +2451,12 @@ resume_session() {
 		done
 		if alive "$s"; then unlock; die "refused: $s is still running $RESUME_WAIT seconds after SIGTERM; not forcing it (agent-start attach $s)"; fi
 	fi
-	# S is not running, but the process the caller means still is: another copy of that conversation would start
+	# Only a pinned recovery can rely on the identity check below to distinguish PID reuse.
 	if [ -n "$want" ] && ! alive "$s" && kill -0 "$want" 2>/dev/null; then
-		unlock; die "refused: process $want is still running and is not $s's harness"
+		if [ "$kind" != resume ] || ! valid_uuid "$expected_generation" || [ -L "$sdir/launched" ] || [ ! -f "$sdir/launched" ] ||
+			[ "$(sed -n '2s/ .*//p' "$sdir/launched")" != "$want" ]; then
+			unlock; die "refused: process $want is still running and is not $s's harness"
+		fi
 	fi
 	[ -n "${REVIVE:-}" ] || harness_identity "$sdir" || { unlock; return 1; }
 	# a start the owner or a manager asked for, now past every refusal: its end is its own, and the retry a failed boot try left is over
