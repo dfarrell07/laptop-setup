@@ -2208,6 +2208,15 @@ revive_running() {
 	return 1
 }
 
+# Only probe other panes on a title clash. Leave LIVE filtered for supersede_by_running,
+# but keep the pane id saved for the session being revived.
+revive_title_taken() {
+	local x dead
+	title_taken "$1" || return 1
+	for x in $LIVE; do revive_running "$x"; done
+	title_taken "$1"
+}
+
 # Permanent refusals shared by resume and the login preview, after meta_load.
 resume_refusal() {
 	refusal=''
@@ -2264,7 +2273,7 @@ resume_session() {
 		valid_uuid "$id" || { unlock; die "refused: $s has no conversation id recorded now" "${REVIVE:+4}"; }
 	fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
-	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
+	if [ -n "${REVIVE_TITLE:-}" ] && revive_title_taken "$REVIVE_TITLE"; then
 		supersede_by_running "$s" "$REVIVE_TITLE" # as at the sweep's own look
 		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 6 # no try was made
 	fi
@@ -3060,7 +3069,7 @@ revive() {
 			load_live
 			if revive_running "$s"; then continue; fi # revived by hand while the listing was taken: never parked
 			title=$(meta_get "$STATE/$s" title)
-			if [ -n "$title" ] && title_taken "$title"; then
+			if [ -n "$title" ] && revive_title_taken "$title"; then
 				[ -n "$dry" ] || supersede_by_running "$s" "$title"
 				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
 				continue
