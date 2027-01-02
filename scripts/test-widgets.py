@@ -202,8 +202,8 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([scene['tide'][k] for k in ('height', 'rising', 'from', 'to', 'level')], [2.0, True, 0.0, 4.0, '2.0 ft'])
         self.assertEqual(scene['air'], {'text': '10°C', 'detail': 'Heavy rain, feels 3°', 'cloud': 0.86, 'kind': 'rain',
                                         'heavy': True})
-        self.assertEqual([scene['wind'][k] for k in ('text', 'toward', 'bugs')],
-                         ['9 mph NW, gusts 25 \u00b7 bugs likely', 0, True])
+        self.assertEqual(scene['wind']['text'], '9 mph NW, gusts 25')
+        self.assertNotIn('bugs', scene['wind'])
         self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
                          {'every': '6 s', 'text': '3.4 ft', 'length': '105 ft'})
         self.assertEqual(scene['waves']['depth'], '10 ft')
@@ -290,14 +290,16 @@ class CollectTests(unittest.TestCase):
         for source, faces, toward, buggy in ((0, 180, 0, True), (180, 180, -180, False), (270, 180, -90, False),
                                              (90, 180, 90, False), (225, 180, -135, False), (315, 190, -55, True),
                                              (270, 350, 100, False), (350, 10, 160, False)):
-            air = {'current': {**self.AIR, 'wind_direction_10m': source}}
+            air = {'current': {**self.AIR, 'temperature_2m': 18, 'wind_direction_10m': source}}
             wind = self.beach(now, self.sources(now), (air, 0), faces=faces)['scene']['wind']
             self.assertEqual((wind['toward'], wind.get('bugs', False)), (toward, buggy), (source, faces))
-            self.assertEqual('bugs' in wind['text'], buggy)
-        # no bugs in the cold, or in a stiff wind
-        for more in ({'temperature_2m': 4}, {'wind_speed_10m': 20}):
-            air = {'current': {**self.AIR, 'wind_direction_10m': 0, **more}}
-            self.assertNotIn('bugs', self.beach(now, self.sources(now), (air, 0), faces=180)['scene']['wind']['text'])
+            self.assertEqual('bugs likely' in wind['text'], buggy)
+        # Apply the thresholds before rounding for display.
+        for temp, speed, buggy in ((17.9, 9, False), (18, 9.9, True), (18, 10, False)):
+            with self.subTest(temp=temp, speed=speed):
+                air = dict(self.AIR, wind_direction_10m=0, temperature_2m=temp, wind_speed_10m=speed)
+                wind = self.beach(now, self.sources(now), ({'current': air}, 0), faces=180)['scene']['wind']
+                self.assertEqual('bugs likely' in wind['text'], buggy)
 
     def test_gusts_compare_the_displayed_speeds(self):
         for gust, said in ((9.4, ''), (9.6, 'gusts 10')):

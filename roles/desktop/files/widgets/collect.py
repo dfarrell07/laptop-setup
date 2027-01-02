@@ -418,13 +418,13 @@ def air_now(data):
     """The sky and the wind of the picture, from Open-Meteo's current conditions."""
     current, scene = data['current'], {}
 
-    def optional(key):
+    def optional(key, read=number):
         try:
-            return number(current[key])
+            return read(current[key])
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
 
-    temp, feels = optional('temperature_2m'), optional('apparent_temperature')
+    temp, feels = optional('temperature_2m', finite), optional('apparent_temperature')
     code, cover = weather_code(current.get('weather_code')), optional('cloud_cover')
     if code is not None or cover is not None:  # Widgets.swift requires a cloud fraction whenever air is present
         kind = ('' if code is None else 'storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86)
@@ -432,19 +432,20 @@ def air_now(data):
         detail = [WEATHER.get(code), f'feels {feels:.0f}°' if feels is not None else None]
         if cover is None:  # the code says what the sky is
             cover = 100 if code == 3 or kind else 50 if code == 2 else 0
-        scene['air'] = {'text': f'{temp:.0f}°C' if temp is not None else '—',
+        scene['air'] = {'text': f'{number(temp):.0f}°C' if temp is not None else '—',
                         'detail': ', '.join(filter(None, detail)),
                         'cloud': min(max(cover / 100, 0), 1), 'kind': kind,
                         'heavy': code in (65, 75, 82, 95, 96, 97, 99)}
-    speed = optional('wind_speed_10m')
-    if speed is not None:
+    mph = optional('wind_speed_10m', finite)
+    if mph is not None:
+        speed = number(mph)
         scene['wind'] = {'speed': speed, 'text': f'{speed:.0f} mph', 'gusts': ''}
         source = optional('wind_direction_10m')
         if speed > 0 and source is not None:
             scene['wind']['from'] = source
             scene['wind']['text'] += ' ' + COMPASS[int((source + 22.5) % 360 // 45)]
             # biting insects stay down in the cold and in a stiff wind
-            scene['wind']['buggy'] = speed < 15 and temp is not None and temp >= 10
+            scene['wind']['buggy'] = mph < 10 and temp is not None and temp >= 18
         gust = optional('wind_gusts_10m')
         if gust is not None and gust > speed:
             scene['wind']['gusts'] = f'gusts {gust:.0f}'

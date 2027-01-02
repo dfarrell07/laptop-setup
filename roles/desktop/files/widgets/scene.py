@@ -68,7 +68,8 @@ def countdown(seconds):
 def read_scene(data, now):
     if not isinstance(data, dict):
         return None
-    scene = reading(data, numbers='water_c faces')
+    scene = reading(data, numbers='water_c shore_faces')
+    scene['month'] = date.fromtimestamp(now).month
     scene['air'] = reading(data.get('air'), 'text detail kind', 'cloud', 'heavy')
     scene['wind'] = reading(data.get('wind'), 'text', 'speed toward', 'bugs')
     scene['waves'] = reading(data.get('waves'), 'text every depth length far', 'height period offshore depth_ft')
@@ -600,6 +601,7 @@ class Beach:
         self.out, self.held = [], []
         self.k = clamp(width / 420, 1, 1.6)
         self.air, self.wind = scene.get('air', {}), scene.get('wind', {})
+        self.faces = scene.get('shore_faces')  # faces alone may be the default view toward the noon sun
         self.cloud, self.kind = clamp(self.air.get('cloud', 1)), self.air.get('kind')
         self.speed, self.toward = self.wind.get('speed', 0), self.wind.get('toward')
         self.across = sin(radians(self.toward or 0))
@@ -669,9 +671,9 @@ class Beach:
             x, y = (PAD, 51) if self.toward is not None else (50, cut - 19)
             self.note(x, y, self.wind.get('text'), room=w * 0.7)
         self.held.extend((x - r, y - r, 2 * r, 2 * r) for x, y, r, _ in marks)
-        compass = 'N NE E SE S SW W NW'.split() if self.scene.get('faces') is not None else []
+        compass = 'N NE E SE S SW W NW'.split() if self.faces is not None else []
         for i, name in enumerate(compass):
-            bearing = (i * 45 - self.scene['faces'] + 180) % 360 - 180
+            bearing = (i * 45 - self.faces + 180) % 360 - 180
             if abs(bearing) <= 86:
                 x = w * (0.5 + bearing / 180)
                 self.out.append(line([(x, horizon - 2), (x, horizon + 3)], PAPER, 1))
@@ -772,13 +774,11 @@ class Beach:
         add('</svg>')
         for body, color, moon in sorted(bodies, key=lambda item: item[0]['below']):
             below = body['below']
-            if below:
-                bearing = body.get('rise', body['bearing'] if moon else None)
-                if bearing is None:
-                    continue
-            else:
-                bearing = body['bearing']
+            bearing = body.get('rise') if below else body['bearing']
+            if bearing is None:
+                continue
             behind, side = abs(bearing) > 90, -1 if bearing < 0 else 1
+            show_behind = behind and self.faces is not None
             x, y = place(bearing, 0 if below else body['up'])
             margin = 12 if below else 22 if behind else 14
             x, y = clamp(x, margin, w - margin), clamp(y, 60, h)
@@ -787,13 +787,14 @@ class Beach:
                     x = a - side * 16 if below else x - side * 28
             lit = clamp(body.get('lit', 1)) if moon else 1
             illuminated = lit >= .02  # thinner crescents are too small to resolve
-            caption = ', '.join(filter(None, (body.get('text'), 'behind you' if behind else '')))
-            alpha = 1 if not behind else 0.45 if not below else 0.8 if moon else 0.5
+            phase = f'{lit:.0%} lit' if moon and below and 'lit' in body else ''
+            caption = ', '.join(filter(None, (body.get('text'), phase, 'behind you' if show_behind else '')))
+            alpha = 1 if not behind else 0.5 if below else 0.45
             if not below:
                 add(f'<svg width="{w}" height="{h}" overflow="hidden">')
             add(f'<g transform="translate({x} {y})" opacity="{alpha}">')
-            if moon:
-                r = (8 if below else 9) * k
+            if moon and not below:
+                r = 9 * k
                 shadow = r * (1 - 2 * lit)
                 add(f'<g transform="rotate({body.get("limb", 90)-90:g})">')
                 add(oval('#6c7086', 0, 0, 2 * r, 2 * r, 0.45))
@@ -807,10 +808,10 @@ class Beach:
                 bright = 1 - self.cloud * 0.4
                 add(dot(0, 0, 38 * k, self.gradient('glow', sunlight, sunlight, 0.5 * bright, 0, radial=True)))
                 add(oval(sunlight, 0, 0, 18 * k, 18 * k, bright))
-            if behind and not below:
+            if show_behind and not below:
                 add(line([(side * 13, -5), (side * 17, 0), (side * 13, 5)], color, 1.6))
             add('</g>' if below else '</g></svg>')
-            r = (11 * k if moon else 6) if below else 12 * k
+            r = 6 if below else 12 * k
             marks.append((x, y, r, caption))
             if illuminated and not below and not behind and self.cloud < 0.75 and body['up'] < 55:
                 reflections.append(f'<g class="reflection" opacity="{(.3 * lit if moon else .5)*(1-self.cloud)}">')
@@ -1051,7 +1052,6 @@ class Beach:
                         break
                     add(f'<ellipse cx="{x}" cy="{y}" rx="{r}" ry="{high}" fill="none" stroke="#bfeaf5" '
                         'stroke-width=".8" opacity=".3"/>')
-                    add(oval('#bfeaf5', x, y-high, 3, 3, .55))
             for i in range(26):
                 x, r = edge + 4 + i * 2.6, 0.7 + i % 4 * 0.35
                 add(oval('#fff', x + r, surface(x) - 1 - i * 7 % 5 + r, 2 * r, 2 * r, 0.7 - i * 0.02))
@@ -1061,11 +1061,6 @@ class Beach:
             deep = h - bed(x) - 4
             if deep >= 4:
                 add(oval('#d9bd94', x + 0.8, bed(x) + 3.8 + deep * (i * 29 % 97) / 97, 1.6, 1.6, 0.18))
-        for x in (0.63 * w, 0.8 * w):
-            for n in (-1, 0, 1):
-                a, b = x+n*4, x+n*8
-                add(path(f'M{a} {bed(a)}C{a-6} {bed(x)-7} {b+7} {bed(x)-10} {b} {bed(x)-(13+n*6)*k}',
-                         stroke='#5f8f6a', width=1.4, alpha=.65))
         for x in (.93*w, .975*w):
             add(line([(x, sea-12), (x, bed(x))], '#7d6752', 4))
         add(line([(.915*w, sea-12), (w, sea-12)], '#7d6752', 3))
@@ -1186,10 +1181,17 @@ class Beach:
                 continue
             name = one['icon']
             home = HABITATS.get(name)
-            if not home or (name == 'osprey' and self.dark == 1):
+            if not home or (name in DAY_ACTIVE and (self.dark == 1 or self.kind == 'storm')):
+                continue
+            if name in BUTTERFLIES and self.kind in ('rain', 'snow'):
                 continue
             left, top, across, deep = rooms[home]
-            base = 17 if home == 'finds' else 24 if home in ('edge', 'sand') else 33
+            if home == 'finds' or name in SMALL:
+                base = 13
+            elif name in SMALL_FISH:
+                base = 20
+            else:
+                base = 24 if home in ('edge', 'sand') and name != 'horseshoe' else 33
             w = base * self.k * (0.82 + 0.36 * clamp(one['chance'] / 40))
             h = w * 28 / 36
             if across <= w or deep <= h * 0.7:
@@ -1219,10 +1221,15 @@ class Beach:
                 if home == 'finds':
                     self.out.append(oval('#1e1410', 18, 22.68, 30.24, 8.4, 0.35))
                     self.out.append(f'<g transform="rotate({n*47%50-25} 18 14)">')
-                self.out.append(animal(name))
+                self.out.append(animal(name, self.scene.get('month', 0)))
                 self.out.append('</g></g>' if home == 'finds' else '</g>')
                 break
 
+
+BUTTERFLIES = {'monarch', 'butterfly'}
+DAY_ACTIVE = BUTTERFLIES | {'osprey', 'royaltern', 'gannet', 'pelican'}
+SMALL = BUTTERFLIES | {'coquina', 'crab', 'ghostcrab', 'molecrab', 'manowar', 'jelly', 'jellyfish', 'combjelly'}
+SMALL_FISH = {'fish', 'spot', 'croaker', 'puffer', 'pompano', 'whiting', 'mullet', 'leaper'}
 
 # Fish prefer their usual distance offshore and depth, from surface (0) to bottom (1).
 LIES = dict(pompano=(.55, .9), whiting=(.59, 1), stingray=(.57, 1), ray=(.6, 1), reddrum=(.63, 1),
@@ -1240,7 +1247,7 @@ HABITATS = {key: home for home, names in {
 }.items() for key in names.split()} | dict.fromkeys(LIES, 'water')
 
 
-def animal(name):
+def animal(name, month=0):
     """Scene poses and field marks in the Mac's 36 × 28 coordinates."""
     ink, black, white, gold = '#101523', '#292d3d', '#f7f5ea', '#ffcf66'
     slate, ice, sand, grey = '#63778b', '#cce7ed', '#eac38b', '#9cabb6'
@@ -1405,7 +1412,7 @@ def animal(name):
             paint('#6e5b50', f'M{x} 19 {x+(18-x)*0.5} 20', 1.4)
     elif name in ('laughinggull', 'ringbill'):
         laughing = name == "laughinggull"
-        hood = laughing and 4 <= date.today().month <= 9
+        hood = laughing and 4 <= month <= 9
         bill = gold if not laughing else '#ee4340' if hood else '#4a3a40'
         for x in [17, 22]:
             paint('#6a4a4a' if laughing else gold, f'M{x} 18 {x} 26 {x-4} 26', 1.5)
