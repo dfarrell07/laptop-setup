@@ -252,7 +252,8 @@ def sound(entry):
         return False
     return pending is None or (isinstance(pending, dict) and text(pending.get("session")) and text(pending.get("id"))
                                and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
-                               and number(pending.get("at")) and text(pending.get("started", "")))
+                               and number(pending.get("at")) and text(pending.get("started", ""))
+                               and text(pending.get("started_utc", "")))
 
 
 class Ledger:
@@ -397,7 +398,7 @@ def reconcile(ledger, opts, only=None):
         if not -handoffs.MARKER_SKEW <= time.time() - was["at"] < PENDING_FOR:
             said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
                 was["session"], was["id"])
-        elif alive(was["pid"]) and started(was["pid"]) in ("", was.get("started")):
+        elif alive(was["pid"]) and (not was.get("started_utc") or started(was["pid"]) in ("", was["started_utc"])):
             continue
         else:
             why, again = resume_if_empty(was["session"], was["id"], was["pid"], opts)
@@ -461,7 +462,7 @@ def process(path, opts, ledger, only):
         return True, "%s: given up, %s" % (label, why)
     key = marker["handoff"]
     ledger.note(key, time.time())  # before acting: a run that dies part way still counts
-    ledger.pending(key, {"session": session, "id": record["id"], "pid": record["pid"], "started": started(record["pid"]),
+    ledger.pending(key, {"session": session, "id": record["id"], "pid": record["pid"], "started_utc": started(record["pid"]),
                          "at": time.time()})
     outcome, said = restart(session, marker, record, size, opts)
     if outcome not in ("stopping", "unresumed"):
