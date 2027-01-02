@@ -174,7 +174,9 @@ class RecoverTests(unittest.TestCase):
         (d / 'meta').write_text('\n'.join(lines) + '\n')
 
     def record(self, **kw):
-        return rec(A, cwd=str(self.cwd), **dict({'name': 'claude-personal-proj-t1'}, **kw))
+        record = rec(A, cwd=str(self.cwd), **dict({'name': 'claude-personal-proj-t1'}, **kw))
+        record['config_dir'] = str(self.home / record['account'])
+        return record
 
     def test_the_session_is_found_by_name_or_title_and_must_match_account_and_folder(self):
         self.session()
@@ -216,14 +218,14 @@ class RecoverTests(unittest.TestCase):
     def test_a_resumed_conversation_and_remote_control_are_reported_separately(self):
         self.session()
         starter, claude, calls = self.fakes(new_pid=99)
-        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude),
                           wait=3, home=str(self.home))
         self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A} --pid 1\n')
         self.assertEqual(out, {'session': 'claude-personal-proj-t1', 'id': A, 'conversation_resumed': True,
                                'remote_control_attached': True, 'pid': 99})
         (self.home / '.claude/sessions/99.json').unlink()
         calls.unlink()  # the fake claude lists the old pid again
-        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude),
                           wait=3, home=str(self.home))
         self.assertEqual((out['conversation_resumed'], out['remote_control_attached']), (True, False))
 
@@ -231,8 +233,10 @@ class RecoverTests(unittest.TestCase):
         self.session()
         (self.home / '.claude-per2/sessions').mkdir(parents=True)
         starter, claude, calls = self.fakes(new_pid=99)  # the fake lists the one session for every account
-        homes = [str(self.home / '.claude'), str(self.home / '.claude-per2')]
-        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), homes, wait=3, home=str(self.home))
+        log = self.home / 'listings'
+        claude.write_text(claude.read_text().replace('pid=1', f'echo "$CLAUDE_CONFIG_DIR" >> "{log}"\npid=1'))
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), wait=3, home=str(self.home))
+        self.assertEqual(log.read_text().splitlines(), [str(self.home / '.claude')] * 2)
         self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A} --pid 1\n')
         self.assertEqual((out['conversation_resumed'], out['pid']), (True, 99))
 
@@ -245,15 +249,14 @@ class RecoverTests(unittest.TestCase):
                           '[{"pid": $pid, "cwd": "%s", "kind": "interactive", "startedAt": 1000000, "sessionId": "%s", '
                           '"name": "claude-personal-proj-t1", "status": "idle"}]\nEOF\n' % (calls, self.cwd, A))
         claude.chmod(0o755)
-        homes = [str(self.home / '.claude'), str(self.home / '.claude-per2')]
-        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), homes, wait=1, home=str(self.home))
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), wait=1, home=str(self.home))
         self.assertEqual(out['conversation_resumed'], False)
         self.assertNotIn('pid', out)
 
     def test_the_same_pid_after_the_wait_is_not_a_success(self):
         self.session()
         starter, claude, _ = self.fakes(new_pid=None)  # the fake claude keeps listing pid 1
-        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude),
                           wait=1, home=str(self.home))
         self.assertEqual((out['conversation_resumed'], out['remote_control_attached']), (False, False))
         self.assertNotIn('pid', out)
@@ -262,7 +265,7 @@ class RecoverTests(unittest.TestCase):
         self.session()
         starter, claude, _ = self.fakes(resume_exit=1)
         with self.assertRaises(mod.Refused) as caught:
-            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude),
                         wait=1, home=str(self.home))
         self.assertIn('agent-start resume refused: boom', str(caught.exception))
 
@@ -270,7 +273,7 @@ class RecoverTests(unittest.TestCase):
         self.session()
         starter, claude, calls = self.fakes(status='busy')
         with self.assertRaises(mod.Refused) as caught:
-            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude),
                         wait=1, home=str(self.home))
         self.assertIn('changed since the plan', str(caught.exception))
         self.assertFalse(calls.exists())
@@ -280,7 +283,7 @@ class RecoverTests(unittest.TestCase):
         _, claude, _ = self.fakes()
         with self.assertRaises(mod.Refused) as caught:
             mod.recover(self.record(pid=1), str(self.state), str(self.home / 'no-such'), str(claude),
-                        [str(self.home / '.claude')], wait=1, home=str(self.home))
+                        wait=1, home=str(self.home))
         self.assertIn('cannot run agent-start', str(caught.exception))
 
     def test_a_record_named_like_the_directory_does_not_match_a_titled_session(self):
@@ -327,14 +330,14 @@ class RecoverTests(unittest.TestCase):
         slow.write_text('#!/bin/sh\nsleep 30\n')
         slow.chmod(0o755)
         with self.assertRaises(mod.Refused) as caught:
-            mod.recover(self.record(pid=1), str(self.state), str(slow), str(claude), [str(self.home / '.claude')],
+            mod.recover(self.record(pid=1), str(self.state), str(slow), str(claude),
                         wait=-419, home=str(self.home))  # a limit of one second
         self.assertIn('outcome unknown', str(caught.exception))
 
     def test_a_session_agent_start_did_not_start_never_reaches_agent_start(self):
         starter, claude, calls = self.fakes()
         with self.assertRaises(mod.Refused):
-            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), [str(self.home / '.claude')],
+            mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude),
                         wait=1, home=str(self.home))
         self.assertFalse(calls.exists())
 
