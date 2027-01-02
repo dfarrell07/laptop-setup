@@ -5534,6 +5534,22 @@ class AgentStartResume(AgentStartBase):
     def argv(self, call):
         return (call / 'argv').read_text().split('\0')[:-1]
 
+    def test_different_login_and_limit_messages_do_not_confirm_each_other(self):
+        tmux = self.bin / 'tmux'
+        screens = """case "$*" in
+*new-session*) touch "$HOME/first" ;;
+*capture-pane*)
+    if [ -e "$HOME/first" ]; then rm "$HOME/first"; echo 'Not logged in'
+    else echo 'Claude usage limit reached'; fi
+    exit 0 ;;
+esac
+"""
+        tmux.write_text(tmux.read_text().replace('\n', '\n' + screens, 1))
+        self.started()
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
     def test_checked_belongs_to_the_current_launch(self):
         self.started()
         self.assertIn('checked: yes', self.start('status', S).stdout)

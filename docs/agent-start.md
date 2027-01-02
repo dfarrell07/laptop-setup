@@ -190,7 +190,7 @@ because the screen can include earlier conversation text.
 
 After the settle wait `run` also reads the screen: a Claude, Codex or agy session sitting at a login menu or a usage-limit
 screen (the phrases are one list, `STUCK_SCREENS` at the top of the script, and a phrase the prompt file itself holds
-is ignored, and the phrase must still be on screen a second later) is ended, its worktree and trust given back (when
+is ignored, and the same phrase must still be on screen a second later) is ended, its worktree and trust given back (when
 the lock stays taken or tmux does not confirm the end, the session is left in place and the last line says `; left in
 place: NAME`), its screen printed and `run` exits 3, so a caller such as delegate can use another pair; the check sees what
 rendered within that wait. If the pane or process listing fails, `stop` leaves the live session in place.

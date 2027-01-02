@@ -1931,10 +1931,7 @@ EOF4
 	check_up_after_launch
 	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
 	local screen=$sdir/screen.now
-	screen_of "$SESSION" > "$screen"
-	# a message shown for a moment is no login screen: it must still be there a second later (a normal start never waits)
-	if why=$(stuck_screen "$HARNESS" "$screen" "$prompt") && sleep 1 &&
-		screen_of "$SESSION" > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$prompt"); then
+	if confirmed_stuck "$SESSION" "$screen" "$prompt"; then
 		grep -v '^[[:space:]]*$' "$screen" | tail -n 15 >&2
 		cleanup_own_attempt "$SESSION" nokeep >&2
 		log "stuck $SESSION: its screen shows '$why'"
@@ -2075,9 +2072,7 @@ relaunch_check() {
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
 	[ -n "$exclude" ] || return 0
 	screen=$sdir/screen.now
-	screen_of "$s" > "$screen"
-	if why=$(stuck_screen "$HARNESS" "$screen" "$exclude") && sleep 1 &&
-		screen_of "$s" > "$screen" && why=$(stuck_screen "$HARNESS" "$screen" "$exclude"); then
+	if confirmed_stuck "$s" "$screen" "$exclude"; then
 		die "$s is logged out or out of quota (its screen shows '$why'): agent-start attach $s [$(stuck_kind "$why")]" 3
 	fi
 	[ ! -s "$screen" ] || read=1
@@ -2680,6 +2675,13 @@ stuck_screen() {
 $STUCK_SCREENS
 EOF
 	return 1
+}
+
+# Leave the last screen in $2 and set the caller's why only from the first match.
+# A different phrase on the second look does not confirm the first.
+confirmed_stuck() {
+	screen_of "$1" > "$2" && why=$(stuck_screen "$HARNESS" "$2" "$3") &&
+		sleep 1 && screen_of "$1" > "$2" && grep -qF -- "$why" "$2"
 }
 
 # What a STUCK_SCREENS phrase means: a usage limit passes by itself, anything else needs a sign-in
