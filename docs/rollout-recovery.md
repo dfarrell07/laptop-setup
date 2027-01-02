@@ -416,9 +416,10 @@ open until you are done. To undo:
 - **Undo:** if `distrobox` is enabled, remove it from `rollout_enable` as well (it requires `containers`; `make containers` refuses the
   config otherwise). Then set `containers_policy_enabled: false` and/or `containers_enforce_fqin: false` (and
   `containers_environment_d_enabled: false` to remove only an unchanged generated
-  `~/.config/environment.d/containers.conf`, `containers_prune_enabled: false` to stop `podman-prune.timer`, or on macOS the machine's weekly prune) in `config.yml`,
-  run `make containers`
-  (removes `~/.config/containers/policy.json` and `registries.conf.d/50-fqin.conf`, keeping no backup). The flags do not touch the rest of
+  `~/.config/environment.d/containers.conf`, `containers_prune_enabled: false` to disable periodic pruning) in `config.yml`,
+  then run `make containers`. Cleanup removes `~/.config/containers/policy.json` without a backup. It removes
+  `registries.conf.d/50-fqin.conf` and the Linux prune units only when they match the generated files. Check any retained
+  timer with `systemctl --user status podman-prune.timer`. The flags do not touch the rest of
   the chunk. Check any retained environment file for exports you still want to remove. If opting in replaced your file,
   restore its `containers.conf.<timestamp>~` backup in `~/.config/environment.d/`.
   Run `systemctl --user disable --now podman.socket`, and restore the pre-chunk `~/.config/containers/containers.conf` from its

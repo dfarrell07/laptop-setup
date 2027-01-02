@@ -7,6 +7,7 @@ distrobox_host_exec_commands:
   - podman
 # Invalid version → 404 on mirror.openshift.com → rescue block fires.
 distrobox_oc_version: "0.0.0-offline-test"
+distrobox_oc_sha256: "{{ '0' * 64 }}"  # no archive for this release
 distrobox_golangci_lint_version: "v2.12.2"
 distrobox_subctl_version: "v0.24.0"
 # Override retry knobs so the 404/timeout fails fast (two attempts max, 0 s delay).

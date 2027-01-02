@@ -119,8 +119,9 @@ distrobox_host_exec_commands:
   - docker  # the host's podman-docker shim (packages role): rootless podman, same trust as podman above
 
 # Binary versions for container provisioning (Play 3)
-# Reference packages_oc_version so host and container stay in sync. Update default below when bumping packages_oc_version.
+# Keep both standalone defaults in sync with the packages role when bumping oc.
 distrobox_oc_version: "{{ packages_oc_version | default('4.22.8') }}"
+distrobox_oc_sha256: "{{ packages_oc_sha256 | default('22cb5df5206569ca2c8ca3b56f55f5af9dbd68fc35ea237a4069e06ffd6e9218') }}"
 distrobox_oc_mirror_url: "https://mirror.openshift.com/pub/openshift-v4/clients/ocp"
 distrobox_golangci_lint_version: "v{{ packages_golangci_lint_version | default('2.12.2') }}"
 distrobox_subctl_version: "v{{ packages_subctl_version | default('0.24.0') }}"  # synced with packages_subctl_version
