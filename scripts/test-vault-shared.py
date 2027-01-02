@@ -237,6 +237,19 @@ class SharedVault(unittest.TestCase):
         self.assertEqual((b / self.VAULT).read_bytes(), before)
         self.assertEqual(kept.read_text(), 'different preserved vault\n')
 
+    def test_join_refuses_a_different_preserved_helper(self):
+        a = self.init_a()
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
+        b = self.machine('b', 'vault_codex_api_key: only-on-b\n')
+        helper = b / 'scripts/vault-pass.sh'
+        kept = b / 'scripts/vault-pass.sh.pre-shared'
+        kept.write_text('different helper\n')
+        before = [p.read_bytes() for p in (helper, kept, b / self.VAULT)]
+        result = self.shared('b', b, 'join', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(kept.name, result.stderr)
+        self.assertEqual([p.read_bytes() for p in (helper, kept, b / self.VAULT)], before)
+
     def test_a_second_machine_takes_the_published_entry_and_makes_nothing(self):
         a = self.init_a()
         fake = self.tmp / 'fake-gh'
@@ -638,6 +651,23 @@ class SharedVault(unittest.TestCase):
         self.assertEqual(self.snapshot('a')[1], 'HEAD')  # no commit left behind (rev-parse echoes the unborn name)
         self.shared('a', a, 'init')
         self.assertIn('secret-a', self.view('a', a))
+
+    def check_edit_copy_failure(self, pattern):
+        a = self.init_a()
+        before = self.remote_commits()
+        cp = self.tmp / 'cp'
+        cp.write_text(f'#!/bin/sh\ncase "$3" in {pattern}) echo partial >"$3"; exit 1;; esac\nexec /bin/cp "$@"\n')
+        cp.chmod(0o700)
+        result = self.shared('a', a, 'edit', check=False, PATH=f'{self.tmp}:{self.env("a", a)["PATH"]}')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_commits(), before)
+        self.assertIn('vault_codex_api_key: edited', self.view('a', a, str(self.tmp / 'secrets-a/vault.yml')))
+
+    def test_edit_stops_on_partial_recovery_copy(self):
+        self.check_edit_copy_failure('*vault.yml.unpushed.*[0-9]')
+
+    def test_edit_stops_on_partial_staging_copy(self):
+        self.check_edit_copy_failure('*vault.yml.unpushed.*.tmp')
 
     def test_an_edit_whose_push_fails_is_kept_aside(self):
         a = self.init_a()

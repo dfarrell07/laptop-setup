@@ -96,7 +96,7 @@ restore_vault() {
         elif ! oid=$(git rev-parse --verify "HEAD:$path" 2>/dev/null); then
           continue
         fi
-        tmp=$(mktemp "$path.pull.XXXXXX") || return 1
+        tmp=$(vault_temp "$path" pull) || return 1
         if ! { git show "$oid" >"$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$path"; }; then
           rm -f -- "$tmp"
           return 1
@@ -106,7 +106,7 @@ restore_vault() {
     git reset -q HEAD -- "$OLD_VAULT" "$NEW_VAULT" || return 1
   fi
   mkdir -p -- "${target%/*}" || return 1
-  tmp=$(mktemp "$target.pull.XXXXXX") || return 1
+  tmp=$(vault_temp "$target" pull) || return 1
   # Copy bytes only: source permissions must never widen the mktemp file, even on SIGKILL.
   if ! { cat -- "$backup" >"$tmp" && chmod 600 "$tmp" && cmp -s "$backup" "$tmp" &&
          git update-index --skip-worktree -- "$target" && rm -f -- "$other" && mv -f -- "$tmp" "$target" &&
@@ -114,7 +114,6 @@ restore_vault() {
     rm -f -- "$tmp"
     return 1
   fi
-  cleanup_backup_links "$backup" || return 1
   rm -f -- "$backup" && rm -f -- "$stubs"
 }
 publish_backup() {
@@ -126,17 +125,6 @@ publish_backup() {
   fi
   rm -f -- "$saved" && sync
 }
-# A killed backup publication can leave a second hard link under mktemp's name.
-# Remove only exact private temp names whose bytes have another complete copy.
-cleanup_backup_links() {
-  local reference=$1 path suffix
-  [[ -f $reference && ! -L $reference ]] || return 0
-  for path in "$backup."*; do
-    suffix=${path#"$backup."}
-    [[ ${#suffix} -eq 6 && $suffix != *[!a-zA-Z0-9]* && -f $path && ! -L $path && -O $path ]] || continue
-    if cmp -s "$reference" "$path"; then rm -- "$path" || return 1; fi
-  done
-}
 recovery_failed() {
   die "could not restore the local vault; your copy is in $backup (exists from an earlier make pull); inspect git status and reconcile the vault paths and staged changes with that backup before retrying make pull; keep the backup until restoration succeeds"
 }
@@ -144,9 +132,6 @@ recovery_failed() {
 vault_paths_safe || exit 1
 vault_no_symlinks "$git_dir" "${backup##*/}" || exit 1
 vault_no_symlinks "$git_dir" "${stubs##*/}" || exit 1
-for path in "$OLD_VAULT" "$NEW_VAULT"; do
-  vault_cleanup_temps "$path" pull || exit 1
-done
 # Ignoring canonical names must not let Git overwrite the only untracked ciphertext.
 # In a missing/stub + ciphertext state, publish that sole copy before reconciling the paths.
 if [[ ! -e $backup ]]; then
@@ -160,7 +145,6 @@ if [[ ! -e $backup ]]; then
 fi
 if [[ -e $backup ]]; then
   [[ -f $backup ]] || die "$backup is not a regular file"
-  cleanup_backup_links "$backup" || die "cannot remove redundant vault backup temp links"
   restore_vault || recovery_failed
   printf 'NOTE: recovered the local vault from an interrupted make pull\n'
 fi
@@ -169,7 +153,6 @@ VAULT=$(vault_tracked_path)
 if [[ -f $OLD_VAULT && -f $NEW_VAULT ]]; then
   die "both vault paths exist without a backup; refusing to choose"
 fi
-cleanup_backup_links "$VAULT" || die "cannot remove redundant vault backup temp links"
 [[ -n $(git status --porcelain --untracked-files=no -- . ":(exclude)$OLD_VAULT" ":(exclude)$NEW_VAULT") ]] &&
   die "local changes besides $VAULT: commit or stash them first (git status)"
 git diff --cached --quiet HEAD -- "$OLD_VAULT" "$NEW_VAULT" || die "vault index differs from HEAD; reconcile it first"
@@ -207,7 +190,7 @@ restore() {
 trap restore EXIT
 trap 'exit 130' INT TERM
 # Install HEAD's stub atomically while ciphertext is still hidden. Never clear the bit over ciphertext.
-tmp=$(mktemp "$VAULT.pull.XXXXXX")
+tmp=$(vault_temp "$VAULT" pull)
 if ! { git show "HEAD:$VAULT" >"$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$VAULT"; }; then
   rm -f -- "$tmp"
   die "could not install the committed vault stub"

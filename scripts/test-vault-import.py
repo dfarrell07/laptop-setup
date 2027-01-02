@@ -184,6 +184,17 @@ class VaultImportTests(unittest.TestCase):
         self.assertIn('symlink component:', result.stderr)
         self.assertEqual(self.vault.read_text(), 'vault_placeholder: ""\n')
 
+    def test_import_preserves_its_source_during_retry_cleanup(self):
+        for suffix in ('backup', 'tmp.Ab1234Cd5678'):
+            with self.subTest(suffix=suffix):
+                self.vault.write_text('vault_placeholder: ""\n')
+                source = self.vault.with_name('vault.yml.import.' + suffix)
+                source.write_bytes(VAULT_HEAD)
+                result = self.run_import(source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(source.read_bytes(), VAULT_HEAD)
+                self.assertEqual(self.vault.read_bytes(), VAULT_HEAD)
+
     def test_no_temp_file_left_behind(self):
         self.run_import('/nonexistent/vault.yml')
         self.assertEqual(list(self.vault.parent.glob('vault.yml.import.*')), [])

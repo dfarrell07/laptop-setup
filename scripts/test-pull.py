@@ -264,34 +264,19 @@ sys.exit(rc)
                 result = self.pull()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_migrated()
-                self.assertFalse(list((self.clone / '.git').glob('vault.yml.pull-backup.??????')))
+                for path in (self.clone / '.git').glob('vault.yml.pull-backup.??????'):  # a killed run's copy stays
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def test_backup_temp_links_removed_only_when_a_complete_identical_copy_exists(self):
+    def test_pull_deletes_no_sibling_of_its_backup(self):
         backup = self.clone / '.git/vault.yml.pull-backup'
         backup.write_bytes(CIPHER)
-        leftover = backup.with_name(backup.name + '.ABC123')
-        os.link(backup, leftover)
-        unrelated = backup.with_name(backup.name + '.notes')
-        unrelated.write_text('unrelated')
-        near_match = backup.with_name(backup.name + '.notes.ABC123')
-        near_match.write_bytes(CIPHER)
-        different = backup.with_name(backup.name + '.DIFF12')
-        different.write_text('different: keep the only copy')
-        link = backup.with_name(backup.name + '.LINK12')
-        link.symlink_to(different)
+        linked = backup.with_name(backup.name + '.backup')
+        os.link(backup, linked)
+        copy = backup.with_name(backup.name + '.ABC123')
+        copy.write_bytes(CIPHER)
         result = self.pull()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(leftover.exists())
-        self.assertTrue(unrelated.exists())
-        self.assertTrue(near_match.exists())
-        self.assertTrue(different.exists())
-        self.assertTrue(link.is_symlink())
-        # An interruption just after canonical-backup removal leaves only its temp link.
-        leftover.write_bytes(CIPHER)
-        result = self.pull()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(leftover.exists())
-        self.assertEqual((self.clone / VAULT).read_bytes(), CIPHER)
+        self.assertEqual([p.read_bytes() for p in (linked, copy)], [CIPHER, CIPHER])
 
     def test_live_checkout_lock_refuses_without_consuming_backup(self):
         lock = self.clone / '.git/vault-write.lock'

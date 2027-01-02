@@ -31,6 +31,7 @@ from pathlib import Path
 import platform
 import re
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -266,12 +267,17 @@ def account(info):
 
 
 def profile_dirs(data_dir):
-    found = [p for p in data_dir.iterdir() if p.is_dir() and re.fullmatch(r'Default|Profile \d+', p.name)]
+    found = [p for p in data_dir.iterdir() if re.fullmatch(r'Default|Profile \d+', p.name)]
+    for path in found:
+        if not stat.S_ISDIR(path.stat().st_mode):
+            raise Refused(f'{path} is not a profile directory')
     return sorted(found, key=lambda p: -1 if p.name == 'Default' else int(p.name.split()[-1]))
 
 
 def stat_of(path):
     st = path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused(f'{path} is not a regular file')
     return st.st_size, st.st_mtime_ns
 
 
@@ -290,9 +296,12 @@ def collect(data_dir, hosts):
         by_root = {}
         for fname in FILES:
             path = directory / fname
-            if not path.is_file():
-                continue
             member = f'profiles/{directory.name}/{fname}'
+            try:
+                path.lstat()  # only an absent entry means no file: a dangling link is a failed read
+            except FileNotFoundError:
+                directory.stat()  # the profile itself going away is a failed read
+                continue
             stats[member] = (path, stat_of(path))
             data = path.read_bytes()
             raw[member] = data
@@ -417,7 +426,7 @@ def main():
             raise Refused('Chrome is running: quit it (every window), or --allow-running (make: ALLOW_RUNNING=1)')
         try:
             profiles, raw, stats, sets = collect(data_dir, [h.lower().strip('.') for h in (args.hosts or WORK_HOSTS)])
-        except PermissionError as error:
+        except OSError as error:
             raise Refused(mac_access_hint(error)) from None
         if not raw:
             raise Refused('no profile has a Bookmarks file')

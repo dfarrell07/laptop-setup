@@ -69,7 +69,15 @@ if $encrypted; then
   exit 0
 fi
 
+tmp=$(vault_temp "$VAULT" init)
+trap 'rm -f -- "$tmp"' EXIT
 printf 'Encrypting %s (a programmed YubiKey: touch it when it blinks)...\n' "$VAULT"
-printf '%s\n' "$filled" | "$DISPATCH" ansible-vault encrypt --output "$VAULT" - \
+printf '%s\n' "$filled" | "$DISPATCH" ansible-vault encrypt --output "$tmp" - \
   || die "encrypt failed: insert the YubiKey and re-run make vault-init (safe to repeat)"
+# Ansible can report success after a short write. Verify every byte before replacing the plaintext.
+printf 'Checking the encrypted vault (touch the YubiKey again)...\n'
+"$DISPATCH" ansible-vault decrypt --output - "$tmp" | cmp -s - <(printf '%s\n' "$filled") ||
+  die "encrypted vault failed verification: original kept"
+chmod 600 "$tmp"
+mv -f -- "$tmp" "$VAULT"
 ok "vault encrypted. Next: docs/first-provision.md steps 3a-3c (usb-add, preflight, backup, make check), then chunks in make status order"

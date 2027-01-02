@@ -438,14 +438,13 @@ commit_push() {
 
 preserve_local() {
   local kept=$VAULT.pre-shared tmp
-  vault_cleanup_temps "$VAULT" pre-shared || die "cannot remove abandoned preservation temp"
   vault_no_symlinks . "$kept" || die "unsafe preservation path $kept"
   if [[ -e $kept ]]; then
     cmp -s "$VAULT" "$kept" || die "$kept differs from the current local vault; reconcile it before replacement"
     chmod 600 "$kept" || die "cannot protect $kept (0600)"
     return 0
   fi
-  tmp=$(mktemp "$kept.XXXXXX") || die "cannot create private preservation temp"
+  tmp=$(vault_temp "$VAULT" pre-shared) || die "cannot create private preservation temp"
   if ! { cp -- "$VAULT" "$tmp" && chmod 600 "$tmp" && ln -- "$tmp" "$kept"; }; then
     rm -f -- "$tmp"
     die "could not preserve the current local vault at $kept"
@@ -454,7 +453,6 @@ preserve_local() {
 }
 
 install_local() {
-  vault_cleanup_temps "$VAULT" shared || die "cannot remove abandoned shared-vault temp"
   # Refuse before changing either the helper or the working copy when protection cannot be set.
   git update-index --skip-worktree -- "$VAULT" || die "cannot mark $VAULT skip-worktree; shared vault not installed"
   # A shared-vault helper written by an older version of this script is brought up to date (it holds no secret).
@@ -464,7 +462,7 @@ install_local() {
   fi
   local updated=false tmp
   if ! cmp -s "$S/vault.yml" "$VAULT"; then
-    tmp=$(mktemp "$VAULT.shared.XXXXXX") || die "cannot create private shared-vault temp"
+    tmp=$(vault_temp "$VAULT" shared) || die "cannot create private shared-vault temp"
     if ! { cp -- "$S/vault.yml" "$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$VAULT"; }; then
       rm -f -- "$tmp"
       die "could not install $VAULT from the shared vault"
@@ -741,11 +739,16 @@ cmd_join() {
   prove_opens_with_age
   if ! shared_helper; then
     # This machine's own vault and helper are kept once, never overwritten by a later join.
+    local kept=$PASS_SH.pre-shared
+    if [[ -f $PASS_SH && ( -e $kept || -L $kept ) ]]; then
+      [[ -f $kept && ! -L $kept ]] && cmp -s "$PASS_SH" "$kept" ||
+        die "$kept differs from $PASS_SH or is unsafe: move it aside with its vault before retrying make vault-join"
+    fi
     if is_vault "$VAULT" && ! cmp -s "$S/vault.yml" "$VAULT"; then
       preserve_local
       warn "this machine's own vault is kept as $VAULT.pre-shared: move any values only it has with make vault-edit"
     fi
-    [[ ! -f $PASS_SH || -e $PASS_SH.pre-shared ]] || cp -p "$PASS_SH" "$PASS_SH.pre-shared"
+    [[ ! -f $PASS_SH || -e $kept ]] || cp -p "$PASS_SH" "$kept"
   fi
   write_helper
   install_local
@@ -868,9 +871,11 @@ publish_change() {
   # Keep the edited (still encrypted) vault aside: if the commit or push fails, the clone goes back to GitHub's state
   # and this copy holds the edit.
   EDIT_KEEP=$CONF/vault.yml.unpushed.$(date +%Y%m%d%H%M%S)
-  cp -p "$S/vault.yml" "$EDIT_KEEP" && chmod 600 "$EDIT_KEEP"
+  cp -p "$S/vault.yml" "$EDIT_KEEP" || die "cannot save a recovery copy: your edit is still in $S/vault.yml"
+  chmod 600 "$EDIT_KEEP"
   local edited=$EDIT_KEEP
-  cp -p "$S/vault.yml" "$edited.tmp" && git -C "$S" checkout -q -- vault.yml
+  cp -p "$S/vault.yml" "$edited.tmp" || die "cannot stage the edit: your edit is kept in $EDIT_KEEP"
+  git -C "$S" checkout -q -- vault.yml
   TXN_UNDO=${2:-edit_undo}
   txn_begin
   mv -f "$edited.tmp" "$S/vault.yml"

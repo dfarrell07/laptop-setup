@@ -71,15 +71,8 @@ vault_run_locked() {
     exec python3 -I "$helper" --root "$root" -- bash "$script" "$@"
   fi
 }
-# Only this writer's exact mktemp pattern, in the vault directory, is eligible for retry cleanup.
-vault_cleanup_temps() {
-  local vault=$1 kind=$2 path suffix
-  for path in "$vault.$kind."*; do
-    suffix=${path##*.}
-    [[ ${#suffix} -eq 6 && $suffix != *[!a-zA-Z0-9]* && -f $path && ! -L $path && -O $path ]] || continue
-    rm -- "$path" || return 1
-  done
-}
+# Old six-letter suffixes include names like ".backup": leave those alone.
+vault_temp() { mktemp "$1.$2.tmp.XXXXXXXXXXXX"; }
 vault_move_pending() {
   local root=$1 target other dir
   dir=$(vault_git_dir "$root") || return 1
