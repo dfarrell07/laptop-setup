@@ -209,7 +209,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   the process. This parks the session. Its record and worktree stay. Login skips finished sessions.
   Use `agent-start revive S` to continue one. At
   login `agent-start-revive.service` (macOS: `com.<user>.claude-agent-revive`) runs `agent-start revive`
-  ([agent-start](agent-start.md)); a failed try (no network yet, the run lock held, a keyring still locked) is made
+  ([agent-start](agent-start.md)); a failed try (no network yet, a folder not mounted yet, the run lock held, a keyring still locked) is made
   again at most every 5 minutes (macOS too) until nothing it can bring back is left (96 tries per session). Every session
   `agentd start` makes is `--keep` (a claude pair only), so login can resume unfinished work after a reboot.
   The record stays until the manager runs `agentd stop`. A session that started before this change has no conversation id and is not revived.
