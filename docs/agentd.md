@@ -204,14 +204,15 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   that `agent-getty stale` names (only pairs listed plain `running`): no session it started runs and the `claude` on
   `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a
   pair with a session is left for a later hour. `agent-start-reap.timer` runs `agent-start reap
-  --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`): only sessions whose harness ended or whose pane is
-  dead, never a finished one that may be waiting for the owner to confirm a push. A finished `--keep` session idle for
-  12 hours is only parked: its conversation stays, to resume on demand. At
+  --ended-only` at 05:00 (macOS: `com.<user>.claude-agent-reap`). For ordinary sessions it selects only those whose harness ended
+  or whose pane is dead. For a `--keep` session with a result and 12 idle hours, even `--ended-only` can end
+  the process. This parks the session. Its record and worktree stay. Login skips finished sessions.
+  Use `agent-start revive S` to continue one. At
   login `agent-start-revive.service` (macOS: `com.<user>.claude-agent-revive`) runs `agent-start revive`
   ([agent-start](agent-start.md)); a failed try (no network yet, the run lock held, a keyring still locked) is made
   again at most every 5 minutes (macOS too) until nothing it can bring back is left (96 tries per session). Every session
-  `agentd start` makes is `--keep` (a claude pair only), so a reboot does not end it: the revive resumes it, and it stays until the manager runs `agentd stop` (a finished one is parked after 12
-  hours idle, never reaped). A session that started before this change has no conversation id and is not revived.
+  `agentd start` makes is `--keep` (a claude pair only), so login can resume unfinished work after a reboot.
+  The record stays until the manager runs `agentd stop`. A session that started before this change has no conversation id and is not revived.
 - **Login nudges:** a bash timer cannot message a running session (and `tmux send-keys` stays forbidden), so the upkeep only
   notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, the whole process group killed and its pipe closed, so a helper that left the group cannot hold the run; `AGENTD_AUTH_SECS`; the status only,
   never a credential file) for each account the manager may start sessions on (`claude/personal`, and `claude/personal2`

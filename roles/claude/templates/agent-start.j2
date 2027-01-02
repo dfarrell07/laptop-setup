@@ -228,10 +228,12 @@ stalled  the running sessions that look stuck, one tab-separated line each: sess
          hung or waiting: claude calls it busy, or waiting for an answer, and its screen is unchanged for 30 minutes.
          Nothing printed: none
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
-         (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
-         stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
+         (s, m, h or d). For ordinary sessions --ended-only selects only ended sessions and dead panes.
+         --dry-run prints which it would stop and why ("would reap S (...)") without stopping them. Worktrees whose session is gone are removed or kept too.
          A pending agentd-restart recovery keeps its session for up to 6 hours.
-         Sessions started with --via swarm are never reaped, nor --keep ones: a finished --keep one idle for 12 hours is parked
+         Reap skips --via swarm. For --keep sessions with a result and 12 idle hours, even --ended-only can end
+         the process. This parks the session. The record and worktree stay. Login skips finished sessions.
+         Use agent-start revive S to continue one.
 revive   [S] resume parked or ended --keep session S. Without S (the login job): each --keep session with no result
          that was cut off (a reboot or logout), unless a running session has its title
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
