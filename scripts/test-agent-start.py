@@ -4191,6 +4191,24 @@ exec {real} "$@"
         self.assertEqual(self.sessions(), [S])
         self.assertTrue((self.state() / S / 'meta').exists())
 
+    def test_stop_keeps_the_worktree_when_ps_cannot_list_children(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\necho $$ > "$HOME/harness.pid"\nexec sleep 300\n')
+        self.started(dir=self.repo())
+        session = 'claude-personal-src-t1'
+        tree = self.worktree(session)
+        pid = self.home / 'harness.pid'
+        self.assertTrue(wait_for(lambda: pid.exists() and pid.read_text().strip()))
+        self.addCleanup(subprocess.run, ['kill', '-KILL', pid.read_text().strip()], capture_output=True)
+        ps = self.bin / 'ps'
+        ps.write_text(f'#!/bin/sh\n[ "$1" != -A ] || exit 1\nexec {shutil.which("ps", path=SYSTEM_PATH)} "$@"\n')
+        ps.chmod(0o755)
+        result = self.start('stop', session)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('kept', result.stderr)
+        self.assertEqual(self.sessions(), [session])
+        self.assertTrue((self.state() / session / 'meta').exists())
+        self.assertTrue(tree.is_dir())
+
     def test_stop_keeps_the_session_when_the_pane_listing_fails_while_it_runs(self):
         """A listing that fails at once is no proof that nothing runs in the session: the session's own presence decides."""
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP TERM\necho $$ > "$HOME/harness.pid"\nwhile :; do sleep 1; done\n')

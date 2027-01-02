@@ -1112,25 +1112,27 @@ forget_trust() {
 
 # The processes under process $1, a pid each, but for this run of agent-start, what it runs and what it runs under short of
 # the children of $1: a session may stop itself, and its harness is ended all the same
-pids_under() {
+pids_under() (
+	set -o pipefail # a failed ps is not an empty list of children
 	ps -A -o pid=,ppid= | awk -v top="$1" -v me="$$" '{ up[$1] = $2 } END {
 		for (p = me; (p in up) && n++ < 64; p = up[p]) if (up[p] != top) skip[p] = 1
 		for (p in up) {
 			q = p; for (n = 0; n < 64 && (q in up) && q != top && q != me; n++) q = up[q]
 			if (q == top && p != top && !(p in skip)) print p } }'
-}
+)
 
 # What runs in session $1, a line each: the pid and when it started (a pid may be another process's by the time it is used). The
 # pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
-# its children not. Status 124: tmux gave no answer in time
+# its children not. Status 124: the pane or process listing failed
 harness_of() {
-	local p k panes rc=0
+	local p k panes children rc=0
 	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null) || rc=$?
 	# a listing that failed names nothing: only a session tmux says is gone has nothing running in it
 	[ "$rc" = 0 ] || session_absent "$1" || return 124
 	for p in $panes; do
 		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
-		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
+		children=$(pids_under "$p") || return 124
+		for k in $children; do echo "$k $(started "$k" | tr -s ' ' _)"; done
 	done
 }
 
@@ -2311,6 +2313,20 @@ exec_session() {
 	exec env -i "TERM=${TERM:-screen-256color}" "$@" /bin/bash "$0" _launch "$sdir"
 }
 
+# Stage both writes before replacing either id. A rename would otherwise replace even a read-only file.
+record_conversation() (
+	local current=$1/conversation backup=$1/conversation.prev tmp
+	tmp=$(mktemp -d "$1/.conversation.XXXXXX") || return 1
+	trap 'rm -f "$tmp/current" "$tmp/backup"; rmdir "$tmp"' EXIT
+	[ ! -e "$current" ] || { [ -f "$current" ] && [ -w "$current" ]; } || return 1
+	printf '%s\n' "$2" > "$tmp/current" || return 1
+	if [ -f "$current" ]; then
+		[ ! -e "$backup" ] || { [ -f "$backup" ] && [ -w "$backup" ]; } || return 1
+		cp "$current" "$tmp/backup" && mv -f "$tmp/backup" "$backup" || return 1
+	fi
+	mv -f "$tmp/current" "$current"
+)
+
 # In the session's clean environment: check the request again from the verified state, read the prompt file, run the
 # harness with it as the first message, and record how the harness ended and its last screen
 launch() {
@@ -2417,8 +2433,7 @@ EOF3
 		# before its first turn) must not make the last conversation that holds work unreachable
 		if [ -f "$sdir/conversation" ] && [ "$(head -n 1 "$sdir/conversation")" = "$sid" ]; then :
 		else
-			[ ! -f "$sdir/conversation" ] || cp "$sdir/conversation" "$sdir/conversation.prev"
-			printf '%s\n' "$sid" > "$sdir/conversation" || die "cannot write $sdir/conversation"
+			record_conversation "$sdir" "$sid" || die "cannot write $sdir/conversation or its backup conversation.prev"
 		fi
 		export AGENT_START_CONVERSATION=$sdir/conversation
 	fi
@@ -2597,8 +2612,8 @@ cleanup() {
 	# its last screen, while there is one to take; kept only once the session is gone
 	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || [ "${2:-}" = nokeep ] || screen=$(tmux_asked capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
 	harness=$(harness_of "$s") || { # a harness that cannot be named cannot be waited for: its worktree must not go under it
-		log "kept $s: tmux did not say what runs in it"
-		echo "kept $s: tmux did not say what runs in it" >&2
+		log "kept $s: could not list its panes or processes"
+		echo "kept $s: could not list its panes or processes" >&2
 		return 1
 	}
 	# each question has the launch's deadline: a tmux that stops answering says nothing of the session, which then stays
