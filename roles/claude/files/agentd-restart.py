@@ -451,6 +451,7 @@ def process(path, opts, ledger, only):
         if marker != read:
             lost = put_back(claim, path)
             return True, "%s: %s" % (label, lost) if lost else None
+        written = os.stat(claim)
         os.utime(claim)  # the claim's age starts now, not at the marker's
         # before the check for turns: agent-start refuses if the transcript grew after this
         size = os.path.getsize(marker["transcript"])
@@ -458,6 +459,10 @@ def process(path, opts, ledger, only):
         session = target(marker, record, opts)
         ledger.allowed(marker["handoff"], time.time())
     except IncompleteListing as why:
+        try:  # handed back as old as it was: a flaky listing must not renew the hook's grace for a standing hold
+            os.utime(claim, ns=(written.st_atime_ns, written.st_mtime_ns))
+        except OSError:
+            pass
         return True, "%s: not restarted, %s" % (label, handed_back(claim, path, why))
     except (Refused, OSError) as why:
         give_up(claim)

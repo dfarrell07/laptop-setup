@@ -633,6 +633,19 @@ class RestartTests(unittest.TestCase):
         self.assertTrue(marker.exists(), result.stdout)
         self.assertEqual(self.calls(), [])
 
+    def test_a_marker_handed_back_after_a_failed_listing_keeps_its_age(self):
+        marker = self.marker()
+        old = time.time() - 1200
+        os.utime(marker, (old, old))  # written 20 minutes ago: past the hook's grace for a standing hold
+        # the account lists fine for the first check and fails for the one under the claim
+        script = ('#!/bin/sh\necho >> "$HOME/n"\n[ "$(wc -l < "$HOME/n")" -ge 2 ] && { echo "not json"; exit 0; }\n'
+                  + CLAUDE.split('\n', 1)[1])
+        (self.bin / 'claude').write_text(script)
+        result = self.run_it()
+        self.assertTrue(marker.exists(), result.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertLess(abs(marker.stat().st_mtime - old), 2, 'handing the marker back renewed its age')
+
     def test_the_same_conversation_id_on_two_accounts_still_restarts_the_one_whose_marker_it_is(self):
         (self.home / '.claude-per2/sessions').mkdir(parents=True)
         self.fresh()
