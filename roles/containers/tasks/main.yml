@@ -443,13 +443,20 @@
     - containers_enforce_fqin | bool
     - not (_containers_fqin_deploy | bool)
 
-- name: Remove registries.conf.d drop-in (fully-qualified image enforcement disabled or skipped)
-  ansible.builtin.file:
+- name: Check for the generated registries.conf.d drop-in
+  ansible.builtin.stat:
     path: "{{ containers_config_dir }}/registries.conf.d/50-fqin.conf"
-    state: absent
+    checksum_algorithm: sha256
+  register: _containers_fqin_dropin
   when:
     - is_linux
     - not (_containers_fqin_deploy | bool)
+
+- name: Remove generated registries.conf.d drop-in when enforcement is disabled or skipped
+  ansible.builtin.file:
+    path: "{{ _containers_fqin_dropin.stat.path }}"
+    state: absent
+  when: _containers_fqin_dropin.stat.checksum | default('') == lookup('ansible.builtin.template', 'registries.conf.j2') | hash('sha256')
 
 # Migration: older releases deployed a full user-level registries.conf, which replaces the system file
 # entirely (IT registries and aliases included). Remove it only when it holds nothing but the generated setting.
@@ -572,30 +579,68 @@
     - _prune_timer_enable.failed | default(false)
 
 # --- Disable podman-prune when not enabled (cleanup if previously enabled) ---
+# The timer holds the schedule it was generated with, which config may no longer name.
+- name: Read the installed podman-prune.timer
+  ansible.builtin.slurp:
+    src: "{{ _containers_systemd_user_dir }}/podman-prune.timer"
+  register: _prune_timer_installed
+  failed_when: false  # absent: never enabled
+  when:
+    - not (containers_prune_enabled | bool)
+    - is_linux
+    - not (system_is_container)
+
+- name: Check for generated podman-prune units
+  ansible.builtin.stat:
+    path: "{{ _containers_systemd_user_dir }}/{{ item.name }}"
+    checksum_algorithm: sha256
+  loop:
+    - name: podman-prune.service
+      checksum: "{{ lookup('ansible.builtin.file', 'podman-prune.service', rstrip=false) | hash('sha256') }}"
+    - name: podman-prune.timer
+      checksum: >-
+        {{ lookup('ansible.builtin.template', 'podman-prune.timer.j2', template_vars={'containers_prune_schedule':
+           (_prune_timer_installed.content | default('') | b64decode | regex_findall('(?m)^OnCalendar=(.*)$')
+           + [containers_prune_schedule]) | first}) | hash('sha256') }}
+  register: _prune_units
+  when:
+    - not (containers_prune_enabled | bool)
+    - is_linux
+    - not (system_is_container)
+
+- name: Warn about unmanaged podman-prune units
+  ansible.builtin.debug:
+    msg: "WARNING: Leaving {{ item.item.name }} alone because it differs from the generated unit. Check whether pruning is still enabled."
+  loop: "{{ _prune_units.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when:
+    - item.stat.exists | default(false)
+    - item.stat.checksum | default('') != item.item.checksum
+
 - name: Stop and disable podman-prune.timer (when disabled)
   ansible.builtin.systemd:
     name: podman-prune.timer
     scope: user
     state: stopped
     enabled: false
+  loop: "{{ _prune_units.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
   when:
-    - not (containers_prune_enabled | bool)
-    - is_linux
-    - not (system_is_container)  # scope:user systemd stop crashes Podman container PID 1
+    - item.item.name == 'podman-prune.timer'
+    - item.stat.checksum | default('') == item.item.checksum
   failed_when: false  # intentional: unit may not exist on first run (prune was never enabled)
 
 - name: Remove podman-prune systemd unit files (when disabled)
   ansible.builtin.file:
-    path: "{{ _containers_systemd_user_dir }}/{{ item }}"
+    path: "{{ item.stat.path }}"
     state: absent
-  loop:
-    - podman-prune.service
-    - podman-prune.timer
+  loop: "{{ _prune_units.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
   register: _prune_unit_removal
-  when:
-    - not (containers_prune_enabled | bool)
-    - is_linux
-    - not (system_is_container)  # files do not exist in containers (deploy was skipped)
+  when: item.stat.checksum | default('') == item.item.checksum
 
 - name: Reload systemd user daemon after removing podman-prune unit files  # noqa: no-handler
   ansible.builtin.systemd:

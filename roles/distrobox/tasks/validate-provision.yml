@@ -9,6 +9,7 @@
       - distrobox_packages | default([]) | map('string') | select('search', '[^a-zA-Z0-9_.+-]') | list | length == 0
       - distrobox_packages | default([]) | map('string') | select('match', '^-') | list | length == 0
       - distrobox_oc_version | string is match('^[0-9]+[.][0-9]+[.][0-9]+([-.][a-zA-Z0-9.]+)*$')
+      - distrobox_oc_sha256 is string and distrobox_oc_sha256 is match('^[0-9a-f]{64}\Z')
       - distrobox_oc_mirror_url | string is match('^https://[a-zA-Z0-9._-]+(:[0-9]+)?(/[a-zA-Z0-9._-]+)*$')
       - "'..' not in distrobox_oc_mirror_url | string"
       # a pinned release, never latest or a branch: go install fetches this module version
@@ -26,7 +27,8 @@
         an arbitrary INI key into distrobox.ini (arbitrary container create options or init_hooks commands).
       distrobox_oc_version={{ distrobox_oc_version }} distrobox_oc_mirror_url={{ distrobox_oc_mirror_url }} --
         version must be dotted numeric; mirror must be a plain https URL (no query, no '..' path
-        segments, no userinfo) because both build the download URLs for the oc tarball and checksum.
+        segments, no userinfo) because both build the oc tarball URL.
+      distrobox_oc_sha256 must pin the tarball with 64 lowercase hex digits.
       distrobox_golangci_lint_version={{ distrobox_golangci_lint_version }} -- a pinned vX.Y.Z release, not latest;
       distrobox_oc_fetch_timeout/retries/delay={{ distrobox_oc_fetch_timeout }}/{{ distrobox_oc_fetch_retries }}/{{
       distrobox_oc_fetch_delay }} -- plain integers, 1-600 s, 1-20 and 1-300 s.

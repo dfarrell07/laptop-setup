@@ -773,6 +773,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     https://kind.sigs.k8s.io/dl/v0.32.0/../../evil/...). The packages role refuses a
 #     value that does not match ^v?[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9]+)?$ in the variables its tasks/main.yml lists; empty passes.
 #     packages_oc_version must be a pinned version with packages_oc_sha256 (the 'stable' track is rejected).
+#     The container uses the same pins. For a container-only override set both distrobox_oc_version and distrobox_oc_sha256.
 #     packages_subctl_version: "<see roles/packages/defaults/main.yml>"  (single source of truth; governs distrobox container)
 #     packages_subctl_versioned: [{version, suffix}]  (go install older versions as subctlXX)
 

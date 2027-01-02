@@ -10,10 +10,9 @@
   ansible.builtin.assert:
     that:
       # Resolved image (container_image feeds it; distrobox_container_image can also be set directly).
-      - distrobox_container_image | string is match('^[a-zA-Z0-9:/@._-]+$')
+      - distrobox_container_image | string is match('^[a-zA-Z0-9:/._-]+@sha256:[0-9a-f]{64}\Z')
       - distrobox_container_image is
         match('^(registry\.fedoraproject\.org/|quay\.io/|registry\.access\.redhat\.com/|registry\.redhat\.io/)')
-      - "'@sha256:' in distrobox_container_image"
       - distrobox_container_name | default('') | string is match('^[a-zA-Z0-9_-]*$|^$')
       # add_host would put an inventory host (localhost) in the containers group; a container this run
       # already registered (a second pass of the role) keeps its name
@@ -359,6 +358,19 @@
         - distrobox_container_replace | bool
         - distrobox_container_exists.rc == 0
 
+    - name: Pull the pinned Toolbx image before removing the existing container
+      ansible.builtin.command:
+        argv: [podman, pull, "{{ distrobox_container_image }}"]
+      environment: &toolbox_environment
+        # No CONTAINER_HOST: even an empty value puts podman in remote mode and toolbox fails
+        # ("failed to migrate containers"); verify-ansible-args.sh unsets it.
+        DOCKER_HOST: ""
+        REGISTRY_AUTH_FILE: ""  # prevent attacker-set auth file from redirecting podman pull credentials
+        DOCKER_CONFIG: ""  # prevent attacker-set config dir from overriding registry auth
+      timeout: "{{ distrobox_create_timeout }}"
+      changed_when: false
+      when: distrobox_container_exists.rc == 0
+
     - name: Remove existing Toolbx container for replacement
       ansible.builtin.command:
         argv:
@@ -366,12 +378,7 @@
           - rm
           - --force
           - "{{ distrobox_container_name }}"
-      environment:
-        # No CONTAINER_HOST: even an empty value puts podman in remote mode and toolbox fails
-        # ("failed to migrate containers"); verify-ansible-args.sh unsets it.
-        DOCKER_HOST: ""
-        REGISTRY_AUTH_FILE: ""  # prevent attacker-set auth file from redirecting podman pull credentials
-        DOCKER_CONFIG: ""  # prevent attacker-set config dir from overriding registry auth
+      environment: *toolbox_environment
       changed_when: true
       when:
         - distrobox_container_replace | bool
@@ -385,12 +392,7 @@
           - --image
           - "{{ distrobox_container_image }}"
           - "{{ distrobox_container_name }}"
-      environment:
-        # No CONTAINER_HOST: even an empty value puts podman in remote mode and toolbox fails
-        # ("failed to migrate containers"); verify-ansible-args.sh unsets it.
-        DOCKER_HOST: ""
-        REGISTRY_AUTH_FILE: ""  # prevent attacker-set auth file from redirecting podman pull credentials
-        DOCKER_CONFIG: ""  # prevent attacker-set config dir from overriding registry auth
+      environment: *toolbox_environment
       timeout: "{{ distrobox_create_timeout }}"
       changed_when: true  # outer when guard ensures container is absent or replace=true; create always constitutes a change
   rescue:
@@ -409,11 +411,11 @@
           Re-run 'make container' once the underlying issue is resolved.
         _csb_ticket_priority: "High"
       when: csb_detected
-    - name: Warn on toolbox create failure (non-CSB)
-      ansible.builtin.debug:
+    - name: Fail on toolbox create failure (non-CSB)
+      ansible.builtin.fail:
         msg: >-
-          toolbox create failed — container will not be available.
-          Error: {{ ansible_failed_result.msg | default("unknown") | truncate(200) }}.
+          toolbox create failed at {{ ansible_failed_task.name }}.
+          Error: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) | truncate(200) }}.
           Check registry connectivity and available disk space.
           Re-run 'make container' once the issue is resolved.
       when: not csb_detected
@@ -464,32 +466,19 @@
     - distrobox_tool != 'none'
     - distrobox_start_result.rc | default(0) != 0
 
-- name: Detect Python inside container
-  ansible.builtin.command:
-    cmd: >-
-      podman exec {{ distrobox_container_name }}
-      sh -c 'command -v python3 || command -v python'
-  register: distrobox_python
-  changed_when: false
-  failed_when: false
-  check_mode: false  # always executes, even with --check (read-only, no state change)
-  when:
-    - distrobox_tool != 'none'
-    - distrobox_start_result.rc | default(0) == 0
-
 - name: Register container as Ansible host for Play 3
   ansible.builtin.add_host:
     name: "{{ distrobox_container_name }}"
     groups: containers
     ansible_connection: containers.podman.podman
     ansible_host: "{{ distrobox_container_name }}"
-    ansible_python_interpreter: "{{ distrobox_python.stdout | trim }}"
     # The image's default user is root: run as the distrobox user (passwordless sudo for become),
     # so distrobox-export works and files in the shared home stay owned by the host user.
     ansible_user: "{{ real_user_id | default(ansible_facts['user_id']) }}"
     distrobox_packages: "{{ distrobox_packages }}"
     distrobox_host_exec_commands: "{{ distrobox_host_exec_commands }}"
     distrobox_oc_version: "{{ distrobox_oc_version }}"
+    distrobox_oc_sha256: "{{ distrobox_oc_sha256 }}"
     distrobox_golangci_lint_version: "{{ distrobox_golangci_lint_version }}"
     distrobox_subctl_version: "{{ distrobox_subctl_version }}"
     distrobox_oc_fetch_timeout: "{{ distrobox_oc_fetch_timeout }}"
@@ -505,15 +494,4 @@
   when:
     - distrobox_tool != 'none'
     - distrobox_start_result.rc | default(0) == 0
-    - distrobox_python.rc == 0
-
-- name: Warn if Python not found in container
-  ansible.builtin.debug:
-    msg: >-
-      Python not found inside {{ distrobox_container_name }}.
-      Container provisioning (Play 3) will be skipped.
-  when:
-    - distrobox_tool != 'none'
-    - distrobox_start_result.rc | default(0) == 0
-    - distrobox_python.rc != 0
     - not (ansible_check_mode and (distrobox_running.stdout | default('') | trim | lower) != 'true')  # start only simulated

@@ -70,14 +70,17 @@ if [ "$state" = running ]; then
   # connection is the default. Keep volumes. Trim afterwards to return the space.
   pstamp={{ containers_macos_machine_prune_stamp | quote }}
   if [ -z "$(find "$pstamp" -mtime -7 2>/dev/null)" ]; then
-    touch "$pstamp"
-    case $("$podman" machine inspect --format '{{ '{{' }}.Rootful{{ '}}' }}' "$name" 2>/dev/null) in
-      true) prune='sudo podman system prune --force' ;;
-      false) prune='podman system prune --force' ;;
-      *) prune= ;;
-    esac
-    [ -n "$prune" ] && SSH_AUTH_SOCK= "$podman" machine ssh "$name" "$prune" >/dev/null 2>&1 ||
-      echo "$(date '+%Y-%m-%d %H:%M:%S') pruning $name failed"
+    if ! touch "$pstamp"; then
+      echo "$(date '+%Y-%m-%d %H:%M:%S') cannot write prune stamp $pstamp; skipping prune"
+    else
+      case $("$podman" machine inspect --format '{{ '{{' }}.Rootful{{ '}}' }}' "$name" 2>/dev/null) in
+        true) prune='sudo podman system prune --force' ;;
+        false) prune='podman system prune --force' ;;
+        *) prune= ;;
+      esac
+      [ -n "$prune" ] && SSH_AUTH_SOCK= "$podman" machine ssh "$name" "$prune" >/dev/null 2>&1 ||
+        echo "$(date '+%Y-%m-%d %H:%M:%S') pruning $name failed"
+    fi
   fi
 {% endif %}
   # At most every {{ containers_macos_machine_trim_hours | int }}h (the stamp's age). No SSH_AUTH_SOCK: podman uses its own key, not the agent,

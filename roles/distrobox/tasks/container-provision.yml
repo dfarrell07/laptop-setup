@@ -35,34 +35,13 @@
 # fact, so it does not stop the downloads into the container that the tier relies on.
 - name: Download and install oc + kubectl
   when:
+    - not ansible_check_mode
     - packages_install_binaries | default(true) | bool
     - >-
       container_oc_check.rc != 0 or
       (container_oc_check.stdout | regex_findall('Client Version: (\S+)') | first | default('')) != distrobox_oc_version
   become: "{{ ansible_facts['user_id'] != 'root' }}"
   block:
-    - name: Fetch OpenShift client SHA256 checksums
-      ansible.builtin.uri:
-        url: "{{ distrobox_oc_mirror_url }}/{{ distrobox_oc_version }}/sha256sum.txt"
-        return_content: true
-        timeout: "{{ distrobox_oc_fetch_timeout | default(30) }}"
-      register: container_oc_checksums
-      retries: "{{ distrobox_oc_fetch_retries | default(3) }}"
-      delay: "{{ distrobox_oc_fetch_delay | default(10) }}"
-      until: container_oc_checksums.status == 200
-
-    - name: Extract oc tarball checksum
-      ansible.builtin.set_fact:
-        container_oc_sha256: >-
-          {{ container_oc_checksums.content |
-             regex_findall('^([0-9a-f]{64})\s+openshift-client-linux\.tar\.gz$',
-             multiline=True) | first | default('') }}
-
-    - name: Assert oc SHA256 was found
-      ansible.builtin.assert:
-        that: container_oc_sha256 | length == 64
-        fail_msg: "Could not extract SHA256 for openshift-client-linux.tar.gz from checksum file (oc_version={{ distrobox_oc_version }})"
-
     - name: Create temporary directory for oc download
       ansible.builtin.tempfile:
         state: directory
@@ -73,13 +52,13 @@
       ansible.builtin.get_url:
         url: "{{ distrobox_oc_mirror_url }}/{{ distrobox_oc_version }}/openshift-client-linux.tar.gz"
         dest: "{{ container_oc_tempdir.path }}/openshift-client-linux.tar.gz"
-        checksum: "sha256:{{ container_oc_sha256 }}"
+        checksum: "sha256:{{ distrobox_oc_sha256 }}"
         mode: "0644"
         timeout: "{{ distrobox_oc_fetch_timeout | default(30) }}"
       register: container_oc_download
       retries: "{{ distrobox_oc_fetch_retries | default(3) }}"
       delay: "{{ distrobox_oc_fetch_delay | default(10) }}"
-      until: container_oc_download is succeeded
+      until: container_oc_download is succeeded or 'did not match' in (container_oc_download.msg | default(''))
 
     - name: Verify oc tarball is not a symlink
       ansible.builtin.stat:
@@ -109,6 +88,11 @@
       loop: [oc, kubectl]
 
   rescue:
+    - name: "SECURITY: Fail on an oc checksum mismatch"
+      ansible.builtin.fail:
+        msg: "SECURITY: {{ ansible_failed_result.msg }}"
+      when: "'did not match' in (ansible_failed_result.msg | default(''))"
+
     - name: Handle oc download failure
       ansible.builtin.debug:
         msg: >-
@@ -174,8 +158,10 @@
   register: container_golangci_lint_result
   changed_when: container_golangci_lint_result.rc == 0
   timeout: 300
-  failed_when: false
+  # Go's integrity failures: "checksum mismatch", or "SECURITY ERROR" (checksum database).
+  failed_when: container_golangci_lint_result.stderr | default('') is search('checksum mismatch|SECURITY ERROR')
   when:
+    - not ansible_check_mode
     - packages_install_binaries | default(true) | bool
     - >-
       container_golangci_lint_check.rc != 0 or
@@ -210,6 +196,7 @@
     _container_subctl_installed: >-
       {{ container_subctl_check.stdout | regex_findall(_container_subctl_version_re) | first | default('') }}
   when:
+    - not ansible_check_mode
     - packages_install_binaries | default(true) | bool
     - >-
       container_subctl_check.rc != 0 or
@@ -262,12 +249,12 @@
           {{ ansible_failed_result.msg | default('unknown error') }}.
           Existing subctl is preserved; install it after Go and network access are available.
       # A checksum mismatch indicates possible tampering and must stop provisioning.
-      when: "'checksum mismatch' not in (container_subctl_result.stderr | default(''))"
+      when: container_subctl_result.stderr | default('') is not search('checksum mismatch|SECURITY ERROR')
 
     - name: Fail if Go detected a subctl module checksum mismatch
       ansible.builtin.fail:
         msg: "subctl module checksum verification failed; provisioning stopped."
-      when: "'checksum mismatch' in (container_subctl_result.stderr | default(''))"
+      when: container_subctl_result.stderr | default('') is search('checksum mismatch|SECURITY ERROR')
   always:
     - name: Remove private container subctl build directory
       ansible.builtin.file:
@@ -393,7 +380,9 @@
     fail_msg: >-
       oc was not exported to {{ ansible_env.HOME }}/.local/bin —
       distrobox-export may have failed or the path is not writable.
-  when: container_host_exec.stat.exists and container_oc_installed | default(true)
+  when:
+    - not ansible_check_mode
+    - container_host_exec.stat.exists and container_oc_installed | default(true)
 
 - name: Confirm oc is available (container side)
   ansible.builtin.command:
@@ -418,9 +407,9 @@
       === Container Provisioning Summary ===
       packages     : {{ 'skipped (no packages)' if container_dnf_result.skipped | default(false) else ('OK' if container_dnf_result.rc | default(-1) == 0 else 'FAILED (rc=' + (container_dnf_result.rc | default(-1) | string) + ')') }}
       oc client    : {{ container_oc_version.stdout | default('not installed') | trim }}
-      oc host wrap : {{ '~/.local/bin/oc present' if container_oc_export_stat.results[0].stat.exists | default(false) else ('N/A (oc not installed)' if not (container_oc_installed | default(true)) else ('N/A (Toolbx)' if not container_host_exec.stat.exists else 'N/A (host provides oc)')) }}
-      golangci-lint: {{ 'OK' if container_golangci_lint_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else 'already installed') if container_golangci_lint_result.skipped | default(false) else 'FAILED (rc=' + (container_golangci_lint_result.rc | default(-1) | string) + ')') }}
-      subctl       : {{ 'OK' if container_subctl_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else 'already installed') if container_subctl_result.skipped | default(false) else 'FAILED (rc=' + (container_subctl_result.rc | default(-1) | string) + ')') }}
+      oc host wrap : {{ '~/.local/bin/oc present' if container_oc_export_stat.results[0].stat.exists | default(false) else ('N/A (oc not installed)' if not (container_oc_installed | default(true)) else ('N/A (Toolbx)' if not container_host_exec.stat.exists else ('export pending' if ansible_check_mode and not (container_oc_export_stat.results | selectattr('stat.exists') | list) else 'N/A (host provides oc)'))) }}
+      golangci-lint: {{ 'OK' if container_golangci_lint_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else ('installation pending' if ansible_check_mode and (container_golangci_lint_check.rc | default(0) != 0 or (distrobox_golangci_lint_version | default('') | regex_replace('^v', '')) not in container_golangci_lint_check.stdout | default('')) else 'already installed')) if container_golangci_lint_result.skipped | default(false) else 'FAILED (rc=' + (container_golangci_lint_result.rc | default(-1) | string) + ')') }}
+      subctl       : {{ 'OK' if container_subctl_result.rc | default(-1) == 0 else (('skipped (binary installs off)' if not (packages_install_binaries | default(true) | bool) else ('installation pending' if ansible_check_mode and (container_subctl_check.rc | default(0) != 0 or (distrobox_subctl_version | default('') | regex_replace('^v', '')) != (container_subctl_check.stdout | default('') | regex_findall('subctl version: v?(\S+)') | first | default(''))) else 'already installed')) if container_subctl_result.skipped | default(false) else 'FAILED (rc=' + (container_subctl_result.rc | default(-1) | string) + ')') }}
       Host podman  : {{ container_host_podman.stdout | default('not available') | trim }}
       ======================================
 # yamllint enable rule:line-length

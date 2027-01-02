@@ -505,10 +505,12 @@ class InputGuardTests(unittest.TestCase):
         """The validators Play 2 and Play 3 both run on the values add_host hands to the container play."""
         tasks = yaml.safe_load((ROOT / 'roles/distrobox/tasks/validate-provision.yml').read_text())
         good = {'distrobox_packages': ['git', 'python3-pip'], 'distrobox_oc_version': '4.18.1',
+                'distrobox_oc_sha256': 'a' * 64,
                 'distrobox_oc_mirror_url': 'https://mirror.openshift.com/pub/openshift-v4/clients/ocp',
                 'distrobox_host_exec_commands': ['podman', 'kind'], 'distrobox_golangci_lint_version': 'v2.12.2',
                 'distrobox_oc_fetch_timeout': 30, 'distrobox_oc_fetch_retries': 3, 'distrobox_oc_fetch_delay': 10}
         cases = [({}, True), ({'distrobox_host_exec_commands': ['podman', 'bash']}, False),
+                 ({'distrobox_oc_sha256': 'a' * 63}, False), ({'distrobox_oc_sha256': 'z' * 64}, False),
                  ({'distrobox_oc_mirror_url': 'http://mirror.example/x'}, False),
                  ({'distrobox_oc_mirror_url': 'https://mirror.example/../x'}, False),
                  ({'distrobox_oc_version': '4.18;id'}, False), ({'distrobox_packages': ['--privileged']}, False),

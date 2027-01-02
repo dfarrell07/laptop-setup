@@ -413,6 +413,13 @@ def check_oc_version_sync(packages_data):
                     f"stub 'Client Version: {found}' != packages_oc_version={expected!r}"
                 )
 
+    # The distrobox role cannot see the packages defaults: its fallback literals must be the same pin.
+    fallbacks = (REPO_ROOT / "roles/distrobox/defaults/main.yml").read_text()
+    for name in ("packages_oc_version", "packages_oc_sha256"):
+        match = re.search(rf"{name} \| default\('([^']+)'\)", fallbacks)
+        if not match or match.group(1) != str(packages_data.get(name, "")):
+            errors.append(f"  MISMATCH: roles/distrobox/defaults/main.yml: fallback for {name} differs from packages")
+
     return errors
 
 

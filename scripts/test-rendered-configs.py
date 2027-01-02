@@ -3879,6 +3879,15 @@ clicks
             out, logged = run(PRUNE_RC='1')
             self.assertTrue(out.endswith(' pruning podman-machine-default failed\n'), out)
             self.assertEqual(logged, 'podman-machine-default podman system prune --force sock=\ntrim\n')  # a failed prune still trims
+            pruned.unlink()
+            pruned.symlink_to(d / 'missing/pruned')
+            os.utime(pruned, (time.time() - 8 * 86400,) * 2, follow_symlinks=False)
+            for _ in range(2):
+                out, logged = run()
+                self.assertEqual(logged, 'trim\n')
+                self.assertIn('prune stamp', out)
+            pruned.unlink()
+            pruned.touch()
             (d / 'hold').write_text('')
             os.utime(pruned, (time.time() - 8 * 86400,) * 2)
             self.assertEqual(run(), ('', ''))  # on hold: left alone
