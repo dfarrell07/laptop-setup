@@ -126,13 +126,30 @@ unset _bat_bin
 # Helpers the launchers call have no leading underscore: an agent's shell snapshot leaves out _-prefixed functions,
 # so claude() there would fail on a missing helper.
 claude_check_base_url() {
+  emulate -L zsh
   if [[ -n "${ANTHROPIC_BASE_URL:-}" ]]; then
     if [[ "${ANTHROPIC_BASE_URL}" != https://* ]]; then
       echo "BLOCKED: ANTHROPIC_BASE_URL must use https:// (got: ${ANTHROPIC_BASE_URL})" >&2
       return 1
     fi
-    local host="${ANTHROPIC_BASE_URL#https://}"; host="${host#*@}"; host="${host%%[:/]*}"
-    if [[ "$host" != "api.anthropic.com" && "$host" != *-aiplatform.googleapis.com ]]; then
+    local rest="${ANTHROPIC_BASE_URL#https://}"
+    local pre_delim="${rest%%[/?#]*}"
+    local auth="${rest%%[/?#\\]*}"
+    if [[ "$pre_delim" == *[@\\]* ]]; then
+      echo "BLOCKED: ANTHROPIC_BASE_URL must not contain userinfo or backslash in authority (got: ${ANTHROPIC_BASE_URL})" >&2
+      return 1
+    fi
+    local host="$auth" port=""
+    if [[ "$auth" == *:* ]]; then
+      host="${auth%%:*}"
+      port="${auth#*:}"
+      if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+        echo "BLOCKED: ANTHROPIC_BASE_URL=$auth (invalid port)" >&2
+        return 1
+      fi
+    fi
+    local lower="${host:l}"
+    if [[ "$lower" != "api.anthropic.com" && ! "$lower" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?-aiplatform\.googleapis\.com$ ]]; then
       echo "BLOCKED: ANTHROPIC_BASE_URL=$host (untrusted)" >&2
       return 1
     fi
@@ -449,16 +466,51 @@ klogs() {
 }
 # kenv: seed a per-repo .envrc with KUBECONFIG for direnv auto-switching
 kenv() {
+  emulate -L zsh
   local cfg="${1:-$KUBECONFIG}"
   [[ -z "$cfg" ]] && { echo "kenv: no KUBECONFIG set or given" >&2; return 1; }
+  [[ "$cfg" == *$'\n'* ]] && { echo "kenv: kubeconfig path must not contain a newline" >&2; return 1; }
   local envrc="${PWD}/.envrc"
-  # Replace existing KUBECONFIG line or append — prevents duplicate entries on repeated calls
-  if grep -q "^export KUBECONFIG=" "$envrc" 2>/dev/null; then
-    sed -i.bak "s|^export KUBECONFIG=.*|export KUBECONFIG=$cfg|" "$envrc" && rm -f "${envrc}.bak"
+  local sq="'\\''"
+  local line="export KUBECONFIG='${cfg//\'/$sq}'"
+  local created=0 already_allowed=0
+  if [[ ! -e "$envrc" && ! -L "$envrc" ]]; then
+    ( setopt noclobber; print -r -- "$line" > "$envrc" ) || return 1
+    created=1
   else
-    echo "export KUBECONFIG=$cfg" >> "$envrc"
+    local status_out sl found_path="" found_allowed=""
+    if status_out=$(direnv status 2>/dev/null); then
+      for sl in "${(@f)status_out}"; do
+        case "$sl" in
+          "Found RC path "*) found_path="${sl#Found RC path }" ;;
+          "Found RC allowed "*) found_allowed="${sl#Found RC allowed }" ;;
+        esac
+      done
+      if [[ ( "$found_path" == "$envrc" || "$found_path" == "${envrc:A}" ) && ( "$found_allowed" == "0" || "$found_allowed" == "true" ) ]]; then
+        already_allowed=1
+      fi
+    fi
+    local -a out=()
+    local raw replaced=0
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+      if [[ "$raw" == "export KUBECONFIG="* ]]; then
+        if (( ! replaced )); then
+          out+=("$line")
+          replaced=1
+        fi
+      else
+        out+=("$raw")
+      fi
+    done < "$envrc" || return 1
+    (( replaced )) || out+=("$line")
+    # Written in place: a symlinked .envrc stays a link and the file keeps its mode.
+    printf '%s\n' "${out[@]}" >| "$envrc" || return 1
   fi
-  direnv allow .
+  if (( created || already_allowed )); then
+    direnv allow .
+  else
+    echo "kenv: updated $envrc; review it and run 'direnv allow .' to approve" >&2
+  fi
 }
 # sp: tmux project sessionizer — jump to ~/src project with fzf, create session if needed
 sp() {

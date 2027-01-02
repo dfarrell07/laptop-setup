@@ -59,6 +59,11 @@ CASES = {
                                     {'host': 'git-b.example.internal', 'user': 'git'}],
         'ssh_work_keyscan_hosts': [
             {'host': 'git-a.example.internal', 'fingerprint': 'SHA256:placeholder'}]}),
+    'ssh_tailscale': ('roles/dotfiles/templates/ssh_config.j2', {
+        'profile': 'personal',
+        'dotfiles_laptop_tailscale_host': 'alice@laptop.tail',
+        'dotfiles_mac_tailscale_host': 'mac-desktop.tail',
+        'ssh_port': 722}),
     'policy': ('roles/containers/templates/policy.json.j2', {'is_dnf': True}),
     'containers_conf': ('roles/containers/templates/containers.conf.j2', {}),
     'usbguard': ('roles/system/templates/usbguard-rules.conf.j2', {}),
@@ -418,6 +423,224 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertNotIn('StrictHostKeyChecking yes', unseeded[host], host)
         self.assertIn('StrictHostKeyChecking yes', unseeded['Host gh gist github.com gist.github.com'])
 
+    def test_ssh_config_tailscale_strips_user_prefix_for_host_match(self):
+        text = self.read('ssh_tailscale')
+        blocks = hosts(text)
+        patterns = [b[0] for b in blocks]
+        self.assertIn('Host laptop.tail mac-desktop.tail', patterns)
+        self.assertNotIn('alice@', text)
+        self.assertLess(patterns.index('Host laptop.tail mac-desktop.tail'), patterns.index('Host *'))
+        ts = dict(blocks)['Host laptop.tail mac-desktop.tail']
+        self.assertIn('Port 722', ts)
+        self.assertIn('IdentityFile ~/.ssh/id_ed25519_sk', ts)
+        if shutil.which('ssh'):
+            for target, want_host, want_user in (
+                ('alice@laptop.tail', 'laptop.tail', 'alice'),
+                ('mac-desktop.tail', 'mac-desktop.tail', None),
+            ):
+                with self.subTest(target=target):
+                    out = subprocess.check_output(
+                        ['ssh', '-G', '-F', str(self.out / 'ssh_tailscale'), target],
+                        text=True, timeout=15)
+                    kv = dict(line.split(None, 1) for line in out.splitlines() if ' ' in line)
+                    self.assertEqual(kv.get('port'), '722')
+                    self.assertEqual(kv.get('hostname'), want_host)
+                    if want_user:
+                        self.assertEqual(kv.get('user'), want_user)
+
+    @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
+    def test_zshrc_claude_check_base_url_validates_authority(self):
+        zshrc = self.read('zshrc')
+        start = zshrc.index('claude_check_base_url() {')
+        end = zshrc.index('\n}\n', start) + 3
+        fn = zshrc[start:end]
+
+        def check(url):
+            return subprocess.run(
+                ['zsh', '-f', '-c', fn + '\nclaude_check_base_url'],
+                env=dict(os.environ, ANTHROPIC_BASE_URL=url),
+                capture_output=True, text=True, timeout=15)
+
+        allowed = (
+            '',
+            'https://api.anthropic.com',
+            'https://api.anthropic.com/',
+            'https://api.anthropic.com/v1',
+            'https://api.anthropic.com:443',
+            'https://api.anthropic.com:443/v1/messages',
+            'https://us-east5-aiplatform.googleapis.com',
+            'https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5',
+            'https://europe-west4-aiplatform.googleapis.com:443/v1',
+            'https://global-aiplatform.googleapis.com/v1',
+            'https://a-aiplatform.googleapis.com',
+            'https://API.ANTHROPIC.COM/v1',
+        )
+        for url in allowed:
+            with self.subTest(allowed=url):
+                res = check(url)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+        blocked = (
+            'http://api.anthropic.com',
+            'https://evil.com/@api.anthropic.com',
+            'https://evil.com?-aiplatform.googleapis.com',
+            'https://evil.com#-aiplatform.googleapis.com',
+            'https://evil.com\\-aiplatform.googleapis.com',
+            'https://evil.com\\@api.anthropic.com',
+            'https://api.anthropic.com\\@evil.com',
+            'https://api.anthropic.com@evil.com',
+            'https://user@api.anthropic.com',
+            'https://evil.com@us-east5-aiplatform.googleapis.com',
+            'https://-aiplatform.googleapis.com',
+            'https://evil.com.-aiplatform.googleapis.com',
+            'https://sub.us-east5-aiplatform.googleapis.com',
+            'https://api.anthropic.com.evil.com',
+            'https://api.anthropic.com:abc',
+            'https://api.anthropic.com:',
+            'https://api.anthropic.com:443:80',
+            'https://api.anthropic.com:0',
+            'https://api.anthropic.com:99999',
+            'https://',
+            'https://api.anthropic.com\nevil',
+        )
+        for url in blocked:
+            with self.subTest(blocked=url):
+                res = check(url)
+                self.assertNotEqual(res.returncode, 0, f'expected BLOCKED for {url!r}')
+
+    @unittest.skipUnless(shutil.which('zsh'), 'zsh required')
+    def test_zshrc_kenv_quotes_safely_and_guards_direnv_allow(self):
+        zshrc = self.read('zshrc')
+        start = zshrc.index('kenv() {')
+        end = zshrc.index('\n}\n', start) + 3
+        fn = zshrc[start:end]
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            stub_bin = root / 'bin'
+            stub_bin.mkdir()
+            allow_log = root / 'allow.log'
+            status_file = root / 'direnv-status'
+            (stub_bin / 'direnv').write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = status ]; then cat "$TEST_STATUS_FILE"; exit 0; fi\n'
+                'echo "$*" >> "$TEST_ALLOW_LOG"\n'
+            )
+            (stub_bin / 'direnv').chmod(0o755)
+            base_env = dict(
+                os.environ,
+                PATH=f'{stub_bin}:/usr/bin:/bin',
+                TEST_ALLOW_LOG=str(allow_log),
+                TEST_STATUS_FILE=str(status_file),
+            )
+
+            def run_kenv(cwd, cfg, env=base_env):
+                return subprocess.run(
+                    ['zsh', '-f', '-c', fn + '\nkenv "$1"', 'zsh', cfg],
+                    cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
+
+            def eval_envrc(envrc_path):
+                return subprocess.check_output(
+                    ['bash', '-c', 'source "$1" && printf "%s" "$KUBECONFIG"', 'bash', str(envrc_path)],
+                    text=True, timeout=15)
+
+            # 1. Creating a brand-new .envrc: safely quotes hostile chars and auto-allows.
+            proj1 = root / 'proj1'
+            proj1.mkdir()
+            marker = root / 'pwned'
+            status_file.write_text('No .envrc or .env found\n')
+            tricky1 = f"/tmp/my kube/it's & | \\1 $(touch {marker}) `touch {marker}` .yaml"
+            res = run_kenv(proj1, tricky1)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(allow_log.read_text().splitlines(), ['allow .'])
+            self.assertEqual(eval_envrc(proj1 / '.envrc'), tricky1)
+            self.assertFalse(marker.exists())
+
+            # 2. Updating an already-allowed .envrc: preserves other lines, handles sed chars, re-allows.
+            allow_log.unlink()
+            (proj1 / '.envrc').write_text('export OTHER="a\\nb"\nexport KUBECONFIG=old\n# tail without newline')
+            status_file.write_text(f'Found RC path {(proj1 / ".envrc").resolve()}\nFound RC allowed 0\n')
+            tricky2 = f"/tmp/second|&\\1 'quoted' $(touch {marker})"
+            res = run_kenv(proj1, tricky2)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(allow_log.read_text().splitlines(), ['allow .'])
+            lines = (proj1 / '.envrc').read_text().splitlines()
+            self.assertEqual(lines[0], 'export OTHER="a\\nb"')
+            self.assertEqual(lines[-1], '# tail without newline')
+            self.assertEqual(sum(ln.startswith('export KUBECONFIG=') for ln in lines), 1)
+            self.assertEqual(eval_envrc(proj1 / '.envrc'), tricky2)
+            self.assertFalse(marker.exists())
+
+            # 3. Pre-existing unapproved / denied / parent-only-allowed .envrc: never auto-allows.
+            for label, status_text in (
+                ('unapproved', f'Found RC path {(root / "proj2/.envrc").resolve()}\nFound RC allowed 1\n'),
+                ('denied', f'Found RC path {(root / "proj2/.envrc").resolve()}\nFound RC allowed 2\n'),
+                ('parent-allowed', f'Found RC path {(root / ".envrc").resolve()}\nFound RC allowed 0\n'),
+            ):
+                with self.subTest(case=label):
+                    allow_log.unlink(missing_ok=True)
+                    proj2 = root / 'proj2'
+                    proj2.mkdir(exist_ok=True)
+                    (proj2 / '.envrc').write_text('echo untrusted\n')
+                    status_file.write_text(status_text)
+                    res = run_kenv(proj2, '/tmp/safe.kube')
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertFalse(allow_log.exists(), f'kenv must not auto-allow ({label})')
+                    self.assertIn('direnv allow', res.stderr)
+                    self.assertIn('echo untrusted', (proj2 / '.envrc').read_text())
+
+            # 4. Newline in path is refused without touching .envrc or calling direnv allow.
+            allow_log.unlink(missing_ok=True)
+            proj3 = root / 'proj3'
+            proj3.mkdir()
+            res = run_kenv(proj3, '/tmp/a\necho evil')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse((proj3 / '.envrc').exists())
+            self.assertFalse(allow_log.exists())
+
+            # A symlinked .envrc stays a link, and its target keeps its mode.
+            proj4 = root / 'proj4'
+            proj4.mkdir()
+            shared = root / 'shared.envrc'
+            shared.write_text('export KUBECONFIG=old\n')
+            shared.chmod(0o640)
+            (proj4 / '.envrc').symlink_to(shared)
+            res = run_kenv(proj4, '/tmp/k4')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((proj4 / '.envrc').is_symlink())
+            self.assertEqual(shared.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(eval_envrc(shared), '/tmp/k4')
+
+            # 5. Exercise real direnv (in throwaway HOME/XDG) when installed.
+            if shutil.which('direnv'):
+                dhome = root / 'dhome'
+                dproj = root / 'dproj'
+                dhome.mkdir()
+                dproj.mkdir()
+                real_env = {
+                    'HOME': str(dhome),
+                    'XDG_DATA_HOME': str(dhome / '.local/share'),
+                    'XDG_CONFIG_HOME': str(dhome / '.config'),
+                    'PATH': os.environ['PATH'],
+                }
+                (dproj / '.envrc').write_text('export UNTRUSTED=1\n')
+                res = run_kenv(dproj, '/tmp/k1', env=real_env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                st = subprocess.check_output(['direnv', 'status'], cwd=dproj, env=real_env, text=True)
+                self.assertIn('Found RC allowed 1', st)
+                subprocess.run(['direnv', 'allow', '.'], cwd=dproj, env=real_env, check=True)
+                res = run_kenv(dproj, "/tmp/k2 it's|&\\1", env=real_env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                st = subprocess.check_output(['direnv', 'status'], cwd=dproj, env=real_env, text=True)
+                self.assertIn('Found RC allowed 0', st)
+                self.assertEqual(eval_envrc(dproj / '.envrc'), "/tmp/k2 it's|&\\1")
+                dnew = root / 'dnew'
+                dnew.mkdir()
+                res = run_kenv(dnew, '/tmp/k3', env=real_env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                st = subprocess.check_output(['direnv', 'status'], cwd=dnew, env=real_env, text=True)
+                self.assertIn('Found RC allowed 0', st)
+
     def test_policy_json_registry_allowlist(self):
         import json
         policy = json.loads(self.read('policy'))
@@ -570,7 +793,8 @@ class RenderedConfigTests(unittest.TestCase):
             home = Path(name)
             (home / '.config/git').mkdir(parents=True)
             shutil.copy(ROOT / 'roles/dotfiles/files/git-gh-credential', home / '.config/git/gh-credential')
-            (home / '.config/git/github-https-read').write_text('priv/readme\n')
+            (home / '.config/git/github-https-read').write_text('priv/readme\n-bad/repo\n')
+            self.assertIn('grep -Fqx -e "$_path"', (ROOT / 'roles/dotfiles/files/git-gh-credential').read_text())
             (home / 'bin').mkdir()
             (home / 'bin/gh').write_text('#!/bin/sh\ncat >/dev/null\nprintf "username=x\\npassword=TOKEN\\n"\n')
             (home / 'bin/gh').chmod(0o755)
@@ -595,8 +819,18 @@ class RenderedConfigTests(unittest.TestCase):
                         f'https://github.com/{user}/%2e%2e/up/r', f'https://github.com/{user}/r/../../up/r',
                         f'https://github.com/{user}//up/r', 'https://github.com/priv/other', f'https://github.com/{user}',
                         'https://github%2ecom/up/r', 'https://github.com/up/r:x', f'https://github.com/{user}/..',
-                        'https://GitHub.com/up/r']:
+                        'https://GitHub.com/up/r',
+                        'https://github.com/-v/r', 'https://github.com/-e/priv', 'https://github.com/-bad/repo',
+                        'https://github.com/-f/dev']:
                 self.assertFalse(token(url), url)
+            for bad_path in ('-v/r', '-e/priv', '-bad/repo', '-f/dev/null'):
+                res = subprocess.run(
+                    ['sh', str(home / '.config/git/gh-credential'), str(home / 'bin/gh'), 'get'],
+                    input=f'protocol=https\nhost=github.com\npath={bad_path}\n\n',
+                    cwd=name, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, (bad_path, res.stderr))
+                self.assertEqual(res.stdout, '', bad_path)
+                self.assertEqual(res.stderr, '', bad_path)
             # A repo-local github.user cannot widen the owner.
             subprocess.run(['git', 'init', '-q', name + '/repo'], check=True, env=env)
             subprocess.run(['git', '-C', name + '/repo', 'config', 'github.user', 'up'], check=True, env=env)
@@ -5884,6 +6118,98 @@ ExecStartPost=-/usr/bin/bash -c 'aide --update; [ -f /var/lib/aide/aide.db.new.g
             self.assertFalse(legacy.exists())
             self.assertCountEqual([p.read_text() for p in Path(home).glob(backup.name + '*')],
                                   ['first', 'second', 'latest'])
+
+    def test_dotfiles_quarantine_moves_unmanaged_symlinks_without_dereferencing(self):
+        # Verify the dotfiles role itself creates no symlink in either quarantined directory.
+        for task_file in sorted((ROOT / 'roles/dotfiles/tasks').glob('*.yml')):
+            text = task_file.read_text()
+            for task in yaml.safe_load(text) or []:
+                stack = [task]
+                while stack:
+                    cur = stack.pop()
+                    for key in ('block', 'rescue', 'always'):
+                        stack.extend(cur.get(key) or [])
+                    file_args = cur.get('ansible.builtin.file') or {}
+                    if isinstance(file_args, dict) and file_args.get('state') == 'link':
+                        path_str = str(file_args.get('path', ''))
+                        self.assertNotIn('template/hooks', path_str, task_file)
+                        self.assertNotIn('environment.d', path_str, task_file)
+
+        hook_tasks = [
+            production_task('roles/dotfiles/tasks/main.yml', name) for name in (
+                'Find files in git hooks directory',
+                'Create quarantine directory for unmanaged git template hooks',
+                'Quarantine unmanaged files from git hooks directory',
+            )
+        ]
+        envd_tasks = [
+            production_task('roles/dotfiles/tasks/main.yml', name) for name in (
+                'Find all files in ~/.config/environment.d',
+                'Create quarantine directory for unmanaged environment.d files',
+                'Quarantine unmanaged files from ~/.config/environment.d (security remediation)',
+            )
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / 'home'
+            outside = root / 'outside'
+            outside.mkdir()
+            hook_target = outside / 'hook-script'
+            hook_target.write_text('#!/bin/sh\necho hook\n')
+            envd_target = outside / 'evil.conf'
+            envd_target.write_text('LD_PRELOAD=/evil.so\n')
+
+            hooks_dir = home / '.config/git/template/hooks'
+            hooks_dir.mkdir(parents=True)
+            (hooks_dir / 'pre-commit').write_text('#!/bin/sh\n')
+            (hooks_dir / 'post-checkout').write_text('#!/bin/sh\n')
+            (hooks_dir / 'post-merge').symlink_to(hook_target)
+            (hooks_dir / 'post-rewrite').symlink_to(outside / 'missing-hook')
+            (hooks_dir / 'subdir').mkdir()
+
+            run_tasks(hook_tasks, {'ansible_facts': {'user_dir': str(home)}})
+
+            self.assertTrue((hooks_dir / 'pre-commit').is_file())
+            self.assertTrue((hooks_dir / 'subdir').is_dir())
+            for gone in ('post-checkout', 'post-merge', 'post-rewrite'):
+                self.assertFalse((hooks_dir / gone).exists() or (hooks_dir / gone).is_symlink(), gone)
+            q_hooks = home / '.local/state/laptop-setup/quarantine/git-template-hooks'
+            moved_merge = list(q_hooks.glob('post-merge.*'))
+            self.assertEqual(len(moved_merge), 1)
+            self.assertTrue(moved_merge[0].is_symlink())
+            self.assertEqual(os.readlink(moved_merge[0]), str(hook_target))
+            self.assertEqual(hook_target.read_text(), '#!/bin/sh\necho hook\n')
+            moved_broken = list(q_hooks.glob('post-rewrite.*'))
+            self.assertEqual(len(moved_broken), 1)
+            self.assertTrue(moved_broken[0].is_symlink())
+            self.assertEqual(os.readlink(moved_broken[0]), str(outside / 'missing-hook'))
+            self.assertEqual(len(list(q_hooks.glob('post-checkout.*'))), 1)
+
+            envd_dir = home / '.config/environment.d'
+            envd_dir.mkdir(parents=True)
+            (envd_dir / 'ssh-agent.conf').write_text('SSH_AUTH_SOCK=ok\n')
+            (envd_dir / '99-extra.conf').write_text('FOO=1\n')
+            (envd_dir / '99-link.conf').symlink_to(envd_target)
+            (envd_dir / '99-broken.conf').symlink_to(outside / 'missing-env')
+            (envd_dir / 'subdir').mkdir()
+
+            run_tasks(envd_tasks, {'ansible_facts': {'user_dir': str(home)}})
+
+            self.assertTrue((envd_dir / 'ssh-agent.conf').is_file())
+            self.assertTrue((envd_dir / 'subdir').is_dir())
+            for gone in ('99-extra.conf', '99-link.conf', '99-broken.conf'):
+                self.assertFalse((envd_dir / gone).exists() or (envd_dir / gone).is_symlink(), gone)
+            q_envd = home / '.local/state/laptop-setup/quarantine/environment.d'
+            moved_link = list(q_envd.glob('99-link.conf.*'))
+            self.assertEqual(len(moved_link), 1)
+            self.assertTrue(moved_link[0].is_symlink())
+            self.assertEqual(os.readlink(moved_link[0]), str(envd_target))
+            self.assertEqual(envd_target.read_text(), 'LD_PRELOAD=/evil.so\n')
+            moved_broken_env = list(q_envd.glob('99-broken.conf.*'))
+            self.assertEqual(len(moved_broken_env), 1)
+            self.assertTrue(moved_broken_env[0].is_symlink())
+            self.assertEqual(os.readlink(moved_broken_env[0]), str(outside / 'missing-env'))
+            self.assertEqual(len(list(q_envd.glob('99-extra.conf.*'))), 1)
 
     def test_package_download_rescues_refail_on_checksum_mismatch(self):
         for rel in ('roles/packages/tasks/install_binary.yml', 'roles/packages/tasks/install_tarball.yml',
