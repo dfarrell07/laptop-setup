@@ -136,7 +136,7 @@ push_one() {
   lists=$(mktemp -d) || die "mktemp failed"
   # shellcheck disable=SC2064  # expand now: lists is local and gone by the time the subshell exits
   trap "rm -rf -- $(printf %q "$lists")" EXIT
-  rc lsjson -R --files-only "${FILTERS[@]}" "$src" >"$lists/src" || die "cannot list $src"
+  rc lsjson -R "${FILTERS[@]}" "$src" >"$lists/src" || die "cannot list $src"  # directories too: they collide
   if [[ $remote_rc -eq 0 ]]; then
     rc lsjson -R --files-only "$dest" >"$lists/dest" || die "cannot list $dest"
   else
@@ -156,7 +156,7 @@ for e in src:
             print(f"drive-sync: {seen[norm]} and {cur} differ only in Unicode normalization: rename one before pushing", file=sys.stderr)
             sys.exit(2)
         seen[norm] = cur
-print(sum(e["Size"] for e in src if dest.get(e["Path"]) != e["Size"]))' "$lists/src" "$lists/dest") || py_rc=$?
+print(sum(e["Size"] for e in src if not e.get("IsDir") and dest.get(e["Path"]) != e["Size"]))' "$lists/src" "$lists/dest") || py_rc=$?
   if ((py_rc == 2)); then exit 1; fi
   ((py_rc == 0)) && [[ $need =~ ^[0-9]+$ ]] || die "could not size the push"
   free=$(rc about --json "drive-$account:" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("free", -1))') ||
@@ -225,11 +225,16 @@ no_links_in_restore() {  # account, dest
   [[ -z $link ]] || die "$link is a symlink: a restore stays inside $root"
 }
 
+# The marker sits at the account root, which a subpath check does not reach: touch would write through a link.
+plain_marker() { [[ ! -L $1 ]] || die "$1 is a symlink: remove it"; }
+
 pull() {
   [[ $# -eq 2 ]] || die "usage: drive-sync pull <account> <host>/<path>"
   local account=$1 path=${2%/} host dest
   known "$account"
-  [[ $path != /* && $path != *..* && $path == */* || $path =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "bad path '$2'"
+  # no empty or "." component: "host//" would pass as a subpath and skip the root's excludes and link checks
+  [[ $path != /* && $path != *..* && $path == */* || $path =~ ^[a-z0-9][a-z0-9-]*$ ]] &&
+    [[ /$path/ != *//* && /$path/ != */./* ]] || die "bad path '$2'"
   host=${path%%/*}
   lock
   authorized "$account"
@@ -251,6 +256,7 @@ pull() {
   local clear_marker=false check_missing=false
   if [[ -n $restoring ]]; then
     no_links_in_restore "$account" "$dest"
+    plain_marker "$restoring"
     mkdir -p "$ROOT/$account"
     if [[ $path == "$HOST" ]]; then
       clear_marker=true
@@ -306,6 +312,7 @@ adopt() {
     echo "and its files there are replaced by this machine's on its next push. Type the host name ($HOST) to adopt:"
     read -r answer
     [[ $answer == "$HOST" ]] || die "not adopted"
+    plain_marker "$ROOT/$account/.drive-sync-restoring"
     mkdir -p "$ROOT/$account" && touch "$ROOT/$account/.drive-sync-restoring" || die "cannot write the restore marker"
     printf '%s\n' "$me" | rc rcat "$dest/.drive-sync-machine"
   ) || exit 1

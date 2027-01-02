@@ -635,6 +635,32 @@ class DriveSyncTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('symlink', result.stderr)
 
+    def test_restore_refuses_a_linked_marker_and_empty_or_dot_path_parts(self):
+        outside = self.root.parent / 'outside-marker'
+        (self.root / 'owner/.drive-sync-restoring').symlink_to(outside)
+        result = self.run_sync('pull', 'owner', 'lap1/sub')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+        result = self.run_tty('adopt', 'owner', answer='lap1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(Path(f'{self.log}.rcat').exists())  # ownership unchanged
+        self.assertFalse(outside.exists())
+        for path in ('lap1//', 'lap1/.', 'lap1//sub', 'lap1/./sub'):
+            with self.subTest(path):
+                result = self.run_sync('pull', 'owner', path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('bad path', result.stderr)
+        self.assertFalse(self.calls('copy') or self.calls('copyto'))
+
+    def test_a_directory_listing_collides_without_any_file_in_one_of_the_pair(self):
+        nfc = unicodedata.normalize('NFC', 'caf\u00e9')
+        nfd = unicodedata.normalize('NFD', 'caf\u00e9')
+        listing = json.dumps([{'Path': nfc, 'Size': -1, 'IsDir': True}, {'Path': f'{nfd}/data', 'Size': 1}])
+        result = self.run_sync('push', 'owner', src_json=listing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(nfd, result.stderr)
+        self.assertEqual(self.calls('sync'), [])
+
     def test_push_refuses_non_empty_remote_without_machine_marker(self):
         (self.root / 'owner/model.bin').write_text('x')
         for flag in ({'remote_files': 1}, {'remote_deep': 1}):
