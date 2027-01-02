@@ -74,6 +74,25 @@ class AgentWaitTests(unittest.TestCase):
                                   '{"name":"a","status":"COMPLETED","conclusion":"SUCCESS"}]}')
         self.assertEqual(code, 3, last)
 
+    def test_a_signal_kills_the_pr_poll_in_flight(self):
+        gh = self.dir / 'gh'
+        gh.write_text('#!/bin/sh\ntouch started\nsleep 1\ntouch late\n')
+        gh.chmod(0o755)
+        p = subprocess.Popen([sys.executable, '-I', str(SCRIPT), 'pr', '7'], cwd=self.dir,
+                             env=dict(os.environ, PATH=f'{self.dir}:{os.environ["PATH"]}'),
+                             stdout=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        for _ in range(100):
+            if (self.dir / 'started').exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue((self.dir / 'started').exists())
+        p.terminate()
+        out = p.communicate(timeout=10)[0]
+        self.assertEqual((p.returncode, out.split()[0]), (4, 'WAIT-DEAD'))
+        time.sleep(1.2)
+        self.assertFalse((self.dir / 'late').exists())
+
     def test_pr_poll_never_runs_past_the_deadline_even_when_gh_is_slow(self):
         bin_dir = self.dir / 'bin'
         bin_dir.mkdir(exist_ok=True)
