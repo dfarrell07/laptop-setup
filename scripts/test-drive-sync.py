@@ -45,6 +45,7 @@ case $cmd in
                  [[ -n $STUB_REMOTE_OWNER ]] && echo ".drive-sync-machine"
                  # files three levels down, which a depth-limited listing would not see
                  [[ -n $STUB_REMOTE_DEEP && " $* " != *" --max-depth "* ]] && echo "proj/run1/step.ckpt"
+                 [[ -n $STUB_REMOTE_EMPTYDIR && " $* " != *" --files-only "* ]] && echo "kept/"
                  exit 0 ;;
         /*) [[ -d $a ]] || continue  # a filter such as /.pulled/**
             (cd "$a" && find . -type f ! -name .gitleaksignore | sed 's|^\./||'); exit 0 ;;  # BSD find: no -printf
@@ -663,7 +664,7 @@ class DriveSyncTests(unittest.TestCase):
 
     def test_push_refuses_non_empty_remote_without_machine_marker(self):
         (self.root / 'owner/model.bin').write_text('x')
-        for flag in ({'remote_files': 1}, {'remote_deep': 1}):
+        for flag in ({'remote_files': 1}, {'remote_deep': 1}, {'remote_emptydir': 1}):
             with self.subTest(flag):
                 result = self.run_sync('push', 'owner', **flag)
                 self.assertNotEqual(result.returncode, 0)
