@@ -1972,8 +1972,13 @@ launch_wait() {
 			PROBE_SECS=$left probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || rc=$?
 			# 125: no python3 to bound it, which says nothing of the session; 124: no answer in time, and the limit is near. Any other
 			# failure (1 is also a connection error) ends the wait only when a listing shows the session gone
-			[ "$rc" = 0 ] || [ "$rc" = 125 ] || [ "$rc" = 124 ] || ! PROBE_SECS=$left session_absent "$2" || break
-			[ "$rc" != 124 ] || break
+			case $rc in
+			0 | 125) ;;
+			124) break ;;
+			*) left=$((end - SECONDS))
+				[ "$left" -gt 0 ] || break
+				PROBE_SECS=$left session_unlisted "$2" && break ;;
+			esac
 		}
 	done
 	[ -e "$1/launched" ] || {
@@ -2000,9 +2005,13 @@ session_up() { tmux_asked has-session -t "=$1" >/dev/null 2>&1; }
 # Whether tmux shows session $1 gone: 0 it is, 1 it is not or tmux did not say. has-session says 1 for a connection error too, so
 # the sessions tmux lists without it, or its saying there are none, is the proof
 session_absent() {
-	local up=0 names lrc=0
+	local up=0
 	session_up "$1" || up=$?
-	[ "$up" = 1 ] || return 1
+	[ "$up" = 1 ] && session_unlisted "$1"
+}
+# Confirm a failed has-session without repeating it.
+session_unlisted() {
+	local names lrc=0
 	[ -S "$SOCK" ] || return 0 # no server at all
 	names=$(PROBE_ERR=1 tmux_asked list-sessions -F '#{session_name}') || lrc=$?
 	if [ "$lrc" = 0 ]; then
