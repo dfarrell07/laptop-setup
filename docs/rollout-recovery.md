@@ -310,8 +310,9 @@ open until you are done. To undo:
   if agy/personal was listed. Before removing agent-start or its state, stop the machine manager jobs for `claude/agentd`.
   On Linux run `systemctl --user disable --now agentd-upkeep.timer agent-start-reap.timer agentd-restart.timer agent-start-revive.service`.
   Then stop any runs still in progress with `systemctl --user stop agentd-upkeep.service agent-start-reap.service agentd-restart.service`.
-  These units use `KillMode=process`, so a launch they started keeps running: wait until
-  `pgrep -u "$USER" -f 'agent-start|agentd-restart'` prints nothing before you go on.
+  The restart and revive units use `KillMode=process`, so a launch they started keeps running: wait until
+  `pgrep -u "$USER" -f '/(agent-start (restart|resume|revive)|agentd-restart)( |$)'` prints nothing before you go on
+  (open session viewers do not match).
   On macOS use `launchctl bootout gui/$(id -u)/<label>` for each of `com.<user>.claude-agentd-upkeep`,
   `com.<user>.claude-agent-reap`, `com.<user>.claude-agentd-restart` and `com.<user>.claude-agent-revive`, then delete
   their plists under `~/.local/share/laptop-setup/launchd`.
