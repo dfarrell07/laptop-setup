@@ -151,7 +151,7 @@
         dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agentd"
         mode: "0755"
 
-    # Finds a session by id, id prefix or title and plans its recovery (dry run only so far)
+    # Finds a session by id, id prefix or title and previews or runs its recovery
     - name: Deploy agentd-recover
       ansible.builtin.copy:
         src: agentd-recover.py

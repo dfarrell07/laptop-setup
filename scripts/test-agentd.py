@@ -4454,6 +4454,12 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertFalse(plist.exists())
             self.assertEqual((home / '.local/share/agentd/old.txt').read_text(), 'old\n')
 
+    def test_manager_permissions_guide_includes_live_recovery(self):
+        guide = (ROOT / 'docs/agentd.md').read_text().split('**What it can run**', 1)[1].split('**What it reads', 1)[0]
+        for command in ('agentd run', 'agentd-recover resolve SELECTOR', 'agentd-recover recover SELECTOR --dry-run',
+                        'agentd-recover recover SELECTOR --run', 'agent-start resume'):
+            self.assertIn(f'`{command}`', guide)
+
     def test_rollback_covers_manager_jobs_before_launcher_cleanup(self):
         guide = (ROOT / 'docs/rollout-recovery.md').read_text()
         before = guide.split('delete `~/.local/bin/agent-start`', 1)[0]
