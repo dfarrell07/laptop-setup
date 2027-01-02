@@ -2826,6 +2826,19 @@ exec({code!r})
         self.assertEqual(marker.read_text().strip().isdigit(), True)
         self.assertEqual([p.name for p in marker.parent.glob('.last-restart*')], [], 'no temporary file is left')
 
+    def test_incomplete_manager_entry_prevents_restart(self):
+        mgr = {'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'}
+        busy = {'cwd': str(self.mgr_dir), 'status': 'busy'}
+        for entry in (busy, dict(busy, kind=[]), dict(busy, kind=' ')):
+            self.agents_json(mgr, entry)
+            self.assertEqual(self.manager('session-state').stdout, 'unknown\n')
+            self.assertIn('manager is unknown', self.manager('upkeep').stdout)
+            self.assertEqual(self.restarts(), [])
+        self.agents_json(dict(mgr, status='busy'), busy)
+        self.assertEqual(self.manager('session-state').stdout, 'busy\n')
+        self.agents_json(mgr, dict(busy, kind='bg'))
+        self.assertEqual(self.manager('session-state').stdout, 'idle\n')
+
     def test_upkeep_restarts_only_an_idle_manager_once_a_day(self):
         other = {'cwd': str(self.work), 'status': 'idle', 'kind': 'interactive'}
         self.assertFalse((self.home / '.local/state/agentd/last-seen').exists())

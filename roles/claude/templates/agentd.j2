@@ -596,12 +596,16 @@ if not isinstance(data, list):
 want = os.path.realpath(sys.argv[1])
 found, odd = [], False
 for entry in data:
-    if not isinstance(entry, dict) or entry.get("kind") != "interactive":
+    if not isinstance(entry, dict):
+        odd = True
+        continue
+    kind = entry.get("kind")
+    if isinstance(kind, str) and kind and not any(c.isspace() for c in kind) and kind != "interactive":
         continue
     if not isinstance(entry.get("cwd"), str) or not os.path.isabs(entry["cwd"]):
         odd = True  # a folder that is not a place: it could be the manager, so the answer is unknown, not missing
     elif os.path.realpath(entry["cwd"]) == want:
-        found.append(entry["status"] if entry.get("status") in ("idle", "busy") else "unknown")
+        found.append(entry["status"] if kind == "interactive" and entry.get("status") in ("idle", "busy") else "unknown")
 print("busy" if "busy" in found else "unknown" if "unknown" in found or odd else "idle" if found else "missing")
 ' "$MANAGER_DIR") || die "cannot read claude agents --json"
 	case $state in idle | busy) mkdir -p "$STATE" && date +%s > "$STATE/last-seen" ;; esac

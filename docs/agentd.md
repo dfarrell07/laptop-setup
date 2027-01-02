@@ -55,6 +55,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
 - **`claude agents --json`** (v2.1.335) is a top-level array of flat objects: `pid`, `cwd`, `kind`
   (`interactive`), `startedAt` (epoch ms), `sessionId`, `name` and `status` (`idle` or `busy`). agentd matches
   `kind` and `cwd` and reads `status`; any other shape or value counts as unknown, which never restarts anything.
+  A possible manager entry without a usable kind blocks an idle restart. A confirmed busy entry still wins.
 - **Its folder** (written by the role, mode 0700): a short `CLAUDE.md` (the job, `agentd start`, the rules), a
   `.claude/settings.local.json` that holds permissions (no `defaultMode`) and one SessionStart hook, `logins --brief`
   ([logins.md](logins.md): the logins the last hourly check says need you, so the manager can tell you), and `prompts/`,
