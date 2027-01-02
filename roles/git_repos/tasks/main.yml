@@ -518,8 +518,10 @@
     label: "{{ item.item.dest }}"
 
 - name: Pull upstream changes (ff-only)  # noqa: command-instead-of-module
-  ansible.builtin.command:
-    cmd: git -c core.hooksPath=/dev/null pull --ff-only
+  ansible.builtin.shell:
+    cmd: |
+      git -c core.hooksPath=/dev/null fetch --quiet &&
+      git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore FETCH_HEAD
     chdir: "{{ git_repos_base_dir }}/{{ item.dest }}"
   environment:
     LC_ALL: C  # ensure 'Already up to date' string is stable regardless of system locale
