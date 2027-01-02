@@ -1174,9 +1174,14 @@ try:
         start = identity(pid)
         if not start or pid <= 1:
             raise ValueError
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
-            tmp.write(f"{int(time.time())}\n{pid} {start}\n")
-        os.replace(tmp.name, path)
+        tmp = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+        try:
+            with tmp:
+                tmp.write(f"{int(time.time())}\n{pid} {start}\n")
+            os.replace(tmp.name, path)
+        except OSError:
+            os.unlink(tmp.name)
+            raise
     else:
         try:
             mode = path.lstat().st_mode

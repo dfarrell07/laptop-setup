@@ -5655,6 +5655,14 @@ class AgentStartHarnessIdentity(unittest.TestCase):
         subprocess.run(rollback, cwd=self.state, check=True)
         self.assertEqual(conversation.read_text(), 'old\n')
 
+    def test_failed_identity_write_removes_the_staged_file(self):
+        script = self.functions.replace('os.replace(tmp.name, path)', 'os.replace(tmp.name, path / "missing")')
+        result = subprocess.run(['/bin/bash', '-c', script + '\nharness_identity . true'],
+                                cwd=self.state, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cannot confirm harness identity', result.stderr)
+        self.assertEqual(list(self.state.iterdir()), [])
+
 
 class AgentStartResume(AgentStartBase):
     """resume: continue a conversation of a session agent-start started, and refuse every other."""
@@ -6897,6 +6905,7 @@ esac
         self.assertIn('cannot confirm harness identity', (state / 'error').read_text())
         self.assertTrue(wait_for(lambda: not self.sessions()))
         self.assertEqual(self.calls(), [first])
+        self.assertEqual(list(state.glob('tmp*')), [])
         self.assertFalse((state / 'launched').exists())
         self.assertFalse((state / 'exited').exists())
         self.assertFalse((self.state() / f'results/{S}.failed').exists())
