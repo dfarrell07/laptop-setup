@@ -1173,6 +1173,14 @@ def nudge_id(key):
     return hashlib.sha256(key.encode()).hexdigest()[:8]
 
 
+def read_plain(path, size=-1, errors="strict"):
+    # A FIFO must not block the open before we can check the file type.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), errors=errors) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError(f"{path} is not a plain file")
+        return handle.read(size)
+
+
 class Store:
     """login-nudges.json: {"pending": {"ACCOUNT/NAME": {"name", "account", "at", "read"}}, "listed": {"ACCOUNT/NAME": epoch}},
     under a lock: the same title on two accounts is two entries. A time in the future (a clock that jumped) counts as now."""
@@ -1182,12 +1190,7 @@ class Store:
         self.lock = lock(state)
         self.data = {"pending": {}, "listed": {}}
         try:
-            # not a plain file (a FIFO would hang the open) is a damaged file; O_NONBLOCK keeps a FIFO from blocking
-            fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
-            with os.fdopen(fd) as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    raise ValueError("not a plain file")
-                data = json.load(handle)
+            data = json.loads(read_plain(self.path))
             if not (isinstance(data, dict) and isinstance(data.get("pending"), dict) and isinstance(data.get("listed"), dict)):
                 raise ValueError("not the expected shape")
             self.data = data
@@ -1222,13 +1225,10 @@ def last_state(state, account):
     and only a small plain file counts; anything else is said and taken as not known (the next record replaces it)."""
     path = os.path.join(state, "login-state-" + account)
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK)) as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                raise ValueError("not a plain file")
-            text = handle.read(1025)
-            if len(text) > 1024:
-                raise ValueError("too large")
-            return text.strip()
+        text = read_plain(path, 1025)
+        if len(text) > 1024:
+            raise ValueError("too large")
+        return text.strip()
     except FileNotFoundError:
         return ""
     except (OSError, ValueError) as error:
@@ -1260,7 +1260,7 @@ def standing(handoff, entries, manager_dir):
             if path is None:
                 continue
             try:
-                text = path.read_text(errors="replace")
+                text = read_plain(path, errors="replace")
             except FileNotFoundError:
                 continue
             if module.STANDING.search(text) and not module.finished(path):
