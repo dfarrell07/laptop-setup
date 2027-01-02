@@ -3373,6 +3373,11 @@ class AgentStartSwarm(AgentStartBase):
         git('commit', '-qm', 'one', '--allow-empty', cwd=bare)
         self.assertIn('has no origin/HEAD, origin/main or origin/master',
                       self.same_answer('no base', self.run_args(dir=bare)).stderr)
+        git('branch', 'refs/remotes/origin/main', 'HEAD', cwd=bare)
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk', cwd=bare)
+        git('branch', 'refs/remotes/origin/trunk', 'HEAD', cwd=bare)
+        self.assertIn('has no origin/HEAD, origin/main or origin/master',
+                      self.same_answer('local lookalikes', self.run_args(dir=bare)).stderr)
         empty = self.work / 'nocommit'
         empty.mkdir()
         git('init', '-q', '-b', 'main', cwd=empty)

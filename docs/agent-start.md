@@ -102,7 +102,8 @@ or the existing part of the agent-start state path to check for overlap.
   and `bypassPermissions`, `danger-full-access` and `--dangerously-skip-permissions` are unknown modes.
 - **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`
   (`--via swarm`: a [fixed one](#sessions-the-swarm-owns)),
-  detached at `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale), or at the current `HEAD` with
+  detached at the remote-tracking ref `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale),
+  or at the current `HEAD` with
   `--here`; `--no-worktree`
   works in `--dir` itself. Developer sessions dispatched by [agentd](agentd.md) require a worktree in the same
   repository that agentd checked. If the checkout disappears, an enclosing repository cannot take its place.

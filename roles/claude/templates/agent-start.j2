@@ -1418,6 +1418,14 @@ swarm_folder() {
 	[ -d "$2" ] || mkdir -m 700 "$2" || die "refused: cannot create $2"
 }
 
+# rev-parse alone also tries refs/heads/<full ref>, which can name a local commit.
+remote_commit() {
+	local oid
+	case $2 in refs/remotes/*) ;; *) return 1 ;; esac
+	oid=$(git -C "$1" show-ref --verify --hash "$2" 2>/dev/null) &&
+		git -C "$1" rev-parse --verify -q "$oid^{commit}"
+}
+
 # The commit a new worktree of repository $1 starts from: sets base (its name) and basec (its commit), or refuses. $2 D, $3 --here
 resolve_base() {
 	local ref
@@ -1428,11 +1436,11 @@ resolve_base() {
 	else
 		# A clone that never ran `git remote set-head` has no origin/HEAD: the usual default branches stand in
 		if ref=$(git -C "$1" symbolic-ref -q refs/remotes/origin/HEAD) &&
-			basec=$(git -C "$1" rev-parse --verify -q "$ref^{commit}"); then
+			basec=$(remote_commit "$1" "$ref"); then
 			base=${ref#refs/remotes/} # the full ref: --short would print an ambiguous name next to a local branch
 		else
 			for base in origin/main origin/master; do
-				basec=$(git -C "$1" rev-parse --verify -q "refs/remotes/$base^{commit}") && break
+				basec=$(remote_commit "$1" "refs/remotes/$base") && break
 				basec=''
 			done
 			[ -n "$basec" ] ||
