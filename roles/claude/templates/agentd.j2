@@ -1320,21 +1320,37 @@ PY
 # The sign-in of the account whose home is $1, as claude says: ok, out (signed out) or unknown (no answer: an error, a
 # deadline, text it does not use). The status is only read, never a credential file
 login_probe() {
-	local out
-	out=$(CLAUDE_CONFIG_DIR=$1 "$(pybin)" -I -c "$DEADLINE_PY" "${AGENTD_AUTH_SECS:-20}" "$CLAUDE_BIN" auth status 2>/dev/null) || true
-	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *false|^Not logged in'; then echo out
-	elif printf '%s\n' "$out" | grep -Eq '"loggedIn": *true|^Logged in|^API key configured'; then
-		# its claude.ai login's own expiry past: signed out, as agent-start reads it (an unreadable expiry has not passed)
-		if printf '%s\n' "$out" | "$(pybin)" -I -c '
+	CLAUDE_CONFIG_DIR=$1 "$(pybin)" -I -c "$DEADLINE_PY" "${AGENTD_AUTH_SECS:-20}" "$CLAUDE_BIN" auth status 2>/dev/null |
+		"$(pybin)" -I -c '
 import datetime, json, sys
-try:
-    status = json.load(sys.stdin)
-    when = datetime.datetime.fromisoformat(status["loginExpiresAt"].replace("Z", "+00:00"))
-    sys.exit(0 if status["authMethod"] == "claude.ai" and when.tzinfo
-             and when < datetime.datetime.now(datetime.timezone.utc) else 1)
-except (ValueError, KeyError, TypeError, AttributeError):
-    sys.exit(1)'; then echo out; else echo ok; fi
-	else echo unknown; fi
+
+
+def invalid(token):
+    raise ValueError(token)
+
+
+def probe(text):
+    if text.startswith("Not logged in"):
+        return "out"
+    try:
+        status = json.loads(text, parse_constant=invalid)
+    except (ValueError, RecursionError):
+        return "unknown"
+    if not isinstance(status, dict) or not isinstance(status.get("loggedIn"), bool):
+        return "unknown"
+    if not status["loggedIn"]:
+        return "out"
+    # An unreadable expiry has not passed.
+    try:
+        when = datetime.datetime.fromisoformat(status["loginExpiresAt"].replace("Z", "+00:00"))
+        if status.get("authMethod") == "claude.ai" and when.tzinfo and when < datetime.datetime.now(datetime.timezone.utc):
+            return "out"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return "ok"
+
+
+print(probe(sys.stdin.read()))' || echo unknown
 }
 
 nudges_py() { "$(pybin)" -I -c "$NUDGES_PY" "$STATE" "$@"; }

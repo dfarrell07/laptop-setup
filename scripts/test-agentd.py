@@ -3073,8 +3073,13 @@ esac
         (self.home / 'auth-rc').write_text('')  # an error exit with no text either
         self.upkeep_ok()
         self.assertEqual(self.nudges(), '')
-        self.login(True)
         (self.home / 'auth-rc').unlink()
+        for invalid in ('{"loggedIn": true,', '{"loggedIn": 1}', '{"loggedIn": true, "extra": NaN}',
+                        'Logged in', 'API key configured', '{"loggedIn": true}\0'):
+            (self.home / 'auth-claude').write_text(invalid)
+            self.assertNotIn('login is back', self.upkeep_ok().stdout)
+            self.assertEqual(self.nudges(), '')
+        (self.home / 'auth-claude').write_text('{"loggedIn" : true}')
         self.upkeep_ok()
         self.assertEqual(self.nudges(), 'Busy Bee\n')
         # not signed in, in the words of claude's plain text status

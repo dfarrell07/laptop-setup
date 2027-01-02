@@ -214,7 +214,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, the whole process group killed and its pipe closed, so a helper that left the group cannot hold the run; `AGENTD_AUTH_SECS`; the status only,
   never a credential file) for each account the manager may start sessions on (`claude/personal`, and `claude/personal2`
   where it is on) and keeps the last answer in `~/.local/state/agentd/login-state-NAME` (`ok` or `out`; no answer changes
-  nothing). An account also counts as signed out for a run in which `agent-start stalled` shows a session of it on a
+  nothing). JSON must contain a Boolean `loggedIn`. Incomplete or invalid JSON counts as no answer. An account also counts as signed out for a run in which `agent-start stalled` shows a session of it on a
   sign-in screen of kind `login`, which `agent-start` reports only where it was told the account is signed out; a screen
   that only quotes a sign-in phrase (kind `error` or `unchecked`) does not count, so a token that expired at the service while
   `claude auth status` still says signed in is not caught). When an account that an earlier run saw signed out is signed in, upkeep reads that account's `claude agents --json`
