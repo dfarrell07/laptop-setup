@@ -307,12 +307,14 @@ open until you are done. To undo:
   gui/$(id -u)/com.<user>.claude-getty-<pair>` per pair), delete
   `~/.config/systemd/user/agent-getty@.service` (macOS: `~/.local/share/laptop-setup/launchd/com.<user>.claude-getty-*.plist`) and
   `~/.local/bin/agent-getty`, then `systemctl --user daemon-reload`; `agy remote-control stop`
-  if agy/personal was listed. agent-start: `agent-start list`, then `agent-start stop <session>` for each (it keeps a
-  worktree with changes and says so), and delete `~/.local/bin/agent-start`, `~/.local/libexec/agent-start` and, once
-  you have read the results in it, `~/.local/state/agent-start`. The machine manager (`claude/agentd`): also
-  `systemctl --user disable --now agentd-upkeep.timer agent-start-reap.timer agent-start-revive.service` (macOS:
-  `launchctl bootout` the `com.<user>.claude-agentd-upkeep`, `com.<user>.claude-agent-reap` and
-  `com.<user>.claude-agent-revive` plists), then delete `~/.local/bin/agentd`,
+  if agy/personal was listed. Before removing agent-start or its state, stop the machine manager jobs for `claude/agentd`.
+  On Linux run `systemctl --user disable --now agentd-upkeep.timer agent-start-reap.timer agentd-restart.timer agent-start-revive.service`.
+  On macOS use `launchctl bootout gui/$(id -u)/<label>` for each of `com.<user>.claude-agentd-upkeep`,
+  `com.<user>.claude-agent-reap`, `com.<user>.claude-agentd-restart` and `com.<user>.claude-agent-revive`, then delete
+  their plists under `~/.local/share/laptop-setup/launchd`.
+  Run `agent-start list`, then `agent-start stop <session>` for each (it keeps a worktree with changes and says so),
+  and delete `~/.local/bin/agent-start`, `~/.local/libexec/agent-start` and, once you have read the results in it,
+  `~/.local/state/agent-start`. Remove `~/.local/bin/agentd`, `~/.local/bin/agentd-restart`, `~/.local/bin/agentd-recover`,
   `~/.local/share/agentd`, `~/.local/state/agentd` and, to sign it out, `~/.claude-manager`. The old `claude-orchestrator.service` this replaced: `tmux kill-session -t
   personal-<claude_orchestrator_name>` if its session is still running. The `bubblewrap` and `socat` packages can stay (restoring `settings.json` removes the
   sandbox requirement); `sudo dnf remove socat` if wanted. The hourly instruction sync rewrites restored instruction files from
