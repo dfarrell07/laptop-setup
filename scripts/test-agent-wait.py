@@ -363,6 +363,13 @@ class AgentWaitTests(unittest.TestCase):
             self.assertEqual(code, 2, args)
             self.assertIn('agent-wait', err)
 
+    def test_help_prints_the_usage_and_exits_0(self):
+        for flag in ('--help', '-h'):
+            out = subprocess.run([sys.executable, '-I', str(SCRIPT), flag], capture_output=True, text=True, timeout=30)
+            self.assertEqual(out.returncode, 0, flag)
+            self.assertIn('agent-wait [--timeout', out.stdout, flag)
+            self.assertEqual(out.stderr, '', flag)
+
     def test_the_wait_cannot_be_made_infinite(self):
         code, _, err = wait('--timeout', '0', 'cmd', 'true')
         self.assertEqual(code, 2)

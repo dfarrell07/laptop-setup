@@ -241,6 +241,9 @@ def cancelled(signum, frame):
 
 
 def main(argv):
+    if argv[:1] in (['--help'], ['-h']):
+        print(__doc__.strip())
+        return 0
     timeout, every, rest = DEFAULT_TIMEOUT, 5.0, list(argv)
     pid_guard = None
     while rest and rest[0].startswith('--'):
