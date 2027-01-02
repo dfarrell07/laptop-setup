@@ -1994,6 +1994,18 @@ class AgentStartListStopReap(AgentStartBase):
         out = self.start('reap', '--ended-only', '--dry-run')
         self.assertEqual((out.returncode, out.stdout), (0, ''), out.stderr)
 
+    def test_reap_measures_result_age_even_on_a_quiet_screen(self):
+        self.started()
+        tmux = self.bin / 'tmux'
+        last = int(time.time()) - 901
+        tmux.write_text(tmux.read_text().replace('\n', f'\ncase $* in *window_activity*) echo {last}; exit ;; esac\n', 1))
+        result = self.state() / f'results/{S}.md'
+        result.write_text('done\n')
+        fresh = self.start('reap', '--dry-run')
+        self.assertEqual((fresh.returncode, fresh.stdout), (0, ''), fresh.stderr)
+        os.utime(result, (last, last))
+        self.assertIn('wrote its result', self.start('reap', '--dry-run').stdout)
+
     def test_reap_stops_exited_ended_and_idle_sessions_but_not_one_that_just_wrote_its_result(self):
         for n in ('done', 'gone', 'busy'):
             self.started(name=n)

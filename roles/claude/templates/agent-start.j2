@@ -3224,7 +3224,7 @@ restart_clear() { ! grep -qxF -- "$1" <<<"$RESTARTS"; }
 # Why session $1 is to be reaped, nothing when it is not (reap's limit, ended_only and now): asked before the lock and again
 # once it is held
 reap_reason() {
-	local s=$1 rc act idle
+	local s=$1 rc act idle written
 	# the exited marker only names the exit code of a session that is gone: anyone can write the file
 	if ! alive "$s"; then
 		rc=$(cat "$STATE/$s/exited" 2>/dev/null)
@@ -3233,7 +3233,11 @@ reap_reason() {
 	elif [ -z "$ended_only" ]; then
 		act=$(screen_at "$s") || act=$now
 		idle=$((now - act))
-		if [ -f "$RESULTS/$s.md" ] && [ "$idle" -ge "$RESULT_IDLE" ]; then echo "wrote its result, idle $idle s"
+		if [ -f "$RESULTS/$s.md" ] && [ "$idle" -ge "$RESULT_IDLE" ] &&
+			written=$(stat -Lc %Y "$RESULTS/$s.md" 2>/dev/null || stat -Lf %m "$RESULTS/$s.md" 2>/dev/null) &&
+			[ "$((now - written))" -ge "$RESULT_IDLE" ]; then
+			[ "$written" -le "$act" ] || idle=$((now - written))
+			echo "wrote its result, idle $idle s"
 		elif [ "$idle" -gt "$limit" ]; then echo "idle $idle s"; fi
 	fi
 }
