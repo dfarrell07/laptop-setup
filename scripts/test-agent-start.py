@@ -2082,6 +2082,17 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertIn("read-only sandbox cannot write", result.stderr)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_invalid_reap_preserves_old_diagnostics(self):
+        results = self.state() / 'results'
+        results.mkdir(parents=True)
+        for args in (['--dryrun'], ['--older-than', 'bad'], ['--ended-only', '--older-than', '1h']):
+            with self.subTest(args=args):
+                note = results / 'old.failed'
+                note.write_text('failure')
+                os.utime(note, (time.time() - 20 * 86400,) * 2)
+                self.assertEqual(self.start('reap', *args).returncode, 2)
+                self.assertTrue(note.exists())
+
     def test_a_kept_screen_is_capped_and_old_notes_and_screens_are_pruned_by_reap(self):
         (self.bin / 'claude').write_text('#!/bin/bash\nfor i in $(seq 1 60); do echo "row $i"; done\nexec sleep 300\n')
         self.started(extra=['--no-worktree'])

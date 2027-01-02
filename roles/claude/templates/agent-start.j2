@@ -3216,6 +3216,7 @@ reap() {
 		esac
 		shift
 	done
+	[ -n "$dry" ] || prune_results
 	load_restarts
 	load_live
 	now=$(date +%s)
@@ -3379,9 +3380,7 @@ stop)
 	fi
 	cleanup "$2" || { unlock; die "refused: $2 may still be running; its state is kept (agent-start status $2)"; }
 	log "stop $2" ;;
-reap) shift; refuse_nested ''; short_lock_wait
-	case " $* " in *" --dry-run "*) ;; *) prune_results ;; esac
-	reap "$@" ;;
+reap) shift; refuse_nested ''; short_lock_wait; reap "$@" ;;
 -h | --help | help) usage ;;
 *) usage >&2; exit 2 ;;
 esac
