@@ -2344,9 +2344,13 @@ esac
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
                                          'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\nexec sleep 5\n')
         result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_SETTLE='20')
-        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)  # the cleanup is left open, as the caller's claim
         self.assertIn('it ended before it was up', result.stderr)
-        self.assertFalse((self.state() / S).exists())  # cleaned up, not left for reap
+        # the harness is still running: its session is kept, and nothing is removed under it
+        self.assertTrue((self.state() / S / 'meta').exists())
+        # once it has ended, a stop clears the session away and leaves the note of how it failed
+        self.assertTrue(wait_for(lambda: self.start('stop', S).returncode == 0, timeout=30))
+        self.assertFalse((self.state() / S).exists())
         self.assertTrue((self.state() / f'results/{S}.failed').exists())
 
     def test_a_stuck_login_still_exits_3_when_the_lock_for_its_cleanup_stays_taken(self):
