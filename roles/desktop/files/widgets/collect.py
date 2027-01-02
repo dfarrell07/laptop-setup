@@ -255,7 +255,7 @@ def forecast_hours(hours, start, end):
         try:
             when = dt.datetime.fromtimestamp(at)
             block = when.date(), when.hour // 3
-            first = block != previous
+            first = block != previous and (previous is not None or when.hour % 3 == 0)  # not a part block
             previous = block
             if start <= at <= end:
                 until = (when + dt.timedelta(hours=3 - when.hour % 3)).timestamp() if first else None
