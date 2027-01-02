@@ -6403,6 +6403,33 @@ esac
         self.assertFalse((newer / 'parked').exists())
         self.assertTrue((self.state() / S / 'parked').exists())
 
+    def test_revive_defers_the_title_on_a_pane_timeout_in_the_sweep(self):
+        self.check_pane_timeout(1)
+
+    def test_revive_defers_the_title_on_a_pane_timeout_under_lock(self):
+        self.check_pane_timeout(2)
+
+    def check_pane_timeout(self, probe):
+        self.started(extra=['--keep', '--title', 'Fix CI'])
+        self.leave_dead_pane()
+        newer = self.forge(S, started=str(int(time.time()) + 1))
+        (newer / 'conversation').write_text(self.ID + '\n')
+        # Only the chosen check stalls. Later probes can see the older dead pane again.
+        tmux = self.bin / 'tmux'
+        delay = f"""case $* in *list-panes*)
+    echo x >> "$HOME/probes"
+    if [ "$(wc -l < "$HOME/probes")" -eq {probe} ]; then exec sleep 10; fi ;;
+esac
+"""
+        tmux.write_text(tmux.read_text().replace('\n', '\n' + delay, 1))
+        sweep = self.start('revive', AGENT_START_PROBE_SECS='1')
+        for session in (newer, self.state() / S):
+            self.assertFalse((session / 'parked').exists(), sweep.stdout + sweep.stderr)
+        self.assertEqual(sweep.returncode, 124 if probe == 1 else 1, sweep.stdout + sweep.stderr)
+        self.assertIn('cannot list the panes', sweep.stderr)
+        preview = self.start('revive', '--dry-run')
+        self.assertIn('would revive forged', preview.stdout, preview.stderr)
+
     def test_revive_by_name_refuses_a_session_without_keep(self):
         self.started()
         for name in (S, 'no-such-session'):

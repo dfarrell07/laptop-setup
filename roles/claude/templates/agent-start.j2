@@ -2199,7 +2199,7 @@ revive_tries() {
 # Only a single dead pane establishes that the session ended. The selected pane may be an auxiliary one.
 dead_pane() {
 	local panes
-	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_dead} #{pane_id}' 2>/dev/null) || return 1
+	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_dead} #{pane_id}' 2>/dev/null) || return 124
 	[[ $panes =~ ^1[[:space:]]%[0-9]+$ ]] || return 1
 	echo "${panes#* }"
 }
@@ -2207,7 +2207,12 @@ dead_pane() {
 # A retained dead pane does not hold its own title. Remember its id for the under-lock revive.
 revive_running() {
 	alive "$1" || return 1
-	dead=$(dead_pane "$1") || return 0
+	dead=$(dead_pane "$1") || {
+		[ "$?" = 124 ] || return 0
+		# Under the login lock, defer the title like a lock timeout. Outside it, stop as load_live does.
+		if [ -n "${REVIVE_LOGIN:-}" ]; then die "cannot list the panes of $1" 5; fi
+		die "cannot list the panes of $1" 124
+	}
 	LIVE=$(printf '%s\n' "$LIVE" | grep -vxF -- "$1")
 	return 1
 }
@@ -3115,8 +3120,8 @@ revive() {
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
 		fi
-		# refused for good (4): an older session of the title may have it. No try made (6, or 5: the lock stayed taken): no older
-		# one is tried or parked, and a lock that stayed taken asks for the retry (rc stays 1)
+		# refused for good (4): an older session of the title may have it. No try made (6, or 5 for a busy lock or failed
+		# pane listing): no older one is tried or parked, and 5 asks for the retry (rc stays 1)
 		[ "$st" != 7 ] || continue # missing folder: ask for a retry without reserving the title, as in the preview
 		if [ "$st" = 6 ] || [ "$st" = 5 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
 	done
