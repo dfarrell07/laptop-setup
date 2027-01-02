@@ -2697,6 +2697,7 @@ $footer"
 	rc=$?
 	LAUNCH_ERR=''
 	umask "$oldmask"
+	[ -e "$sdir/launched" ] || return "$rc" # identity recording failed before the harness started
 	t capture-pane -p -t "=$session:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
 	# a revive try that died soon (a login that failed, a harness that crashed) keeps its mark, so the next revive tries
 	# again: its end is the owner's own only after the seconds the mark names, or once somebody typed in its terminal
