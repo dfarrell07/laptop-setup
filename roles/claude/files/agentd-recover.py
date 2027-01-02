@@ -106,6 +106,8 @@ def resolve(selector, records, failed=()):
         head, _, account = selector.rpartition("@")
         if len(head) >= MIN_PREFIX and ID_CHARS.fullmatch(head):
             pick = [r for r in records if r["id"].lower().startswith(head.lower()) and r["account"] == account]
+            if not pick and account in failed:
+                raise Refused("the session list of %s failed, so %s cannot be looked for there" % (clean(account, 40), clean(head, 40)))
             if not pick:
                 raise Refused("no running session with id %s on account %s" % (clean(head, 40), clean(account, 40)))
             qualified = account not in failed
