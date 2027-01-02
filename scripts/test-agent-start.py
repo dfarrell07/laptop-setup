@@ -261,10 +261,10 @@ class AgentStartBase(unittest.TestCase):
         (forged / 'meta.sum').write_text(self.digest(forged))
         return forged
 
-    def repo(self):
+    def repo(self, src=None):
         origin = self.work / 'origin.git'
         git('init', '-q', '--bare', '-b', 'main', str(origin), cwd=self.work)
-        src = self.work / 'src'
+        src = src or self.work / 'src'
         git('clone', '-q', str(origin), str(src), cwd=self.work)
         (src / 'sub').mkdir()
         (src / 'sub/f').write_text('1\n')
@@ -1406,6 +1406,7 @@ class AgentStartStartedSession(AgentStartBase):
         self.assertIn('harness exited, rc 3', self.start('reap').stdout)
 
     def test_a_harness_that_exits_at_once_under_agentd_leaves_no_record_so_a_retry_can_use_the_name(self):
+        self.repo(self.dir)
         (self.bin / 'claude').write_text('#!/bin/bash\necho "boom: not logged in"\nexit 3\n')
         result = self.start(*self.run_args(), AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd')
         self.assertNotEqual(result.returncode, 0)
@@ -1420,6 +1421,7 @@ class AgentStartStartedSession(AgentStartBase):
     def test_agentds_cleanup_after_an_immediate_exit_leaves_a_newer_attempt_of_the_name_alone(self):
         """The record is the launch's own only while its attempt mark is: a start of the name that came after (same folder and
         flags, so the same record) must not be ended with the failed one."""
+        self.repo(self.dir)
         (self.bin / 'claude').write_text(
             '#!/bin/bash\necho another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\nexit 3\n')
         result = self.start(*self.run_args(), AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd')
@@ -1430,6 +1432,7 @@ class AgentStartStartedSession(AgentStartBase):
     def test_agentds_cleanup_after_an_immediate_exit_that_cannot_get_the_lock_keeps_the_claim(self):
         """The record the exit left is still there: exit 124 holds agentd's claim as launching, where 1 would fail it and the
         next try would meet the name."""
+        self.repo(self.dir)
         (self.bin / 'claude').write_text('#!/bin/bash\nsleep 2\nexit 3\n')
         proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args()],
                                 env=self.env(AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd', AGENT_START_LOCK_WAIT='3'),
@@ -1445,6 +1448,7 @@ class AgentStartStartedSession(AgentStartBase):
 
     def test_agentds_cleanup_after_an_immediate_exit_leaves_a_newer_attempt_alone_even_with_the_lock_taken(self):
         """A held cleanup lock keeps the claim only for the launch's own record: a newer start of the name is not its to hold."""
+        self.repo(self.dir)
         (self.bin / 'claude').write_text('#!/bin/bash\n: > "$HOME/began"\nsleep 1\n'
                                          'echo another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\nexit 3\n')
         proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args()],
@@ -1462,10 +1466,11 @@ class AgentStartStartedSession(AgentStartBase):
     def test_a_start_whose_tmux_fails_after_making_the_session_and_cannot_end_it_keeps_the_claim(self):
         """new-session can fail after the session exists: when the cleanup cannot end it either, the session stands, and 124 holds
         agentd's claim where 1 would fail it and the next try would meet the record."""
+        self.repo(self.dir)
         tmux = (self.bin / 'tmux').read_text()
         (self.bin / 'tmux').write_text(tmux.replace(
             '\n', f'\ncase "$*" in *new-session*) {TMUX} "$@"; exit 1 ;; *kill-session*) exit 1 ;; esac\n', 1))
-        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_CALLER='agentd')
+        result = self.start(*self.run_args(), AGENT_START_CALLER='agentd')
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertIn('could not start tmux session', result.stderr)
         self.assertIn('left in place', result.stderr)
