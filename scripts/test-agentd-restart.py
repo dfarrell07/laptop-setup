@@ -456,6 +456,15 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertNotIn('pending', self.ledger())
 
+    def test_manual_recovery_command_quotes_ledger_values(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        pending = {'session': NAME, 'id': 'x$(echo injected)', 'pid': self.ended(), 'at': time.time()}
+        ledger.write_text(json.dumps({str(self.handoff): {'pending': pending}}))
+        result = self.run_it()
+        self.assertIn(f"agent-start resume {NAME} --session-id 'x$(echo injected)'", result.stdout)
+        self.assertNotIn('--session-id x$(', result.stdout)
+
     def test_a_fresh_harness_that_ended_is_replaced_by_the_old_conversation(self):
         (self.home / 'new.pid').write_text(str(self.ended()))
         self.marker()
