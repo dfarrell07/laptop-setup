@@ -2793,6 +2793,7 @@ def cmd_ensure(args, settings):
             def change_error():
                 try:
                     if changed_pointer():
+                        refused.append(1)  # the board's file is not rewritten for a spec no longer applied
                         return 'the applied spec changed since it was read: left for the next run'
                 except SwarmError as exc:
                     return str(exc)
@@ -2888,9 +2889,7 @@ def cmd_ensure(args, settings):
                     continue
                 if dead == 'stalled':
                     why = change_error()
-                    if why:
-                        refused.append(1)  # the board's file is not rewritten for a spec no longer applied
-                    elif switched_off(settings):
+                    if not why and switched_off(settings):
                         why = 'starts were switched off since this run began: left running'
                     if why:
                         row['why'] = why
@@ -2950,7 +2949,6 @@ def cmd_ensure(args, settings):
                 if why:
                     row['why'] = why
                     out['result'] = 'failed'
-                    refused.append(1)
                     cancel(recent, row, now)
                     continue
                 if switched_off(settings):  # again: the listing and stop above take long

@@ -3560,6 +3560,22 @@ class Ensure(Snapshot):
         self.assertEqual(self.read_book()['starts'].get('chief', []), [])
         self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())  # no failure recorded for a spec no longer applied
 
+    def test_a_pointer_that_cannot_be_rechecked_is_still_recorded_as_a_failure(self):
+        self.row('running')
+        self.book(stalled={'chief': 0})
+        real = SWARM.standing_prompt
+
+        def unreadable_meanwhile(*args):
+            patch = mock.patch.object(SWARM, 'read_current', side_effect=SWARM.SwarmError('cannot read the pointer'))
+            patch.start()
+            self.addCleanup(patch.stop)
+            return real(*args)
+
+        with self.stalled('hung'), mock.patch.object(SWARM, 'standing_prompt', unreadable_meanwhile):
+            code, data, _ = self.ensure()
+        self.assertEqual((code, self.calls()), (1, []))
+        self.assertEqual(json.loads((self.state / SWARM.ENSURE_FILE).read_text())['result'], 'failed')
+
     def test_a_failed_stalled_listing_keeps_the_grace_and_another_kind_ends_it(self):
         self.row('running')
         self.book(stalled={'chief': 5})
