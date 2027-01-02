@@ -259,7 +259,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   anything else. The text it sends is fixed in its own `CLAUDE.md`, never taken from command output, and it does not
   answer a reply.
   A name stays pending until the manager has read it (a week at most); if it is not marked sent within 3 hours of
-  being read, it is dropped. A time in the file from the future (a clock that jumped) counts as now.
+  being read, it is dropped. A time in the file from the future (a clock that jumped) counts as now, except a wake-up stamp, which holds nothing.
   Nothing is sent from the timer, and nothing arms a timer for the manager (its settings allow no `CronCreate`,
   `ScheduleWakeup` or `agent-wait`). It runs `--nudges` when it starts a new conversation (its startup prompt), when
   `agentd upkeep` restarts it for a name waiting (the restart above, within about 15 minutes of the login coming back and the

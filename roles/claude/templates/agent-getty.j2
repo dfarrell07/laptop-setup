@@ -264,7 +264,7 @@ note_claude() {
 claude_newer_than_daemon() {
 	local noted now
 	now=$(command -v claude) && now=$(resolve_path "$now") || return 1
-	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || { printf '%s\n' "$now" > "$(claude_file)"; return 1; }
+	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || { printf '%s\n' "$now" > "$(claude_file)" 2>/dev/null; return 1; }
 	[ "$now" != "$noted" ] || return 1
 	[ -z "$(find "$(stale_file)" -mmin -$(((STALE_HOLD + 59) / 60)) 2>/dev/null)" ] || return 1
 	touch "$(stale_file)"
