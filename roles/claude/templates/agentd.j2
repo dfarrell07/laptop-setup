@@ -1140,7 +1140,11 @@ def write(path, text):
 
 
 def lock(state):
-    handle = open(os.path.join(state, "login-nudges.lock"), "a")
+    path = os.path.join(state, "login-nudges.lock")
+    handle = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600), "r")
+    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.close()
+        raise ValueError(path + " is not a plain file")
     fcntl.flock(handle, fcntl.LOCK_EX)
     return handle
 

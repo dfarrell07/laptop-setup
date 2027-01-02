@@ -244,7 +244,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   `ScheduleWakeup` or `agent-wait`). It runs `--nudges` when it starts a new conversation (its startup prompt, the first
   start and `agentd upkeep`'s daily restart) and at each wake its `CLAUDE.md` names (an owner message). So the delay
   from a login coming back to the message is up to the next daily restart, or the next message to the manager.
-  `--nudges-done` writes only `login-nudges.json` in `~/.local/state/agentd`, with its `.lock` file and a temporary file
+  `--nudges-done` writes only `login-nudges.json` in `~/.local/state/agentd`, with a regular `login-nudges.lock` file (links and FIFOs are refused) and a temporary file
   that replaces it.
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
   (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit phrase on a screen unchanged for 5
