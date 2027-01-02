@@ -6419,7 +6419,12 @@ esac
         script = (self.out / 'agent-start').read_text()
         dispatch = 'case ${1:-} in\nrun)'
         stub = probes + """
-spawn_tmux() { echo "spawn $SESSION"; mv "$sdir/revive-try" "$sdir/done"; exit 0; }
+spawn_tmux() {
+    echo "spawn $SESSION"
+    [ -z "${SPAWN_FAIL:-}" ] || return 1
+    mv "$sdir/revive-try" "$sdir/done"
+    exit 0
+}
 """
         path = self.work / 'sweep'
         path.write_text(script.replace(dispatch, stub + dispatch))
@@ -6452,6 +6457,59 @@ tmux_asked() {
             self.assertLessEqual((self.home / 'probes').read_text().count('=newer '), 1)
             (self.home / 'probes').unlink()
         self.assertEqual((self.state() / 'newer/revive-try').read_text().split()[1], '2')
+
+    def test_session_timeout_defers_only_before_launch(self):
+        script = self.revive_records([('older', 'Fix CI'), ('newer', 'Fix CI')], """
+live_within() {
+    LIVE=''
+    [ -z "$LOCKED" ] || [ "$s" != newer ] || [ -e "$HOME/ready" ] || return 124
+}
+""")
+        sweep = self.start('revive', script=script)
+        self.assertEqual(sweep.returncode, 1, sweep.stdout + sweep.stderr)
+        self.assertNotIn('spawn', sweep.stdout)
+        for name in ('newer', 'older'):
+            self.assertFalse((self.state() / name / 'parked').exists(), sweep.stdout + sweep.stderr)
+        self.assertEqual((self.state() / 'newer/revive-try').read_text().split()[1], '1')
+        (self.home / 'ready').touch()
+        again = self.start('revive', script=script)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn('spawn newer', again.stdout)
+        self.assertNotIn('spawn older', again.stdout)
+
+    def test_session_timeout_in_the_sweep_skips_only_that_title(self):
+        script = self.revive_records([('other', 'Build'), ('older', 'Fix CI'), ('newer', 'Fix CI')], """
+live_within() { LIVE=''; [ "$s" != newer ] || return 124; }
+""")
+        sweep = self.start('revive', script=script)
+        self.assertEqual(sweep.returncode, 1, sweep.stdout + sweep.stderr)
+        self.assertIn('spawn other', sweep.stdout)
+        self.assertNotIn('spawn older', sweep.stdout)
+        self.assertFalse((self.state() / 'older/parked').exists())
+
+    def test_timeout_confirming_dead_pane_removal_precedes_launch(self):
+        script = self.revive_records([('older', 'Fix CI'), ('newer', 'Fix CI')], """
+live_within() { LIVE=newer; }
+tmux_asked() {
+    case "$1" in list-panes) echo '1 %2' ;; if-shell) return 0 ;; *) return 124 ;; esac
+}
+""")
+        sweep = self.start('revive', script=script)
+        self.assertEqual(sweep.returncode, 1, sweep.stdout + sweep.stderr)
+        self.assertNotIn('spawn', sweep.stdout)
+        self.assertFalse((self.state() / 'older/parked').exists(), sweep.stdout + sweep.stderr)
+        self.assertEqual((self.state() / 'newer/revive-try').read_text().split()[1], '1')
+
+    def test_timeout_after_spawn_still_counts_as_a_tried_title(self):
+        script = self.revive_records([('older', 'Fix CI'), ('newer', 'Fix CI')], """
+live_within() { LIVE=''; }
+tmux_asked() { return 124; }
+""")
+        sweep = self.start('revive', script=script, SPAWN_FAIL='1')
+        self.assertEqual(sweep.returncode, 1, sweep.stdout + sweep.stderr)
+        self.assertIn('spawn newer', sweep.stdout)
+        self.assertIn('left in place', sweep.stderr)
+        self.assertTrue((self.state() / 'older/parked').exists())
 
     def test_revive_defers_the_title_on_a_pane_timeout_in_the_sweep(self):
         self.check_pane_timeout(1)

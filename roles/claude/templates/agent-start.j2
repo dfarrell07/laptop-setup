@@ -270,7 +270,11 @@ t() { env -i "${TENV[@]+"${TENV[@]}"}" tmux -S "$SOCK" -f /dev/null "$@"; }
 LIVE=''
 load_live() {
 	asked_limit
-	live_within "$ASKED_SECS" || die "tmux did not answer within $ASKED_SECS s" 124
+	if ! live_within "$ASKED_SECS"; then
+		local msg="tmux did not answer within $ASKED_SECS s"
+		[ "${1:-}" != revive ] || revive_timeout "$msg"
+		die "$msg" 124
+	fi
 }
 # What a failed list-sessions said: no server or no sessions is none running, anything else is an error
 live_failed() {
@@ -2281,7 +2285,7 @@ resume_session() {
 	SESSION=$s
 	short_lock_wait
 	lock
-	load_live
+	load_live revive
 	# stopped or reaped while this waited for the lock
 	valid_sdir "$sdir" || die "refused: $s was stopped meanwhile"
 	# A missing mount may appear after login. Only that sweep spends tries waiting for it.
@@ -2321,9 +2325,10 @@ resume_session() {
 		unlock; die "refused: the conversation of $s moved since it was checked"
 	fi
 	if [ -n "$dead" ]; then
-		# Check in tmux itself in case someone has respawned the pane.
+		# Check in tmux itself in case someone has respawned the pane. The login try is already
+		# counted, but until removal is confirmed there has been no launch to claim the title.
 		tmux_asked if-shell -F -t "$dead" '#{pane_dead}' "kill-pane -t $dead" &&
-			session_absent "$s" || die "refused: could not clear the dead pane of $s"
+			session_absent "$s" || die "refused: could not clear the dead pane of $s" "${REVIVE_LOGIN:+5}"
 	fi
 	if alive "$s"; then
 		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
@@ -3096,7 +3101,7 @@ revive() {
 			st=0
 			(
 				REVIVE_LOGIN=1
-				load_live
+				load_live revive
 				revive_running "$s" && exit 4
 				if [ -n "$title" ] && revive_title_taken "$title"; then
 					[ -n "$dry" ] || supersede_by_running "$s" "$title"
@@ -3144,8 +3149,8 @@ revive() {
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
 		fi
-		# refused for good (4): an older session of the title may have it. No try made (6, or 5 for a busy lock or failed
-		# pane listing): no older one is tried or parked, and 5 asks for the retry (rc stays 1)
+		# refused for good (4): an older session of the title may have it. No try made (6, or 5 for a busy lock or inconclusive
+		# tmux check): no older one is tried or parked, and 5 asks for the retry (rc stays 1)
 		[ "$st" != 7 ] || continue # missing folder: ask for a retry without reserving the title, as in the preview
 		if [ "$st" = 6 ] || [ "$st" = 5 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
 	done
