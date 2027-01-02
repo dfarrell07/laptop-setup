@@ -237,6 +237,11 @@ class PrLandTests(unittest.TestCase):
             done, calls = self.land([pr(rollup=rollup[:1])], runs=[old, dict(new, conclusion=conclusion)])
             self.assertEqual(done.returncode, 1, conclusion + done.stdout + done.stderr)
             self.assertFalse(self.merged(calls))
+        # a flaky job's standing failure is rerun in the newer run: rerunning the replaced one would test nothing new
+        flaky = [run_check('Repository Guards', conclusion='FAILURE', run='100')]
+        done, calls = self.land([pr(rollup=flaky)], '--reruns', '1', runs=[old, dict(new, conclusion='cancelled')])
+        self.assertIn('run rerun 200 --failed --repo o/r', calls, done.stdout + done.stderr)
+        self.assertNotIn('run rerun 100 --failed --repo o/r', calls)
         # the newer run failed in another job: the old run's failure of a job it passed there is not shown, nor rerun
         other = run_check('Molecule', conclusion='FAILURE', run='200')
         done, calls = self.land([pr(rollup=rollup + [other])], '--reruns', '0', runs=[old, dict(new, conclusion='failure')])
