@@ -67,6 +67,13 @@ class ResolveTests(unittest.TestCase):
             self.assertIn('.claude-per2', str(caught.exception))
         self.assertEqual(mod.resolve('c0ffee@.claude', records, failed=['.claude-per2'])['id'], C)
 
+    def test_id_at_an_account_whose_listing_failed_says_the_listing_failed(self):
+        # "no running session" would read as an answer about a session it could not look for
+        with self.assertRaises(mod.Refused) as caught:
+            mod.resolve('c0ffee@.claude-per2', [rec(A)], failed=['.claude-per2'])
+        self.assertIn('session list of .claude-per2 failed', str(caught.exception))
+        self.assertNotIn('no running session', str(caught.exception))
+
     def test_load_records_names_the_accounts_it_could_not_list(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name).resolve()
