@@ -1105,7 +1105,7 @@ class SessionTimeoutTests(unittest.TestCase):
         # Only fixture files, never the host's startup scripts or the zsh install.
         source = (ROOT / 'roles/system/tasks/session_timeout.yml').read_text()
         tasks = yaml.safe_load(source.replace('/etc/', f'{self.root}/'))
-        start = next(i for i, t in enumerate(tasks) if t['name'].startswith('Warn that system_tmout'))
+        start = next(i for i, t in enumerate(tasks) if t['name'].startswith('Assert system_tmout'))
         self.scans = tasks[:start]
         self.edits = [t for t in tasks[start:] if 'ansible.builtin.dnf' not in t]
 
@@ -1170,6 +1170,18 @@ class SessionTimeoutTests(unittest.TestCase):
     def kept(self, path, content, output):
         self.assertEqual(path.read_text(), content)
         self.assertIn(f'WARNING: keeping unmanaged {path}', output)
+
+    def test_tmout_range_before_edits(self):
+        from ansible.template import Templar, trust_as_template
+        preflight = guard('common/tasks/pre_flight_checks.yml', 'Assert system_tmout')
+        for task in (preflight, self.edits[0]):
+            for value, valid in (('', False), (False, False), (True, False), (-1, False), (901, False),
+                                 ('901', False), ('1\n', False), (1.5, False), (0, True), ('0', True),
+                                 ('0600', True), (900, True)):
+                with self.subTest(task=task['name'], value=value):
+                    renderer = Templar(variables={'system_tmout': value})
+                    checks = task['ansible.builtin.assert']['that']
+                    self.assertEqual(all(renderer.evaluate_conditional(trust_as_template(expr)) for expr in checks), valid)
 
     def test_tmout_exact_historical_forms(self):
         self.profile.write_text(self.script.replace('readonly ', ''))

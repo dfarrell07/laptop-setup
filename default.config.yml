@@ -198,7 +198,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                        EPP: default performance balance_performance balance_power power; others are refused)
 #   system_keymap: us                  (role default: us) — console keymap for /etc/vconsole.conf
 #   system_sysrq: 0                    (group_vars/all/vars.yml) — 0=disabled (CIS), 176=emergency recovery
-#   system_tmout: 0                    (group_vars/all/vars.yml) — session inactivity timeout seconds; 0=disabled; CIS wants <=900
+#   system_tmout: 0                    (group_vars/all/vars.yml) — shell timeout in seconds, decimal 0–900 (0 disables)
 #   system_sudo_timestamp_timeout: 15  (roles/system/defaults) — sudo credential cache in minutes, 0-60 (0: ask every time)
 #   system_faillock_deny: 5            (group_vars/all/vars.yml) — failed logins before lockout (CIS); lower for shared machines
 #   system_faillock_unlock_time: 900   (group_vars/all/vars.yml) — seconds until auto-unlock (CIS); 0=permanent until admin reset

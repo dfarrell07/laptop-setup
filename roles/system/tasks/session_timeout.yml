@@ -43,6 +43,13 @@
   when: _profiled is not skipped and (_failed or _unexpected | length > 0)
   failed_when: not csb_detected
 
+- name: Assert system_tmout is a decimal timeout in range
+  ansible.builtin.assert:
+    that:
+      - system_tmout | string is match('^[0-9]+\\Z')
+      - system_tmout | int <= 900
+    fail_msg: 'system_tmout must be an integer from 0 (disabled) through 900 seconds.'
+
 - name: Warn that system_tmout is not applied on RHEL CSB
   ansible.builtin.debug:
     msg: "NOTE: system_tmout={{ system_tmout }} is left to IT on RHEL CSB hosts."
