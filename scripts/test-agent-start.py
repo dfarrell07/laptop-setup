@@ -6008,6 +6008,16 @@ esac
 
     def test_reap_leaves_a_kept_session_whose_meta_lost_its_keep_line(self):
         self.reap_after_meta_damage('empty')
+        sdir = self.state() / S
+        conversation = sdir / 'conversation'
+        original = conversation.read_bytes()
+        for record in (conversation, sdir / 'conversation.prev'):
+            if record != conversation:
+                conversation.rename(record)
+            result = self.start(*self.run_args(extra=['--keep']))
+            self.assertIn('was started before and not stopped', result.stderr)
+            self.assertEqual(record.read_bytes(), original)
+            self.assertEqual((sdir / 'meta').read_bytes(), b'')
 
     def test_reap_leaves_a_kept_session_whose_meta_cannot_be_read(self):
         self.reap_after_meta_damage('unreadable')
