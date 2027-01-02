@@ -7176,6 +7176,21 @@ esac
         self.assertIn(f'process {bystander.pid} is still running', result.stderr)
         self.assertEqual(self.sessions(), [])
 
+    def test_stalled_listing_releases_the_lock_and_preserves_the_attempt(self):
+        self.started()
+        attempt = self.state() / S / 'attempt'
+        before = attempt.read_bytes()
+        tmux = self.bin / 'tmux'
+        original = tmux.read_text()
+        tmux.write_text(original.replace('\n', '\ncase $* in *list-sessions*) sleep 5 ;; esac\n', 1))
+        for args in (['resume', S, '--session-id', self.ID], ['stop', S]):
+            with self.subTest(args=args):
+                out = self.start(*args, AGENT_START_PROBE_SECS='1')
+                self.assertEqual(out.returncode, 124, out.stdout + out.stderr)
+                self.assertEqual(attempt.read_bytes(), before)
+        tmux.write_text(original)
+        self.assertEqual(self.start('stop', '--if-dead', S, AGENT_START_LOCK_WAIT='3').returncode, 1)
+
     def test_bad_pid_arguments_are_usage_errors(self):
         self.started()
         for bad in (['--pid', 'abc'], ['--pid', ''], ['--pid']):

@@ -267,11 +267,8 @@ t() { env -i "${TENV[@]+"${TENV[@]}"}" tmux -S "$SOCK" -f /dev/null "$@"; }
 # The running sessions; a server that cannot be reached is an error, not "no sessions"
 LIVE=''
 load_live() {
-	local out
-	LIVE=''
-	[ -S "$SOCK" ] || return 0 # no server yet, or none since the last session ended
-	if out=$(t list-sessions -F '#{session_name}' 2>&1); then LIVE=$out; return 0; fi
-	live_failed "$out"
+	asked_limit
+	live_within "$ASKED_SECS" || die "tmux did not answer within $ASKED_SECS s" 124
 }
 # What a failed list-sessions said: no server or no sessions is none running, anything else is an error
 live_failed() {
