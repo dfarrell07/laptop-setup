@@ -247,8 +247,10 @@ final class BoardView: NSView {
             let warning = hour.fog == true ? "Fog" : hour.low_vis == true ? "Vis\u{2193}" : ""
             let rank = hour.thunder == true ? 2 : warning.isEmpty ? 0 : 1
             if hour.at < now {  // weather already past, but for warnings and gusts of a block still running
-                let part = Calendar.current.component(.hour, from: Date(timeIntervalSince1970: hour.at))
-                if (rank == 0 && hour.gust == nil) || hour.at + Double(3 - part % 3) * 3600 <= now { continue }
+                // the block ends by the wall clock, also across a daylight saving change
+                var end = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date(timeIntervalSince1970: hour.at))
+                end.hour! += 3 - end.hour! % 3
+                if (rank == 0 && hour.gust == nil) || (Calendar.current.date(from: end)?.timeIntervalSince1970 ?? 0) <= now { continue }
             }
             let gustX = max(17, wide(warning) + 1)
             let ink = max(17 + max(wide(hour.temp), wide(hour.mph ?? "")), hour.gust.map { gustX + wide($0) } ?? wide(warning))
@@ -1830,7 +1832,7 @@ extension BoardView {
                 ring.lineWidth = 1.5
                 ring.stroke()
             }
-            let phase = isMoon ? body.lit.map { "\(Int((min(max($0, 0), 1) * 100).rounded()))% lit" } : nil
+            let phase = isMoon ? body.lit.map { "\(Int((min(max($0, 0), 1) * 100).rounded(.toNearestOrEven)))% lit" } : nil
             let said = behind && scene.shore_faces != nil
             marks.append(([body.text, phase, said ? "behind you" : nil].compactMap { $0 }.joined(separator: ", "), p, 6))
         }
