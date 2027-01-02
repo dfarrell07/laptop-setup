@@ -3345,15 +3345,17 @@ wait) # one blocking call for any harness: run it as a background job, as agent-
 	while :; do
 		# Check before asking tmux and again for a result written while it answered.
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
-		left=$((end - SECONDS)); [ "$left" -ge 1 ] || left=1
+		left=$((end - SECONDS)); [ "$left" -gt 0 ] || break
 		late=''
 		live_within "$left" || late=1
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
-		[ -z "$late" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
+		[ -z "$late" ] || break
 		alive "$2" || { echo "$2 ended with no result"; [ ! -f "$RESULTS/$2.failed" ] || echo "failed: $RESULTS/$2.failed"; exit 1; }
-		[ "$SECONDS" -lt "$end" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
+		left=$((end - SECONDS)); [ "$left" -gt 0 ] || break
 		[ "$left" -ge 2 ] && sleep 2 || sleep 1
-	done ;;
+	done
+	echo "$2 wrote no result in $secs s"
+	exit 124 ;;
 list)
 	load_live
 	printf '%-40s %-9s %-6s %-20s %-5s %-5s %-22s %-28s %s\n' SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR

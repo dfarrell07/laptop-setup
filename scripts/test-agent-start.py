@@ -1964,6 +1964,14 @@ class AgentStartListStopReap(AgentStartBase):
             self.assertEqual(self.start(*bad).returncode, 2, bad)
         self.assertIn("no session 'nope'", self.start('wait', 'nope').stderr)
 
+    def test_wait_does_not_probe_again_after_sleeping_to_the_deadline(self):
+        self.started()
+        calls = self.home / 'tmux-argv'
+        calls.write_bytes(b'')
+        out = self.start('wait', S, '--timeout', '1')
+        self.assertEqual(out.returncode, 124, out.stderr)
+        self.assertEqual(calls.read_bytes().split(b'\0').count(b'list-sessions'), 1)
+
     def test_wait_keeps_its_deadline_when_tmux_does_not_answer(self):
         self.started()
         tmux = (self.bin / 'tmux').read_text()  # a server that takes the connection and never answers
