@@ -6369,6 +6369,22 @@ esac
         self.assertEqual(sweep.returncode, 0, sweep.stdout + sweep.stderr)
         self.assertEqual(len(self.calls()), 1)
 
+    def test_revive_preview_leaves_the_title_of_a_permanent_refusal_available(self):
+        self.kept()
+        self.reboot()
+        sdir = self.state() / S
+        meta = sdir / 'meta'
+        original = meta.read_text() + 'title=Fix CI\n'
+        meta.write_text(original)
+        self.forge(S, started='1')
+        for field in ('via=bogus', 'pair=codex/work', 'title=-bad'):
+            with self.subTest(field=field):
+                meta.write_text(field + '\n' + original)
+                (sdir / 'meta.sum').write_text(self.digest(sdir))
+                preview = self.start('revive', '--dry-run')
+                self.assertIn(f'left: {S} (', preview.stdout)
+                self.assertEqual(preview.stdout.splitlines()[1:], ['would revive forged'])
+
     def test_revive_dry_run_does_not_promise_what_the_real_one_refuses_for_good(self):
         # agent-swarm holds a title for a session `would revive` names: not for one that no try brings back
         self.kept()

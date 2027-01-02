@@ -2190,6 +2190,14 @@ revive_tries() {
 	echo "$tries"
 }
 
+# Permanent refusals shared by resume and the login preview, after meta_load.
+resume_refusal() {
+	refusal=''
+	case $M_pair in claude/*) ;; *) refusal="only a claude session resumes ($1 runs on ${M_pair:-?})"; return ;; esac
+	case $M_via in '' | manager | swarm) ;; *) refusal="via=$M_via in $STATE/$1/meta"; return ;; esac
+	[ -z "$M_title" ] || valid_title "$M_title" || refusal="title in $STATE/$1/meta"
+}
+
 # restart S FILE runs the same stop and start as resume, but the new harness is a fresh conversation told to continue
 # from the handoff FILE (docs/agent-config.md "Restart before compaction").
 # resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,
@@ -2197,7 +2205,7 @@ revive_tries() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen mark
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before seen mark refusal
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
@@ -2210,13 +2218,12 @@ resume_session() {
 	case $want in *[!0-9]*) die "usage: agent-start resume S --session-id UUID [--pid P]" 2 ;; esac
 	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made" "${REVIVE:+4}"
 	meta_load "$sdir"
-	case $M_pair in claude/*) ;; *) die "refused: only a claude session resumes ($s runs on ${M_pair:-?})" "${REVIVE:+4}" ;; esac
-	case $M_via in '' | manager | swarm) ;; *) die "refused: via=$M_via in $sdir/meta" "${REVIVE:+4}" ;; esac
+	resume_refusal "$s"
+	[ -z "$refusal" ] || die "refused: $refusal" "${REVIVE:+4}"
 	! result_done "$s" "$kind" || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" "${REVIVE:+4}"
 	title=$M_title
-	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta" "${REVIVE:+4}"
 	SESSION=$s
 	short_lock_wait
 	lock
@@ -2993,7 +3000,7 @@ cut_off() {
 }
 
 revive() {
-	local e s tok id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred=''
+	local e s tok id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred='' refusal
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -3038,7 +3045,10 @@ revive() {
 		if [ -n "$dry" ]; then
 			# what the real run refuses for good (exit 4 below) is not "would revive": a caller counting those would wait for a session no try brings back
 			start=$(meta_get "$STATE/$s" start)
-			if [ ! -d "$start" ] || [ -L "$start" ]; then echo "left: $s (its folder is gone)"
+			meta_load "$STATE/$s"
+			resume_refusal "$s"
+			if [ -n "$refusal" ]; then echo "left: $s ($refusal)"
+			elif [ ! -d "$start" ] || [ -L "$start" ]; then echo "left: $s (its folder is gone)"
 			elif [ -z "$one" ] && [ "$(revive_tries "$s")" -ge "$REVIVE_TRIES" ]; then echo "left: $s (it has failed every revive try)"
 			else echo "would revive $s"; tried+="$title"$'\n'; fi
 			continue
