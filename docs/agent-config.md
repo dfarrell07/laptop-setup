@@ -619,7 +619,7 @@ more often.
   that `/clear` would start the next task fresh. A
   finished handoff is never reinjected as the current task: after a `/clear` or a later compaction the hook gives
   only its path, until the agent writes the file again. Nothing clears a session unattended: the only long-lived
-  session in tmux is the manager, which restarts daily.
+  session in tmux is the manager, which restarts only for a Claude update or a sign-in that came back.
 - **claude.ai connectors.** The account's connectors (Gmail, Calendar, Drive, Docs, Sheets, Slides, Claude Docs and
   the like) cost a fresh interactive session 4.2k tokens on every turn, by `/context` (42.2k with, 38.0k without; the
   Google ones about 2k, Claude Docs about 1.2k). Transcripts over about a month on both machines showed 2 Google calls

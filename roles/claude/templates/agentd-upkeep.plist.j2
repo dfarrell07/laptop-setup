@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- {{ ansible_managed }} -->
-<!-- The machine manager's daily restart, the macOS counterpart of agentd-upkeep.timer: from 04:00, each
-     hourly run restarts the claude-agentd getty once the manager shows idle (docs/agentd.md). -->
+<!-- The machine manager's upkeep, the macOS counterpart of agentd-upkeep.timer: each run restarts the
+     claude-agentd getty, once the manager shows idle, when Claude was updated or a sign-in that came back is waiting
+     to be read; never on the clock (docs/agentd.md). -->
 <plist version="1.0">
 <dict>
   <key>Label</key>

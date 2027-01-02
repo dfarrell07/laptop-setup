@@ -1,9 +1,9 @@
 # {{ ansible_managed }}
-# The machine manager's daily restart (docs/agentd.md): from 04:00, each run restarts
-# agent-getty@claude-agentd once the manager shows idle in claude agents --json. Run now: systemctl --user start
-# agentd-upkeep
+# The machine manager's upkeep (docs/agentd.md): each run restarts agent-getty@claude-agentd, once the manager
+# shows idle in claude agents --json, when Claude was updated or a sign-in that came back is waiting to be read; never
+# on the clock. Run now: systemctl --user start agentd-upkeep
 [Unit]
-Description=Restart the machine manager once a day while it is idle
+Description=Machine manager upkeep: restart it when idle after a Claude update or a sign-in that came back
 
 [Service]
 Type=oneshot

@@ -12,8 +12,8 @@
 #   agent-getty needs-signin <claude pair>
 #                               exit 0 when that pair's pane shows such a screen (agentd upkeep asks)
 #   agent-getty stale <claude pair>
-#                               exit 0 when that daemon runs no session and the claude on PATH is another file than the one it
-#                               started with (at most once per 6 hours; agentd upkeep then restarts it, to pick up the update)
+#                               exit 0 when that daemon runs no session (the manager: always asked) and the claude on PATH is
+#                               another file than the one it started with (at most once per 6 hours; agentd upkeep then restarts it, to pick up the update)
 #   agent-getty manager-pane    the claude-agentd pane's own command (seeds trust, then runs Claude); not for people
 # Pairs: claude-personal, claude-personal2, codex-work, codex-personal, and claude-agentd, an interactive Claude session
 # with Remote Control that starts agents for the owner (docs/agentd.md). Each has its own tmux server
@@ -40,7 +40,7 @@ CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 MODE={{ claude_default_mode | quote }}
 MANAGER_HOME={{ agentd_home | quote }}
 MANAGER_DIR={{ agentd_dir | quote }}
-MANAGER_FRESH=$HOME/.local/state/agentd/fresh-start # agentd upkeep: start a new conversation once
+MANAGER_NUDGE=$HOME/.local/state/agentd/nudge-start # agentd upkeep: continue the conversation and read the waiting names, once
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 TRUST=$HOME/.local/libexec/agent-start/agent-trust.py # deployed with agent-start
 POLL=${AGENT_GETTY_POLL:-15}
@@ -259,11 +259,12 @@ note_claude() {
 
 # Whether the claude on PATH is another file than the daemon's, and no restart for it was named in the last STALE_HOLD
 # seconds (a link that flips between two files must not restart the pair every hour). A daemon with no note (started
-# by an older script) is not stale. Naming a restart is recorded.
+# by an older script) is not stale yet: the first look records the claude on PATH as its baseline, so a later update is
+# named. Naming a restart is recorded.
 claude_newer_than_daemon() {
 	local noted now
-	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || return 1
 	now=$(command -v claude) && now=$(resolve_path "$now") || return 1
+	noted=$(cat "$(claude_file)" 2>/dev/null) && [ -n "$noted" ] || { printf '%s\n' "$now" > "$(claude_file)" 2>/dev/null; return 1; }
 	[ "$now" != "$noted" ] || return 1
 	[ -z "$(find "$(stale_file)" -mmin -$(((STALE_HOLD + 59) / 60)) 2>/dev/null)" ] || return 1
 	touch "$(stale_file)"
@@ -494,7 +495,7 @@ manager_ready() {
 manager_launch() { case $(uname -s) in Darwin) caffeinate -s "$@" ;; *) "$@" ;; esac; }
 
 manager_pane() {
-	local py name started prompt
+	local py name started prompt nudge
 	mkdir -p "$MANAGER_HOME" "$MANAGER_DIR" && chmod 700 "$MANAGER_HOME" || die "cannot create $MANAGER_HOME"
 	# A home not signed in yet has no state file; an empty one lets the trust entry go in before the first start
 	[ -e "$MANAGER_HOME/.claude.json" ] || (umask 077 && echo '{}' > "$MANAGER_HOME/.claude.json")
@@ -509,17 +510,23 @@ manager_pane() {
 	name="agentd ($LABEL)"
 	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact {{ claude_agentd_compact_window | int }} --no-chrome
 	# The startup prompt is for a new conversation only: a continued one would re-read its whole context (up to 100k
-	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop
+	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop. The one exception is a restart
+	# for a sign-in that came back (nudge-start, left by agentd upkeep): nothing else can tell a running manager to read
+	# the names waiting for it, and that is rare.
 	prompt='Run `agentd list` and report the result in one line. Then run `agentd session-state --nudges` and send what it lists.'
 	# Claude keeps a folder's conversations under its path with every other character a dash. The first start has none
 	# to continue (--continue would exit), and one that cannot be continued (claude exits within 30 s) gives way to a
-	# new conversation under the same name. agentd upkeep's daily restart asks for a new one (fresh-start), to
-	# clear the context.
-	if [ -e "$MANAGER_FRESH" ]; then
-		rm -f "$MANAGER_FRESH"
-	elif ls "$MANAGER_HOME/projects/$(pwd -P | LC_ALL=C tr -c 'A-Za-z0-9\n' - | tr -d '\n')/"*.jsonl >/dev/null 2>&1; then
+	# new conversation under the same name. A restart for a Claude update continues it too: autocompact keeps it small,
+	# and a new conversation would register a new session with Remote Control, which notifies the owner's phone.
+	nudge=0
+	if [ -e "$MANAGER_NUDGE" ]; then rm -f "$MANAGER_NUDGE"; nudge=1; fi
+	if ls "$MANAGER_HOME/projects/$(pwd -P | LC_ALL=C tr -c 'A-Za-z0-9\n' - | tr -d '\n')/"*.jsonl >/dev/null 2>&1; then
 		started=$SECONDS
-		manager_launch claude --continue "$@" && exit 0
+		if [ "$nudge" = 1 ]; then
+			manager_launch claude --continue "$@" 'Run `agentd session-state --nudges` and send what it lists.' && exit 0
+		else
+			manager_launch claude --continue "$@" && exit 0
+		fi
 		[ $((SECONDS - started)) -lt 30 ] || exit 1
 		echo "agent-getty: the manager's last conversation could not be continued; starting a new one" >&2
 	fi
@@ -663,7 +670,7 @@ run() {
 			{ umask "$oldmask"; die "could not start getty-$PAIR"; }
 		umask "$oldmask"
 		pipe_log
-		case $PAIR in claude-agentd) ;; claude-*) note_claude ;; esac
+		case $PAIR in claude-*) note_claude ;; esac
 		t send-keys -t "=getty-$PAIR:" Enter
 		case $PAIR in claude-agentd) manager_ready ;; claude-*) answer_prompts ;; esac
 	fi
@@ -714,8 +721,9 @@ needs-signin)
 stale)
 	[ $# = 2 ] || die "usage: agent-getty stale <claude pair>" 2
 	PAIR=$2
-	case $PAIR in claude-agentd) die "stale is for the Claude daemon pairs, not the manager" 2 ;; claude-*) ;; *) die "stale is for the Claude daemon pairs" 2 ;; esac
-	alive && ! sessions_running && claude_newer_than_daemon ;;
+	case $PAIR in claude-*) ;; *) die "stale is for the Claude pairs" 2 ;; esac
+	# the manager's own tool processes are children of its pane: upkeep has seen it idle, so only a new claude counts
+	case $PAIR in claude-agentd) alive && claude_newer_than_daemon ;; *) alive && ! sessions_running && claude_newer_than_daemon ;; esac ;;
 ls)
 	for PAIR in $ENABLED; do
 		if alive; then

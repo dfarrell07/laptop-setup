@@ -34,13 +34,15 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   ```
 
   The startup prompt (in brackets) goes to a new conversation only, never to a `--continue`d one, which would re-read
-  its whole context to answer it. Its second sentence is how a login nudge gets read after the daily restart.
+  its whole context to answer it. Its second sentence is how a login nudge gets read by a new conversation; a restart for a sign-in that came back
+  continues the conversation instead and passes only that sentence (see Upkeep).
 
   A restart continues the manager's last conversation (`--continue`), so the app and peer lists keep one entry under
   one name. `-n` sets that name exactly: a name given to `--remote-control` gets a new random suffix at every start.
-  The first start, a conversation Claude can't continue (it exits within 30 s), and `agentd upkeep`'s daily
-  restart (which leaves `~/.local/state/agentd/fresh-start` to clear the context) start a new one under the
-  same name.
+  The first start and a conversation Claude can't continue (it exits within 30 s) start a new one under the same
+  name. Nothing restarts the manager on a clock: each new conversation registers a new Remote Control session, and
+  the phone is notified at every one. A restart for a Claude update (or a sign-in, below) continues it, and
+  autocompact keeps its size down. (An older release's `~/.local/state/agentd/fresh-start` is ignored.)
 
   in `agentd_dir` (default `~/.local/share/agentd`), with `CLAUDE_CONFIG_DIR=~/.claude-manager`
   (`agentd_home`), `ENABLE_CLAUDEAI_MCP_SERVERS=false`, no `AGENT_DATA_GROUP` and the unit's `TMPDIR`. On macOS
@@ -60,13 +62,13 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   `.claude/settings.local.json` that holds permissions (no `defaultMode`) and one SessionStart hook, `logins --brief`
   ([logins.md](logins.md): the logins the last hourly check says need you, so the manager can tell you), and `prompts/`,
   the only place it may write, one level deep (`prompts/*`; `CLAUDE.md` and `.claude/` there are denied), plus its own
-  handoff file, so a daily fresh start or autocompact need not lose its working notes. That is one
+  handoff file, so a new conversation or autocompact need not lose its working notes. That is one
   `Edit(//<home>/.local/state/agent-handoff/named-agentd_<label>_-<hash>.md)` rule, computed at apply time as
   `agent-handoff` does (`agentd-handoff-base.py`: the git top level of the folder, else the folder, resolved, with
   `GIT_*` removed; and the title `agentd (<label>)`): never a pattern or the folder, and no other session's file. Claude
   Code applies Edit rules to Write too and to the read before it. The SessionStart hook does not restore the notes
-  itself: after a compaction or `/clear` it puts the file's text into the context, but on an ordinary start (the daily
-  fresh start) it only names the file ("an earlier session left a handoff: read it"), and when none exists yet it says
+  itself: after a compaction or `/clear` it puts the file's text into the context, but on an ordinary start (a new
+  conversation) it only names the file ("an earlier session left a handoff: read it"), and when none exists yet it says
   nothing. So the manager learns the path from `agent-handoff path`, the one `Bash(agent-handoff path)` rule it has
   (no arguments; it prints the path, and also creates the handoff directory and, in a work session, the `.work` marker,
   both in fixed places). The `.done`, `.held` and `.work` markers beside the file are written by
@@ -195,8 +197,15 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   table of the last 7 days' (ID, AGE, STATE `running`, `ok`, `failed`, `gone` or `unknown`, RESULT folder; `stalled: no result` after
   2 hours). The manager's permissions include `run`; reading the result is not included.
 - **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`); a run is stopped after 10 minutes (Linux: `TimeoutStartSec`). Each
-  run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
-  04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. The day is counted from the successful restart, even if upkeep began before 04:00. When the
+  run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). It
+  restarts the manager for two reasons only, and only when it shows `idle` (otherwise the next run tries again):
+  **Claude was updated** since the manager started (`agent-getty stale claude-agentd`: the claude on `PATH`, links
+  resolved, is another file than the one noted at the manager's start, or at its first check for a manager an older release started; an update is named once per 6 hours), or **a
+  name is waiting** in `login-nudges.json` that the manager has not read (a sign-in came back; at most one wake-up per
+  3 hours for a name). Never on a clock. Both restarts continue the manager's last conversation, so the Remote Control
+  app and peer lists keep one session; a restart for a name leaves `~/.local/state/agentd/nudge-start`, which makes
+  agent-getty pass the startup sentence "Run `agentd session-state --nudges` and send what it lists." to the
+  continued conversation (the only prompt a continued conversation is given). When the
   manager is not listed and its pane sits on Claude's first-run, theme or login screen (the home is signed out, or the
   seeded onboarding keys are not applied yet: `make apply CHUNK=agents`), it fails with "manager stuck: needs sign-in"
   instead, so the unit shows in `systemctl --user --failed`; `agent-getty ls` says `running (needs sign-in)` and the
@@ -204,8 +213,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   that is not listed for any other reason (a wedged pane, a prompt Claude changed) fails the run with "manager stuck: not
   seen as a session" once it has been missing for three runs in a row and three hours (the count and the first run's time
   are in `~/.local/state/agentd/missed`, so a suspended laptop's one run after a long sleep is not enough); any run that sees
-  it idle or busy clears them. The
-  restart clears its context and picks up a Claude update. Each run also restarts a Claude daemon pair (not the manager)
+  it idle or busy clears them. A
+  restart for a Claude update continues its conversation (see above). Each run also restarts a Claude daemon pair (not the manager)
   that `agent-getty stale` names (only pairs listed plain `running`): no session it started runs and the `claude` on
   `PATH`, links resolved, is another file than the one the daemon started with, so an idle pair picks up an update too; a
   pair with a session is left for a later hour. `agent-start-reap.timer` runs `agent-start reap
@@ -250,11 +259,12 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   anything else. The text it sends is fixed in its own `CLAUDE.md`, never taken from command output, and it does not
   answer a reply.
   A name stays pending until the manager has read it (a week at most); if it is not marked sent within 3 hours of
-  being read, it is dropped. A time in the file from the future (a clock that jumped) counts as now.
+  being read, it is dropped. A time in the file from the future (a clock that jumped) counts as now, except a wake-up stamp, which holds nothing.
   Nothing is sent from the timer, and nothing arms a timer for the manager (its settings allow no `CronCreate`,
-  `ScheduleWakeup` or `agent-wait`). It runs `--nudges` when it starts a new conversation (its startup prompt, the first
-  start and `agentd upkeep`'s daily restart) and at each wake its `CLAUDE.md` names (an owner message). So the delay
-  from a login coming back to the message is up to the next daily restart, or the next message to the manager.
+  `ScheduleWakeup` or `agent-wait`). It runs `--nudges` when it starts a new conversation (its startup prompt), when
+  `agentd upkeep` restarts it for a name waiting (the restart above, within about 15 minutes of the login coming back and the
+  manager being idle) and at each wake its `CLAUDE.md` names (an owner message). So the delay from a login coming
+  back to the message is the next upkeep run that finds the manager idle, plus the restart.
   `--nudges-done` writes only `login-nudges.json` in `~/.local/state/agentd`, with a regular `login-nudges.lock` file (links and FIFOs are refused) and a temporary file
   that replaces it.
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
